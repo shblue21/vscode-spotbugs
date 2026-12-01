@@ -2,6 +2,7 @@ import { formatFindingSummary } from '../formatters/findingFormatting';
 import { Finding } from '../model/finding';
 import {
   GENERIC_SPOTBUGS_DOCS_URI,
+  getAllowedWebDocumentationUrl,
   rewriteLegacySpotBugsHelpUrl,
 } from '../services/spotbugsDocumentationLinks';
 import * as sanitizeHtml from 'sanitize-html';
@@ -47,7 +48,8 @@ export function renderFindingDescriptionHtml(
 ): string {
   const title = getFindingDescriptionTitle(finding);
   const summary = formatFindingSummary(finding);
-  const docsHref = getExternalDocsHref(finding.helpUri, finding.type) ?? GENERIC_SPOTBUGS_DOCS_URI;
+  const docsHref =
+    getAllowedWebDocumentationUrl(finding.helpUri, finding.type) ?? GENERIC_SPOTBUGS_DOCS_URI;
   const body = renderDescriptionBody(finding, vscode);
   const metadata = [
     finding.type ? [vscode.l10n.t('Pattern'), finding.type] : undefined,
@@ -230,18 +232,6 @@ function getFindingDetailSanitizeOptions(currentBugType?: string): sanitizeHtml.
 }
 
 function getAllowedDetailHref(raw?: string, currentBugType?: string): string | undefined {
-  return getAllowedAbsoluteUrl(raw, DETAIL_HTML_ALLOWED_PROTOCOLS, currentBugType);
-}
-
-function getExternalDocsHref(raw?: string, currentBugType?: string): string | undefined {
-  return getAllowedAbsoluteUrl(raw, new Set(['http:', 'https:']), currentBugType);
-}
-
-function getAllowedAbsoluteUrl(
-  raw: string | undefined,
-  allowedProtocols: ReadonlySet<string>,
-  currentBugType?: string,
-): string | undefined {
   const trimmed = raw?.trim();
   if (!trimmed) {
     return undefined;
@@ -249,12 +239,12 @@ function getAllowedAbsoluteUrl(
 
   try {
     const url = new URL(trimmed);
-    if (allowedProtocols.has(url.protocol)) {
+    if (DETAIL_HTML_ALLOWED_PROTOCOLS.has(url.protocol)) {
       rewriteLegacySpotBugsHelpUrl(url, currentBugType);
       return url.toString();
     }
   } catch {
-    // Ignore invalid URLs and fall back to generic docs.
+    // Omit the href for invalid body links.
   }
 
   return undefined;

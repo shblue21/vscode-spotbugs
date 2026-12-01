@@ -9,25 +9,10 @@ import { installVscodeMock, resetVscodeMock } from './helpers/mockVscode';
 installVscodeMock();
 
 describe('findingDescriptionPanel', () => {
+  const docs = 'https://spotbugs.readthedocs.io/en/latest/bugDescriptions.html';
+
   beforeEach(() => {
     resetVscodeMock();
-  });
-
-  it('renders local HTML detail and rewrites external docs to the slug anchor', () => {
-    const html = renderFindingDescriptionHtml(
-      makeFinding({
-        detailHtml: '<p>Local detail body.</p>',
-        helpUri: 'https://spotbugs.readthedocs.io/en/latest/bugDescriptions.html#NP_ALWAYS_NULL',
-      }),
-    );
-
-    assert.ok(html.includes('<p>Local detail body.</p>'));
-    assert.ok(html.includes('Open external SpotBugs docs'));
-    assert.ok(
-      html.includes(
-        'https://spotbugs.readthedocs.io/en/latest/bugDescriptions.html#np-always-null',
-      ),
-    );
   });
 
   it('removes disallowed tags, event handlers, and javascript links', () => {
@@ -43,25 +28,27 @@ describe('findingDescriptionPanel', () => {
     assert.ok(sanitized.includes('<a>Bad link</a>'));
   });
 
-  it('preserves allowlisted formatting tags and rewrites matching SpotBugs detail links', () => {
-    const sanitized = sanitizeFindingDetailHtml(
-      [
-        '<p>Intro with <code>code()</code>.</p>',
-        '<pre>line 1\nline 2</pre>',
-        '<a href="https://spotbugs.readthedocs.io/en/latest/bugDescriptions.html#NP_ALWAYS_NULL" title="Rule docs">Docs</a>',
-        '<a href="https://example.test/rule">External</a>',
-      ].join(''),
-      'NP_ALWAYS_NULL',
+  it('renders formatted details and rewrites the header and body documentation links', () => {
+    const helpUri = `${docs}#NP_ALWAYS_NULL`;
+    const expectedUri = `${docs}#np-always-null`;
+    const html = renderFindingDescriptionHtml(
+      makeFinding({
+        helpUri,
+        detailHtml: [
+          '<p>Intro with <code>code()</code>.</p><pre>line 1\nline 2</pre>',
+          `<a href="${helpUri}" title="Rule docs">Docs</a>`,
+          '<a href="https://example.test/rule">External</a>',
+          '<a href="mailto:docs@example.test">Mail</a>',
+        ].join(''),
+      }),
     );
 
-    assert.ok(sanitized.includes('<p>Intro with <code>code()</code>.</p>'));
-    assert.ok(sanitized.includes('<pre>line 1\nline 2</pre>'));
-    assert.ok(
-      sanitized.includes(
-        '<a href="https://spotbugs.readthedocs.io/en/latest/bugDescriptions.html#np-always-null" title="Rule docs">Docs</a>',
-      ),
-    );
-    assert.ok(sanitized.includes('<a href="https://example.test/rule">External</a>'));
+    assert.ok(html.includes('<p>Intro with <code>code()</code>.</p>'));
+    assert.ok(html.includes('<pre>line 1\nline 2</pre>'));
+    assert.ok(html.includes(`<a href="${expectedUri}">Open external SpotBugs docs</a>`));
+    assert.ok(html.includes(`<a href="${expectedUri}" title="Rule docs">Docs</a>`));
+    assert.ok(html.includes('<a href="https://example.test/rule">External</a>'));
+    assert.ok(html.includes('<a href="mailto:docs@example.test">Mail</a>'));
   });
 
   it('falls back to plain text detail when sanitized html becomes empty', () => {
@@ -69,10 +56,12 @@ describe('findingDescriptionPanel', () => {
       makeFinding({
         detailHtml: '<script>alert(1)</script><style>p { color: red; }</style>',
         longDescription: 'Plain text fallback',
+        helpUri: 'mailto:docs@example.test',
       }),
     );
 
     assert.ok(html.includes('Plain text fallback'));
+    assert.ok(html.includes(`<a href="${docs}">Open external SpotBugs docs</a>`));
     assert.ok(!html.includes('<script'));
     assert.ok(!html.includes('p { color: red; }'));
   });
