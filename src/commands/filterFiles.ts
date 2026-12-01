@@ -4,7 +4,7 @@ import { SETTINGS_SECTION, settingKeys } from '../constants/settings';
 import { formatAnalysisErrors } from '../model/analysisErrors';
 import type { AnalysisError } from '../model/analysisProtocol';
 import type { FilterFileCommandTarget, FilterKind } from '../model/filterFiles';
-import { validateFilterFilesPreflight } from '../services/filterFileValidation';
+import { validateFilterFiles } from '../services/filterFileValidation';
 import {
   type PathSettingState,
   planPathAdditions,
@@ -24,12 +24,10 @@ export interface FilterConfigurationDeps {
   validateFilterFiles(kind: FilterKind, paths: string[]): Promise<AnalysisError | undefined>;
 }
 
-type AnalysisPathKey = 'includeFilterPaths' | 'excludeFilterPaths' | 'excludeBaselineBugsPaths';
-
-const FILTER_CONFIGURATION: Record<FilterKind, readonly [string, AnalysisPathKey]> = {
-  include: [settingKeys.filtersIncludePaths, 'includeFilterPaths'],
-  exclude: [settingKeys.filtersExcludePaths, 'excludeFilterPaths'],
-  baseline: [settingKeys.filtersExcludeBaselineBugsPaths, 'excludeBaselineBugsPaths'],
+const FILTER_CONFIGURATION: Record<FilterKind, string> = {
+  include: settingKeys.filtersIncludePaths,
+  exclude: settingKeys.filtersExcludePaths,
+  baseline: settingKeys.filtersExcludeBaselineBugsPaths,
 };
 
 export async function addFilterFiles(
@@ -135,18 +133,12 @@ function defaultFilterConfigurationDeps(): FilterConfigurationDeps {
         canSelectMany: true,
         filters: { [xmlFilesLabel]: ['xml'] },
       }),
-    readConfiguration: (kind) => readPathSetting(FILTER_CONFIGURATION[kind][0]),
+    readConfiguration: (kind) => readPathSetting(FILTER_CONFIGURATION[kind]),
     writeConfiguration: async (kind, paths, target) => {
       await workspace
         .getConfiguration(SETTINGS_SECTION)
-        .update(FILTER_CONFIGURATION[kind][0], paths, target === 'global');
+        .update(FILTER_CONFIGURATION[kind], paths, target === 'global');
     },
-    validateFilterFiles: (kind, paths) => {
-      const analysisKey = FILTER_CONFIGURATION[kind][1];
-      return validateFilterFilesPreflight({
-        effort: 'default',
-        [analysisKey]: paths,
-      });
-    },
+    validateFilterFiles,
   };
 }
