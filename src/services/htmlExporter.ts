@@ -1,7 +1,7 @@
 import * as path from 'path';
 import type { AnalysisReportRun } from '../model/analysisReport';
 import type { Finding } from '../model/finding';
-import { sanitizeFindingDetailHtml } from '../ui/findingDescriptionRenderer';
+import { sanitizeFindingDetailHtml } from '../formatters/findingDetailHtml';
 
 type CategoryGroup = { description: string; findings: Finding[] };
 

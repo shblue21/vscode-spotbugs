@@ -1,8 +1,6 @@
 import * as assert from 'assert';
-import {
-  renderFindingDescriptionHtml,
-  sanitizeFindingDetailHtml,
-} from '../ui/findingDescriptionRenderer';
+import { renderFindingDescriptionHtml } from '../ui/findingDescriptionRenderer';
+import { sanitizeFindingDetailHtml } from '../formatters/findingDetailHtml';
 import { Finding } from '../model/finding';
 import { installVscodeMock, resetVscodeMock } from './helpers/mockVscode';
 

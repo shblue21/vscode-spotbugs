@@ -3,9 +3,8 @@ import { Finding } from '../model/finding';
 import {
   GENERIC_SPOTBUGS_DOCS_URI,
   getAllowedWebDocumentationUrl,
-  rewriteLegacySpotBugsHelpUrl,
 } from '../services/spotbugsDocumentationLinks';
-import * as sanitizeHtml from 'sanitize-html';
+import { sanitizeFindingDetailHtml } from '../formatters/findingDetailHtml';
 import {
   escapeAttribute,
   escapeHtml,
@@ -14,34 +13,6 @@ import {
 } from './rendererSupport';
 
 const PANEL_TITLE = 'SpotBugs Details';
-const DETAIL_HTML_ALLOWED_TAGS = [
-  'p',
-  'br',
-  'code',
-  'pre',
-  'blockquote',
-  'ul',
-  'ol',
-  'li',
-  'dl',
-  'dt',
-  'dd',
-  'b',
-  'strong',
-  'i',
-  'em',
-  'tt',
-  'sup',
-  'sub',
-  'a',
-  'table',
-  'tr',
-  'th',
-  'td',
-];
-const DETAIL_HTML_ALLOWED_SCHEMES = ['http', 'https', 'mailto'];
-const DETAIL_HTML_ALLOWED_PROTOCOLS = new Set(['http:', 'https:', 'mailto:']);
-
 export function renderFindingDescriptionHtml(
   finding: Finding,
   vscode: LocalizationApi = fallbackLocalizationApi,
@@ -179,10 +150,6 @@ export function renderFindingDescriptionHtml(
 </html>`;
 }
 
-export function sanitizeFindingDetailHtml(raw: string, currentBugType?: string): string {
-  return sanitizeHtml(raw, getFindingDetailSanitizeOptions(currentBugType)).trim();
-}
-
 function renderDescriptionBody(finding: Finding, vscode: LocalizationApi): string {
   const detailHtml = finding.detailHtml?.trim();
   if (detailHtml) {
@@ -202,50 +169,4 @@ function renderDescriptionBody(finding: Finding, vscode: LocalizationApi): strin
 
 export function getFindingDescriptionTitle(finding: Finding): string {
   return finding.shortDescription?.trim() || formatFindingSummary(finding) || PANEL_TITLE;
-}
-
-function getFindingDetailSanitizeOptions(currentBugType?: string): sanitizeHtml.IOptions {
-  return {
-    allowedTags: DETAIL_HTML_ALLOWED_TAGS,
-    allowedAttributes: {
-      a: ['href', 'title'],
-    },
-    allowedSchemes: DETAIL_HTML_ALLOWED_SCHEMES,
-    allowedSchemesAppliedToAttributes: ['href'],
-    allowProtocolRelative: false,
-    disallowedTagsMode: 'discard',
-    transformTags: {
-      a: (_tagName, attribs) => {
-        const sanitizedHref = getAllowedDetailHref(attribs.href, currentBugType);
-        const sanitizedTitle = attribs.title?.trim();
-
-        return {
-          tagName: 'a',
-          attribs: {
-            ...(sanitizedHref ? { href: sanitizedHref } : {}),
-            ...(sanitizedTitle ? { title: sanitizedTitle } : {}),
-          },
-        };
-      },
-    },
-  };
-}
-
-function getAllowedDetailHref(raw?: string, currentBugType?: string): string | undefined {
-  const trimmed = raw?.trim();
-  if (!trimmed) {
-    return undefined;
-  }
-
-  try {
-    const url = new URL(trimmed);
-    if (DETAIL_HTML_ALLOWED_PROTOCOLS.has(url.protocol)) {
-      rewriteLegacySpotBugsHelpUrl(url, currentBugType);
-      return url.toString();
-    }
-  } catch {
-    // Omit the href for invalid body links.
-  }
-
-  return undefined;
 }
