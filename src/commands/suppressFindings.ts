@@ -1,4 +1,4 @@
-import { commands, l10n, window, workspace, type TreeItem } from 'vscode';
+import { commands, l10n, window, workspace } from 'vscode';
 import * as path from 'path';
 import { absolutePathKey } from '../workspace/pathIdentity';
 import { SpotBugsCommands } from '../constants/commands';
@@ -63,7 +63,7 @@ async function runSuppressFindings(
     return;
   }
 
-  const selectedFindings = provider.getFindingsForNode(element as TreeItem);
+  const selectedFindings = provider.getFindingsForNode(element);
   if (selectedFindings.length === 0) {
     await window.showInformationMessage(l10n.t('Select a SpotBugs finding or group to suppress.'));
     return;

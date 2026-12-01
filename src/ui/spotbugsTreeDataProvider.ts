@@ -260,7 +260,7 @@ export class SpotBugsTreeDataProvider implements TreeDataProvider<TreeItem> {
     this.refreshResultsViewAndNotify();
   }
 
-  public getFindingsForNode(element: TreeItem): Finding[] {
+  public getFindingsForNode(element: unknown): Finding[] {
     if (element instanceof CategoryGroupItem) {
       return element.patterns.flatMap((pattern) => pattern.findings.slice());
     }
