@@ -1,9 +1,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
-import type { AnalysisSettings } from '../core/config';
+import type { FilterKind } from '../model/filterFiles';
 import type { AnalysisError } from '../model/analysisProtocol';
-
-type FilterKind = 'include' | 'exclude' | 'baseline';
 
 const CODE_FILTER_NOT_FOUND = 'CFG_FILTER_NOT_FOUND';
 const CODE_FILTER_NOT_FILE = 'CFG_FILTER_NOT_FILE';
@@ -13,27 +11,9 @@ const CODE_PLUGIN_NOT_FILE = 'CFG_PLUGIN_NOT_FILE';
 const CODE_PLUGIN_NOT_JAR = 'CFG_PLUGIN_NOT_JAR';
 const CODE_PLUGIN_UNREADABLE = 'CFG_PLUGIN_UNREADABLE';
 
-export async function validateFilterFilesPreflight(
-  settings: AnalysisSettings,
+export async function validatePluginJars(
+  paths: readonly string[],
 ): Promise<AnalysisError | undefined> {
-  const includeError = await validateFilterGroup('include', settings.includeFilterPaths);
-  if (includeError) {
-    return includeError;
-  }
-  const excludeError = await validateFilterGroup('exclude', settings.excludeFilterPaths);
-  if (excludeError) {
-    return excludeError;
-  }
-  return validateFilterGroup('baseline', settings.excludeBaselineBugsPaths);
-}
-
-export async function validatePluginJarsPreflight(
-  settings: AnalysisSettings,
-): Promise<AnalysisError | undefined> {
-  const paths = settings.plugins?.map((plugin) => plugin.path);
-  if (!Array.isArray(paths) || paths.length === 0) {
-    return undefined;
-  }
   const unreadableError = (absolutePath: string, error: unknown): AnalysisError => ({
     code: CODE_PLUGIN_UNREADABLE,
     message: `SpotBugs plugin jar is not readable: ${absolutePath} (${rootCauseMessage(error)})`,
@@ -75,13 +55,10 @@ export async function validatePluginJarsPreflight(
   return undefined;
 }
 
-async function validateFilterGroup(
+export async function validateFilterFiles(
   kind: FilterKind,
-  paths: string[] | undefined,
+  paths: readonly string[],
 ): Promise<AnalysisError | undefined> {
-  if (!Array.isArray(paths) || paths.length === 0) {
-    return undefined;
-  }
   const unreadableError = (absolutePath: string, error: unknown): AnalysisError => ({
     code: CODE_FILTER_UNREADABLE,
     message: `${kind} filter file is not readable: ${absolutePath} (${rootCauseMessage(error)})`,

@@ -2,18 +2,7 @@ import * as assert from 'assert';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import type { AnalysisSettings } from '../core/config';
-import {
-  validateFilterFilesPreflight,
-  validatePluginJarsPreflight,
-} from '../services/filterFileValidation';
-
-function makeSettings(overrides: Partial<AnalysisSettings> = {}): AnalysisSettings {
-  return {
-    effort: 'default',
-    ...overrides,
-  };
-}
+import { validateFilterFiles, validatePluginJars } from '../services/filterFileValidation';
 
 async function withTempDir(run: (dir: string) => Promise<void>): Promise<void> {
   const dir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'spotbugs-filter-test-'));
@@ -35,9 +24,7 @@ describe('filterFileValidation', () => {
       os.tmpdir(),
       `spotbugs-missing-${process.pid}-${Date.now()}-include.xml`,
     );
-    const error = await validateFilterFilesPreflight(
-      makeSettings({ includeFilterPaths: [missingPath] }),
-    );
+    const error = await validateFilterFiles('include', [missingPath]);
 
     assert.ok(error);
     assert.strictEqual(error?.code, 'CFG_FILTER_NOT_FOUND');
@@ -46,7 +33,7 @@ describe('filterFileValidation', () => {
 
   it('returns CFG_FILTER_NOT_FILE when filter path points to a directory', async () => {
     await withTempDir(async (dir) => {
-      const error = await validateFilterFilesPreflight(makeSettings({ excludeFilterPaths: [dir] }));
+      const error = await validateFilterFiles('exclude', [dir]);
 
       assert.ok(error);
       assert.strictEqual(error?.code, 'CFG_FILTER_NOT_FILE');
@@ -63,15 +50,9 @@ describe('filterFileValidation', () => {
       await writeFile(excludePath, '<FindBugsFilter/>');
       await writeFile(baselinePath, '<BugCollection/>');
 
-      const error = await validateFilterFilesPreflight(
-        makeSettings({
-          includeFilterPaths: [includePath],
-          excludeFilterPaths: [excludePath],
-          excludeBaselineBugsPaths: [baselinePath],
-        }),
-      );
-
-      assert.strictEqual(error, undefined);
+      assert.strictEqual(await validateFilterFiles('include', [includePath]), undefined);
+      assert.strictEqual(await validateFilterFiles('exclude', [excludePath]), undefined);
+      assert.strictEqual(await validateFilterFiles('baseline', [baselinePath]), undefined);
     });
   });
 
@@ -80,9 +61,7 @@ describe('filterFileValidation', () => {
       os.tmpdir(),
       `spotbugs-missing-${process.pid}-${Date.now()}-plugin.jar`,
     );
-    const error = await validatePluginJarsPreflight(
-      makeSettings({ plugins: [{ path: missingPath, detectors: {} }] }),
-    );
+    const error = await validatePluginJars([missingPath]);
 
     assert.ok(error);
     assert.strictEqual(error?.code, 'CFG_PLUGIN_NOT_FOUND');
@@ -91,9 +70,7 @@ describe('filterFileValidation', () => {
 
   it('returns CFG_PLUGIN_NOT_FILE when a plugin path points to a directory', async () => {
     await withTempDir(async (dir) => {
-      const error = await validatePluginJarsPreflight(
-        makeSettings({ plugins: [{ path: dir, detectors: {} }] }),
-      );
+      const error = await validatePluginJars([dir]);
 
       assert.ok(error);
       assert.strictEqual(error?.code, 'CFG_PLUGIN_NOT_FILE');
@@ -106,9 +83,7 @@ describe('filterFileValidation', () => {
       const pluginPath = path.join(dir, 'findsecbugs.JAR');
       await writeFile(pluginPath, '');
 
-      const error = await validatePluginJarsPreflight(
-        makeSettings({ plugins: [{ path: pluginPath, detectors: {} }] }),
-      );
+      const error = await validatePluginJars([pluginPath]);
 
       assert.ok(error);
       assert.strictEqual(error?.code, 'CFG_PLUGIN_NOT_JAR');
@@ -129,9 +104,7 @@ describe('filterFileValidation', () => {
           return originalOpen.call(fs.promises, filePath, flags, mode);
         }) as typeof fs.promises.open;
 
-        const error = await validatePluginJarsPreflight(
-          makeSettings({ plugins: [{ path: pluginPath, detectors: {} }] }),
-        );
+        const error = await validatePluginJars([pluginPath]);
 
         assert.ok(error);
         assert.strictEqual(error?.code, 'CFG_PLUGIN_UNREADABLE');
@@ -147,9 +120,7 @@ describe('filterFileValidation', () => {
       const pluginPath = path.join(dir, 'findsecbugs.jar');
       await writeFile(pluginPath, '');
 
-      const error = await validatePluginJarsPreflight(
-        makeSettings({ plugins: [{ path: pluginPath, detectors: {} }] }),
-      );
+      const error = await validatePluginJars([pluginPath]);
 
       assert.strictEqual(error, undefined);
     });

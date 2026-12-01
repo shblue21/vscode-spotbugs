@@ -4,7 +4,7 @@ import { randomUUID } from 'crypto';
 import { settingKeys } from '../constants/settings';
 import { formatAnalysisErrors } from '../model/analysisErrors';
 import type { AnalysisError } from '../model/analysisProtocol';
-import { validatePluginJarsPreflight } from '../services/filterFileValidation';
+import { validatePluginJars } from '../services/filterFileValidation';
 import {
   planPluginJarAdditions,
   readPluginConfiguration,
@@ -202,11 +202,7 @@ function defaultPluginConfigurationDeps(): PluginConfigurationDeps {
       }),
     readConfiguration: readPluginConfiguration,
     writeConfiguration: writePluginConfiguration,
-    validatePluginJars: (paths) =>
-      validatePluginJarsPreflight({
-        effort: 'default',
-        plugins: paths.map((path) => ({ path, detectors: {} })),
-      }),
+    validatePluginJars,
   };
 }
 
