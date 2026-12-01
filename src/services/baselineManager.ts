@@ -1,5 +1,6 @@
 import * as fs from 'fs';
 import * as path from 'path';
+import { absolutePathKey } from '../workspace/pathIdentity';
 
 type BaselineFilePlan = { baselineXml: string; filePath: string };
 
@@ -52,9 +53,4 @@ async function fileExists(filePath: string): Promise<boolean> {
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
     return false;
   }
-}
-
-export function absolutePathKey(value: string): string {
-  const normalized = path.normalize(path.resolve(value));
-  return process.platform === 'win32' ? normalized.toLowerCase() : normalized;
 }

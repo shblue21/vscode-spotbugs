@@ -1,5 +1,6 @@
 import { commands, l10n, window, workspace, type TreeItem } from 'vscode';
 import * as path from 'path';
+import { absolutePathKey } from '../workspace/pathIdentity';
 import { SpotBugsCommands } from '../constants/commands';
 import { SETTINGS_SECTION, settingKeys } from '../constants/settings';
 import {
@@ -299,11 +300,6 @@ function isExcludeFilterConfigured(
 
 function samePath(left: string, right: string): boolean {
   return absolutePathKey(left) === absolutePathKey(right);
-}
-
-function absolutePathKey(value: string): string {
-  const normalized = path.normalize(path.resolve(value));
-  return process.platform === 'win32' ? normalized.toLowerCase() : normalized;
 }
 
 function formatSuppressionFileError(error: unknown): string {

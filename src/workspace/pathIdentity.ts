@@ -14,6 +14,11 @@ export function isPathInsideOrEqual(parentPath: string, candidatePath: string): 
   );
 }
 
+export function absolutePathKey(value: string): string {
+  const normalized = path.normalize(path.resolve(value));
+  return process.platform === 'win32' ? normalized.toLowerCase() : normalized;
+}
+
 export function pathComparisonKey(value: string): string {
   const flavor = selectPathFlavor(value);
   return normalizePath(value, flavor);

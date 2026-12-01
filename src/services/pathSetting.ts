@@ -1,4 +1,5 @@
 import * as path from 'path';
+import { absolutePathKey } from '../workspace/pathIdentity';
 import { workspace } from 'vscode';
 import { SETTINGS_SECTION } from '../constants/settings';
 
@@ -101,9 +102,4 @@ function configuredPathKey(configuredPath: string, state: PathSettingState): str
     ? configuredPath
     : path.resolve(state.workspaceRoots[0] ?? process.cwd(), configuredPath);
   return absolutePathKey(absolutePath);
-}
-
-function absolutePathKey(value: string): string {
-  const normalized = path.normalize(path.resolve(value));
-  return process.platform === 'win32' ? normalized.toLowerCase() : normalized;
 }

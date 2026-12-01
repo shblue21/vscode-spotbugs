@@ -2,11 +2,8 @@ import { commands, l10n, window, workspace } from 'vscode';
 import * as path from 'path';
 import { SpotBugsCommands } from '../constants/commands';
 import { SETTINGS_SECTION, settingKeys } from '../constants/settings';
-import {
-  absolutePathKey,
-  planBaselineFiles,
-  writeBaselineFiles,
-} from '../services/baselineManager';
+import { absolutePathKey } from '../workspace/pathIdentity';
+import { planBaselineFiles, writeBaselineFiles } from '../services/baselineManager';
 import type { SpotBugsTreeDataProvider } from '../ui/spotbugsTreeDataProvider';
 
 let baselineCreationInFlight = false;
