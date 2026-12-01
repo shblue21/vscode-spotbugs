@@ -2,6 +2,8 @@ import * as assert from 'assert';
 import { mkdtemp, writeFile, rm } from 'fs/promises';
 import * as os from 'os';
 import * as path from 'path';
+import { projectReportRun } from '../services/projectResult';
+import { NO_CLASS_TARGETS_CODE } from '../workspace/analysisTargetCodes';
 import { installVscodeMock, resetVscodeMock } from './helpers/mockVscode';
 
 function analysisTarget(
@@ -116,21 +118,25 @@ describe('analysisService', () => {
     assert.strictEqual(detailed.outcome.failure?.code, 'NO_CLASS_TARGETS');
   });
 
-  it('carries file-analysis diagnostic scope into detailed analysis context', async () => {
+  it('preserves file and folder diagnostic scopes and returns native SARIF for the selected file', async () => {
+    const fileUri = vscode.Uri.file('/workspace/src/Foo.java') as any;
     const folderUri = vscode.Uri.file('/workspace/src') as any;
+    const config = { getAnalysisSettings: () => ({ effort: 'default' }) } as any;
+    const ruleId = 'NP_ALWAYS_NULL';
+    const nativeSarif = JSON.stringify({ version: '2.1.0', runs: [{ results: [{ ruleId }] }] });
     const token = { isCancellationRequested: false } as any;
     let receivedToken: unknown;
 
-    resolverModule.resolveFileAnalysisTargetDetailed = (async (_uri, actualToken) => {
+    resolverModule.resolveFileAnalysisTargetDetailed = (async (uri, actualToken) => {
       assert.strictEqual(actualToken, token);
       return {
         resolution: {
           status: 'ok',
-          target: analysisTarget('/workspace/build/classes', folderUri, {
+          target: analysisTarget(uri.fsPath, uri, {
             resolutionRoots: ['/workspace/build/classes'],
             runtimeClasspaths: ['/workspace/build/classes'],
             sourcepaths: ['/workspace/src'],
-            diagnosticScope: { kind: 'folder', uri: folderUri },
+            diagnosticScope: { kind: uri.fsPath === folderUri.fsPath ? 'folder' : 'file', uri },
           }),
         },
         issues: [],
@@ -139,25 +145,32 @@ describe('analysisService', () => {
     spotbugsClient.runSpotBugsAnalysis = (async (request, actualToken) => {
       receivedToken = actualToken;
       assert.strictEqual(request.payload.includeBaselineXml, undefined);
-      return undefined;
+      return JSON.stringify({ results: [{ type: ruleId, fullPath: fileUri.fsPath }], nativeSarif });
     }) as typeof spotbugsClient.runSpotBugsAnalysis;
 
-    const result = await service.analyzeFileDetailed(
-      { getAnalysisSettings: () => ({ effort: 'default' }) } as any,
-      folderUri,
-      token,
-    );
+    const result = await service.analyzeFileDetailed(config, fileUri, token);
 
     assert.strictEqual(receivedToken, token);
-    assert.strictEqual(result.context.diagnosticScope?.kind, 'folder');
-    assert.strictEqual(result.context.diagnosticScope?.uri.fsPath, folderUri.fsPath);
+    assert.strictEqual(result.context.diagnosticScope?.kind, 'file');
+    assert.strictEqual(result.context.diagnosticScope?.uri.fsPath, fileUri.fsPath);
+    assert.strictEqual(result.reportRuns.length, 1);
+    const [run] = result.reportRuns;
+    assert.strictEqual(run.projectUri, fileUri.toString());
+    assert.strictEqual(run.nativeSarif, nativeSarif);
+    assert.strictEqual(run.findings.length, 1);
+    assert.strictEqual(run.findings[0].type, ruleId);
+    assert.strictEqual(run.findings[0], result.outcome.findings[0]);
+
+    const folderResult = await service.analyzeFileDetailed(config, folderUri, token);
+    assert.strictEqual(folderResult.context.diagnosticScope?.kind, 'folder');
+    assert.strictEqual(folderResult.context.diagnosticScope?.uri.fsPath, folderUri.fsPath);
   });
 
-  it('aggregates per-project resolution issues in analyzeWorkspaceFromProjectsDetailed', async () => {
+  it('reports projects without class targets as skipped and preserves their resolution issues', async () => {
     resolverModule.resolveProjectAnalysisTargetDetailed = (async (projectUri) => ({
       resolution: {
         status: 'no-class-targets',
-        errorCode: 'NO_CLASS_TARGETS',
+        errorCode: NO_CLASS_TARGETS_CODE,
         message: `No classes for ${projectUri.toString()}`,
       },
       issues: [
@@ -182,7 +195,10 @@ describe('analysisService', () => {
       detailed.context.resolutionIssues.map((issue) => issue.code),
       ['JAVA_LS_REQUEST_FAILED', 'JAVA_LS_EMPTY_RUNTIME_CLASSPATH'],
     );
-    assert.strictEqual(detailed.results.length, 2);
+    assert.deepStrictEqual(
+      detailed.results.map((project) => projectReportRun(project).analysisStatus),
+      ['skipped', 'skipped'],
+    );
   });
 
   it('aggregates backend cleanup warnings in workspace context without adding project result state', async () => {

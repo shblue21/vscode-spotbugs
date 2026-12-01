@@ -1,7 +1,8 @@
 import { formatAnalysisErrors } from '../model/analysisErrors';
 import type { AnalysisOutcome } from '../model/analysisOutcome';
 import type { Finding } from '../model/finding';
-import type { AnalysisReportSummary } from '../model/analysisReport';
+import { NO_CLASS_TARGETS_CODE } from '../workspace/analysisTargetCodes';
+import type { AnalysisReportRun, AnalysisReportSummary } from '../model/analysisReport';
 
 export interface ProjectResult {
   projectUri: string;
@@ -53,4 +54,21 @@ export function projectResultFromOutcome(
     result.nativeSarif = outcome.nativeSarif;
   }
   return result;
+}
+
+export function projectReportStatus(result: ProjectResult): AnalysisReportRun['analysisStatus'] {
+  if (!result.error) return undefined;
+  return result.errorCode === NO_CLASS_TARGETS_CODE ? 'skipped' : 'failed';
+}
+
+export function projectReportRun(result: ProjectResult): AnalysisReportRun {
+  return {
+    projectUri: result.projectUri,
+    findings: result.findings,
+    analysisStatus: projectReportStatus(result),
+    spotbugsVersion: result.spotbugsVersion,
+    summary: result.reportSummary,
+    nativeSarif: result.nativeSarif,
+    baselineXml: result.baselineXml,
+  };
 }

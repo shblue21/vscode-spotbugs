@@ -11,10 +11,13 @@ import {
   ProjectStatusItem,
 } from './findingTreeItem';
 import * as path from 'path';
-import type { ProjectResult } from '../services/projectResult';
+import {
+  projectReportRun,
+  projectReportStatus,
+  type ProjectResult,
+} from '../services/projectResult';
 import type { AnalysisReportRun } from '../model/analysisReport';
 import type { AnalysisResultScope } from '../model/analysisResultScope';
-import { NO_CLASS_TARGETS_CODE } from '../workspace/analysisTargetCodes';
 import {
   applyFindingFilters,
   type FindingFilterKind,
@@ -137,19 +140,7 @@ export class SpotBugsTreeDataProvider implements TreeDataProvider<TreeItem> {
 
   public showWorkspaceResults(projectResults: ProjectResult[], workspaceFolder: Uri): void {
     const findings = projectResults.flatMap((result) => result.findings);
-    const reportRuns: AnalysisReportRun[] = projectResults.map((result) => ({
-      projectUri: result.projectUri,
-      findings: result.findings,
-      analysisStatus: result.error
-        ? result.errorCode === NO_CLASS_TARGETS_CODE
-          ? 'skipped'
-          : 'failed'
-        : undefined,
-      spotbugsVersion: result.spotbugsVersion,
-      summary: result.reportSummary,
-      nativeSarif: result.nativeSarif,
-      baselineXml: result.baselineXml,
-    }));
+    const reportRuns = projectResults.map(projectReportRun);
     this.transitionTo({
       kind: 'results',
       findings,
@@ -286,18 +277,15 @@ export class SpotBugsTreeDataProvider implements TreeDataProvider<TreeItem> {
   }
 
   private createFinalProjectStatusItems(projectResults: ProjectResult[]): ProjectStatusItem[] {
-    return projectResults
-      .filter((result) => !!result.error)
-      .map((result) => {
-        const item = new ProjectStatusItem(
-          result.projectUri,
-          this.toDisplayName(result.projectUri),
-        );
-        const status: ProjectStatus =
-          result.errorCode === NO_CLASS_TARGETS_CODE ? 'skipped' : 'failed';
-        item.setStatus(status, { error: result.error });
-        return item;
-      });
+    const items: ProjectStatusItem[] = [];
+    for (const result of projectResults) {
+      const status = projectReportStatus(result);
+      if (!status) continue;
+      const item = new ProjectStatusItem(result.projectUri, this.toDisplayName(result.projectUri));
+      item.setStatus(status, { error: result.error });
+      items.push(item);
+    }
+    return items;
   }
 
   private clearTransientViewState(): void {

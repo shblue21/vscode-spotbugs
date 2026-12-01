@@ -323,6 +323,7 @@ describe('spotbugsTreeDataProvider', () => {
           spotbugsVersion: '4.9.8',
           reportSummary: { analyzedClassCount: 1 },
           nativeSarif: '{"version":"2.1.0","runs":[]}',
+          baselineXml: '<BugCollection/>',
         },
       ],
       workspaceFolder,
@@ -336,7 +337,9 @@ describe('spotbugsTreeDataProvider', () => {
     const runs = provider.getReportRuns();
     assert.strictEqual(runs[0].findings[0], nextFinding);
     assert.strictEqual(runs[0].spotbugsVersion, '4.9.8');
+    assert.deepStrictEqual(runs[0].summary, { analyzedClassCount: 1 });
     assert.strictEqual(runs[0].nativeSarif, '{"version":"2.1.0","runs":[]}');
+    assert.strictEqual(runs[0].baselineXml, '<BugCollection/>');
   });
 
   it('clears transient search and filters during loading, failure, and workspace progress without resetting group or sort', async () => {
