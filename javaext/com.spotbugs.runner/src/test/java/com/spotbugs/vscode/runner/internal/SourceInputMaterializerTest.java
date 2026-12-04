@@ -65,6 +65,34 @@ public class SourceInputMaterializerTest {
     }
 
     @Test
+    public void nestedSourceBoundaryDoesNotExcludeLegitimateClassesInASharedOutput() throws Exception {
+        File project = temporaryFolder.newFolder("shared-output");
+        File src = mkdirs(project, "src");
+        File pkg = mkdirs(src, "demo");
+        File generated = mkdirs(pkg, "generated");
+        File tests = mkdirs(generated, "tests");
+        File output = mkdirs(project, "bin");
+        touch(pkg, "Main.java");
+        touch(mkdirs(generated, "other"), "Broken.java");
+        touch(mkdirs(generated, "demo/generated/keep"), "Keep.java");
+        touch(tests, "Hidden.java");
+        File main = writeClass(mkdirs(output, "demo"), "demo.Main", "Main.java");
+        File helper = writeClassWithoutSource(new File(output, "demo"), "demo.ParentHelper");
+        File broken = writeClass(mkdirs(output, "other"), "other.Broken", "Broken.java");
+        File keep = writeClass(mkdirs(output, "demo/generated/keep"), "demo.generated.keep.Keep", "Keep.java");
+        writeClass(mkdirs(output, "demo/generated/other"), "demo.generated.other.Broken", "Broken.java");
+        writeClass(mkdirs(output, "tests"), "tests.Hidden", "Hidden.java");
+
+        Map<String, String> mappings = Map.of(src.getPath(), output.getPath(), generated.getPath(), output.getPath());
+        for (File selected : List.of(src, pkg)) {
+            List<String> actual = new SourceInputMaterializer().resolveTargets(new String[] {selected.getPath()},
+                    List.of(output), List.of(src.getPath(), generated.getPath(), tests.getPath()), mappings, null);
+            assertEquals(selected.equals(pkg) ? sortedPaths(main, helper, broken, keep) : sortedPaths(main, broken, keep),
+                    sorted(actual));
+        }
+    }
+
+    @Test
     public void missingDescendantOutputDoesNotSearchOtherOutputs() throws Exception {
         File project = temporaryFolder.newFolder("missing-descendant");
         File root = mkdirs(project, "src");

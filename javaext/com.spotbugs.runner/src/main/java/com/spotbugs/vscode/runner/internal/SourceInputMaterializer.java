@@ -168,42 +168,41 @@ public class SourceInputMaterializer {
                     );
                 }
             }
-        } else if (relativeDir.isEmpty()) {
-            collectMappedClassesForSourceTree(
-                    sourceDirFile,
-                    targetResolutionRootDirs,
-                    sourceRoots,
-                    out,
-                    seen,
-                    sourceFiles,
-                    monitor
-            );
-        } else {
-            List<File> selectedOutputs = targetResolutionRootDirs;
-            Path selected = toNormalizedPath(sourceDir);
-            for (SourceRoot root : sourceRoots) {
-                if (selected != null && selected.startsWith(root.path)) {
-                    if (root.outputRoot != null) {
-                        selectedOutputs = Collections.singletonList(root.outputRoot.toFile());
-                    }
-                    break;
-                }
+            return true;
+        }
+
+        Path selected = toNormalizedPath(sourceDir);
+        SourceRoot owner = null;
+        Set<Path> boundaries = new HashSet<>();
+        for (SourceRoot root : sourceRoots) {
+            if (owner == null && selected != null && selected.startsWith(root.path)) owner = root;
+            if (selected != null && !root.path.equals(selected) && root.path.startsWith(selected)) {
+                boundaries.add(root.path);
             }
+        }
+        if (relativeDir.isEmpty()) {
+            if (!boundaries.isEmpty() && owner != null && owner.outputRoot != null) {
+                collectDeclaredSourceTree(sourceDirFile, owner, sourceRoots, out, seen, sourceFiles, monitor);
+            } else {
+                collectMappedClassesForSourceTree(sourceDirFile, targetResolutionRootDirs, sourceRoots,
+                        out, seen, sourceFiles, monitor);
+            }
+        } else {
+            List<File> selectedOutputs = owner != null && owner.outputRoot != null
+                    ? Collections.singletonList(owner.outputRoot.toFile()) : targetResolutionRootDirs;
             for (File outputRoot : selectedOutputs) {
                 checkCanceled(monitor);
                 if (outputRoot == null) continue;
                 File outputDir = new File(outputRoot, normalizePath(relativeDir));
                 if (outputDir.isDirectory()) {
-                    collectClassesForSelectedSources(sourceDirFile, outputDir, out, seen, sourceFiles, monitor);
+                    collectClassesForSelectedSources(sourceDirFile, outputDir, boundaries, out, seen, sourceFiles, monitor);
                 }
             }
-            for (SourceRoot root : sourceRoots) {
-                checkCanceled(monitor);
-                if (selected != null && !root.path.equals(selected)
-                        && root.path.startsWith(selected) && root.outputRoot != null) {
-                    collectDeclaredSourceTree(root.path.toFile(), root, sourceRoots,
-                            out, seen, sourceFiles, monitor);
-                }
+        }
+        for (SourceRoot root : sourceRoots) {
+            checkCanceled(monitor);
+            if (boundaries.contains(root.path) && root.outputRoot != null) {
+                collectDeclaredSourceTree(root.path.toFile(), root, sourceRoots, out, seen, sourceFiles, monitor);
             }
         }
         return true;
@@ -296,6 +295,7 @@ public class SourceInputMaterializer {
     private void collectClassesForSelectedSources(
             File sourceDir,
             File outputDir,
+            Set<Path> boundaries,
             List<String> out,
             Set<String> seen,
             SourceFileCache sourceFiles,
@@ -306,9 +306,12 @@ public class SourceInputMaterializer {
         for (File c : children) {
             checkCanceled(monitor);
             if (c.isDirectory()) {
+                File childSource = new File(sourceDir, c.getName());
+                if (!boundaries.isEmpty() && boundaries.contains(toNormalizedPath(childSource.getPath()))) continue;
                 collectClassesForSelectedSources(
-                        new File(sourceDir, c.getName()),
+                        childSource,
                         c,
+                        boundaries,
                         out,
                         seen,
                         sourceFiles,
