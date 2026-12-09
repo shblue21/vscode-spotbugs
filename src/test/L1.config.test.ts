@@ -1,5 +1,6 @@
 import * as assert from 'assert';
 import * as path from 'path';
+import type { AnalysisExecutionUnit } from '../model/analysisExecutionUnit';
 import { installVscodeMock, resetVscodeMock } from './helpers/mockVscode';
 
 installVscodeMock();
@@ -73,7 +74,13 @@ describe('Config', () => {
     const config = new configModule.Config({} as never);
 
     const resource = vscode.Uri.file('/workspace-b/src/main/java/App.java') as never;
-    const payload = buildAnalysisRequestPayload(config.getAnalysisSettings(resource), {});
+    const unit: AnalysisExecutionUnit = {
+      inputs: [{ kind: 'source', path: '/workspace-b/src/main/java/App.java' }],
+      environment: {},
+      targetSourceRoots: undefined,
+      sourceLookup: {},
+    };
+    const payload = buildAnalysisRequestPayload(config.getAnalysisSettings(resource), unit);
 
     assert.deepStrictEqual(
       config.getConfiguredPlugins().map((plugin) => plugin.enabled),
@@ -93,7 +100,7 @@ describe('Config', () => {
     });
     config.init();
     assert.strictEqual(
-      buildAnalysisRequestPayload(config.getAnalysisSettings(resource), {}).plugins,
+      buildAnalysisRequestPayload(config.getAnalysisSettings(resource), unit).plugins,
       undefined,
     );
   });

@@ -1,5 +1,6 @@
 import * as assert from 'assert';
 import { buildAnalysisRequestPayload } from '../lsp/analysisRequestBuilder';
+import type { AnalysisExecutionUnit } from '../model/analysisExecutionUnit';
 import type { AnalysisRequest } from '../model/analysisProtocol';
 import type { AnalysisSettings } from '../core/config';
 import { readAnalysisProtocolFixtureJson } from './helpers/analysisProtocolFixtures';
@@ -11,10 +12,17 @@ function makeSettings(overrides: Partial<AnalysisSettings> = {}): AnalysisSettin
   };
 }
 
+const unit: AnalysisExecutionUnit = {
+  inputs: [{ kind: 'source', path: '/workspace/src/App.java' }],
+  environment: {},
+  targetSourceRoots: undefined,
+  sourceLookup: {},
+};
+
 describe('analysisRequestBuilder', () => {
   it('validates confidence only when building an analysis request', () => {
     for (const minimumConfidence of [undefined, null, 'default', 'high', 'medium', 'low']) {
-      const payload = buildAnalysisRequestPayload(makeSettings({ minimumConfidence }), {});
+      const payload = buildAnalysisRequestPayload(makeSettings({ minimumConfidence }), unit);
       assert.strictEqual(
         payload.minimumConfidence,
         ['high', 'medium', 'low'].includes(minimumConfidence as string)
@@ -24,7 +32,7 @@ describe('analysisRequestBuilder', () => {
     }
     for (const minimumConfidence of ['', 'HIGH', 'unknown', 1, false, [], {}]) {
       assert.throws(
-        () => buildAnalysisRequestPayload(makeSettings({ minimumConfidence }), {}),
+        () => buildAnalysisRequestPayload(makeSettings({ minimumConfidence }), unit),
         /minimumConfidence/,
       );
     }
@@ -52,17 +60,23 @@ describe('analysisRequestBuilder', () => {
         priorityThreshold: 5,
       }),
       {
-        inputs: fixture.payload.inputs,
-        targetResolutionRoots: ['/workspace/build/classes', '/workspace/build/generated'],
-        runtimeClasspaths: ['/workspace/build/classes', '/workspace/lib/dependency.jar'],
-        extraAuxClasspaths: ['.'],
-        sourcepaths: ['/workspace/src/main/java', '/workspace/generated/sources'],
-        sourceLookupPaths: ['/workspace/source-attachments'],
-        sourceOutputs: Object.fromEntries([
-          ['/workspace/src/main/java', '/workspace/build/classes'],
-          ['/workspace/generated/sources', '/workspace/build/generated'],
-        ]),
-        includeBaselineXml: true,
+        inputs: [
+          {
+            kind: 'artifact',
+            path: fixture.targetPath,
+            resolutionRoots: ['/workspace/build/classes', '/workspace/build/generated'],
+            sourceOutputs: Object.fromEntries([
+              ['/workspace/src/main/java', '/workspace/build/classes'],
+              ['/workspace/generated/sources', '/workspace/build/generated'],
+            ]),
+          },
+        ],
+        environment: {
+          runtimeClasspaths: ['/workspace/build/classes', '/workspace/lib/dependency.jar'],
+        },
+        targetSourceRoots: ['/workspace/src/main/java', '/workspace/generated/sources'],
+        sourceLookup: { roots: ['/workspace/source-attachments'] },
+        options: { includeBaselineXml: true },
       },
     );
 
@@ -78,7 +92,7 @@ describe('analysisRequestBuilder', () => {
         excludeFilterPaths: [],
         excludeBaselineBugsPaths: [],
       }),
-      { sourceLookupPaths: [] },
+      { ...unit, sourceLookup: { roots: [] } },
     );
 
     assert.deepStrictEqual(payload.sourceLookupPaths, []);
@@ -87,11 +101,46 @@ describe('analysisRequestBuilder', () => {
     assert.strictEqual('runtimeClasspaths' in payload, true);
     assert.strictEqual(payload.runtimeClasspaths, null);
     assert.strictEqual('extraAuxClasspaths' in payload, true);
-    assert.strictEqual(payload.extraAuxClasspaths, null);
+    assert.deepStrictEqual(payload.extraAuxClasspaths, []);
     assert.strictEqual('includeFilterPaths' in payload, false);
     assert.strictEqual('excludeFilterPaths' in payload, false);
     assert.strictEqual('excludeBaselineBugsPaths' in payload, false);
     assert.strictEqual('includeBaselineXml' in payload, false);
+  });
+
+  it('merges input mappings and keeps the first occurrence of each output root', () => {
+    const src = '/src';
+    const gen = '/gen';
+    const first = {
+      kind: 'source' as const,
+      path: '/src/A.java',
+      resolutionRoots: ['/b', '/a'],
+      sourceOutputs: { [src]: '/a' },
+    };
+    const second = {
+      kind: 'source' as const,
+      path: '/gen/B.java',
+      resolutionRoots: ['/a', '/c'],
+      sourceOutputs: { [src]: '/a', [gen]: '/c' },
+    };
+    const payload = buildAnalysisRequestPayload(makeSettings(), {
+      ...unit,
+      inputs: [first, second],
+    });
+    assert.deepStrictEqual(payload.inputs, [
+      { kind: 'source', path: first.path },
+      { kind: 'source', path: second.path },
+    ]);
+    assert.deepStrictEqual(payload.targetResolutionRoots, ['/b', '/a', '/c']);
+    assert.deepStrictEqual(payload.sourceOutputs, { [src]: '/a', [gen]: '/c' });
+    assert.throws(
+      () =>
+        buildAnalysisRequestPayload(makeSettings(), {
+          ...unit,
+          inputs: [first, { ...second, sourceOutputs: { [src]: '/conflicting' } }],
+        }),
+      /Conflicting source output mappings in one analysis unit/,
+    );
   });
 
   it('copies filter arrays to prevent payload mutation from caller arrays', () => {
@@ -110,9 +159,9 @@ describe('analysisRequestBuilder', () => {
         excludeBaselineBugsPaths: baseline,
       }),
       {
-        targetResolutionRoots,
-        runtimeClasspaths,
-        extraAuxClasspaths: extraAux,
+        ...unit,
+        inputs: [{ ...unit.inputs[0], resolutionRoots: targetResolutionRoots }],
+        environment: { runtimeClasspaths },
       },
     );
 

@@ -1,38 +1,37 @@
 import type { AnalysisRequestPayload } from '../model/analysisProtocol';
-import { AnalysisSettings } from '../core/config';
+import type { AnalysisSettings } from '../core/config';
+import type { AnalysisExecutionUnit } from '../model/analysisExecutionUnit';
 
 export function buildAnalysisRequestPayload(
   settings: AnalysisSettings,
-  options: {
-    inputs?: AnalysisRequestPayload['inputs'];
-    targetResolutionRoots?: string[] | null;
-    runtimeClasspaths?: string[] | null;
-    extraAuxClasspaths?: string[] | null;
-    sourcepaths?: readonly string[] | null;
-    sourceLookupPaths?: readonly string[] | null;
-    sourceOutputs?: Record<string, string> | null;
-    includeBaselineXml?: boolean;
-  },
+  unit: AnalysisExecutionUnit,
 ): AnalysisRequestPayload {
   if (settings.configurationError) throw new Error(settings.configurationError.message);
+  const sourceOutputs: Record<string, string> = {};
+  for (const input of unit.inputs) {
+    for (const [source, output] of Object.entries(input.sourceOutputs ?? {})) {
+      if (sourceOutputs[source] && sourceOutputs[source] !== output)
+        throw new Error('Conflicting source output mappings in one analysis unit');
+      sourceOutputs[source] = output;
+    }
+  }
+
   const payload: AnalysisRequestPayload = {
-    inputs: (options.inputs ?? []).map((input) => ({ ...input })),
+    inputs: unit.inputs.map(({ kind, path }) => ({ kind, path })),
     effort: settings.effort,
-    targetResolutionRoots: Array.isArray(options.targetResolutionRoots)
-      ? options.targetResolutionRoots.slice()
+    targetResolutionRoots: unit.inputs.some((input) => Array.isArray(input.resolutionRoots))
+      ? [...new Set(unit.inputs.flatMap((input) => input.resolutionRoots ?? []))]
       : null,
-    runtimeClasspaths: Array.isArray(options.runtimeClasspaths)
-      ? options.runtimeClasspaths.slice()
+    runtimeClasspaths: unit.environment.runtimeClasspaths?.slice() ?? null,
+    extraAuxClasspaths: Array.isArray(settings.extraAuxClasspaths)
+      ? settings.extraAuxClasspaths.slice()
       : null,
-    extraAuxClasspaths: Array.isArray(options.extraAuxClasspaths)
-      ? options.extraAuxClasspaths.slice()
-      : null,
-    sourcepaths: Array.isArray(options.sourcepaths) ? options.sourcepaths.slice() : null,
-    ...(options.includeBaselineXml === true ? { includeBaselineXml: true } : {}),
+    sourcepaths: unit.targetSourceRoots?.slice() ?? null,
+    ...(unit.options?.includeBaselineXml === true ? { includeBaselineXml: true } : {}),
   };
 
-  if (Array.isArray(options.sourceLookupPaths)) {
-    payload.sourceLookupPaths = options.sourceLookupPaths.slice();
+  if (Array.isArray(unit.sourceLookup.roots)) {
+    payload.sourceLookupPaths = unit.sourceLookup.roots.slice();
   }
 
   const confidence = settings.minimumConfidence;
@@ -44,8 +43,8 @@ export function buildAnalysisRequestPayload(
     );
   }
 
-  if (options.sourceOutputs && Object.keys(options.sourceOutputs).length > 0) {
-    payload.sourceOutputs = { ...options.sourceOutputs };
+  if (Object.keys(sourceOutputs).length > 0) {
+    payload.sourceOutputs = sourceOutputs;
   }
 
   if (typeof settings.priorityThreshold === 'number') {
