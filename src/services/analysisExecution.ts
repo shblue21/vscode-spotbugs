@@ -9,7 +9,7 @@ import * as pathResolver from '../workspace/pathResolver';
 import * as spotbugsClient from '../lsp/spotbugsClient';
 import type { ParsedAnalysis, ParseResult } from '../lsp/spotbugsParser';
 import * as spotbugsParser from '../lsp/spotbugsParser';
-import * as analysisRequestBuilder from '../lsp/analysisRequestBuilder';
+import { buildAnalysisRequestPayload } from '../lsp/analysisRequestBuilder';
 import * as spotbugsMapper from '../lsp/spotbugsMapper';
 
 const ERROR_ANALYSIS_NO_RESPONSE = 'ANALYSIS_NO_RESPONSE';
@@ -28,7 +28,6 @@ const LOGGED_STATS_FIELDS = [
 type LoggerLike = Pick<typeof Logger, 'log' | 'error'>;
 
 export interface AnalysisExecutorDeps {
-  buildAnalysisRequestPayload: typeof analysisRequestBuilder.buildAnalysisRequestPayload;
   runSpotBugsAnalysis: typeof spotbugsClient.runSpotBugsAnalysis;
   parseAnalysisResponse: typeof spotbugsParser.parseAnalysisResponse;
   mapBugsToFindings: typeof spotbugsMapper.mapBugsToFindings;
@@ -38,7 +37,6 @@ export interface AnalysisExecutorDeps {
 
 function createDefaultDeps(): AnalysisExecutorDeps {
   return {
-    buildAnalysisRequestPayload: analysisRequestBuilder.buildAnalysisRequestPayload,
     runSpotBugsAnalysis: spotbugsClient.runSpotBugsAnalysis,
     parseAnalysisResponse: spotbugsParser.parseAnalysisResponse,
     mapBugsToFindings: spotbugsMapper.mapBugsToFindings,
@@ -75,7 +73,11 @@ export function createAnalysisExecutor(overrides: Partial<AnalysisExecutorDeps> 
       return preflightFailure;
     }
 
-    const raw = await executeAnalysisRequest(settings, analysisContext, token);
+    const payload = buildAnalysisRequestPayload(settings, analysisContext);
+    const raw = await deps.runSpotBugsAnalysis(
+      { targetPath: analysisContext.inputs[0].path, payload },
+      token,
+    );
     return analysisOutcomeFromRawResponse(raw, analysisContext);
   }
 
@@ -100,42 +102,6 @@ export function createAnalysisExecutor(overrides: Partial<AnalysisExecutorDeps> 
         message: `SpotBugs analysis failed: ${combined}`,
       },
     };
-  }
-
-  async function executeAnalysisRequest(
-    settings: AnalysisSettings,
-    context: AnalysisExecutionUnit,
-    token?: CancellationToken,
-  ): Promise<string | undefined> {
-    const sourceOutputs: Record<string, string> = {};
-    for (const input of context.inputs) {
-      for (const [source, output] of Object.entries(input.sourceOutputs ?? {})) {
-        if (sourceOutputs[source] && sourceOutputs[source] !== output)
-          throw new Error('Conflicting source output mappings in one analysis unit');
-        sourceOutputs[source] = output;
-      }
-    }
-    const payload = deps.buildAnalysisRequestPayload(settings, {
-      inputs: context.inputs.map((input) => ({ kind: input.kind, path: input.path })),
-      targetResolutionRoots: context.inputs.some((input) => Array.isArray(input.resolutionRoots))
-        ? [...new Set(context.inputs.flatMap((input) => input.resolutionRoots ?? []))]
-        : null,
-      runtimeClasspaths: context.environment.runtimeClasspaths
-        ? [...context.environment.runtimeClasspaths]
-        : null,
-      extraAuxClasspaths: settings.extraAuxClasspaths ?? null,
-      sourcepaths: context.targetSourceRoots ?? null,
-      sourceLookupPaths: context.sourceLookup.roots,
-      ...(context.inputs.some((input) => Boolean(input.sourceOutputs)) ? { sourceOutputs } : {}),
-      ...(context.options?.includeBaselineXml ? { includeBaselineXml: true } : {}),
-    });
-    return deps.runSpotBugsAnalysis(
-      {
-        targetPath: context.inputs[0].path,
-        payload,
-      },
-      token,
-    );
   }
 
   async function analysisOutcomeFromRawResponse(

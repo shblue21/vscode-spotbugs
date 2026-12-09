@@ -1,7 +1,6 @@
 import * as assert from 'assert';
 import type { Uri } from 'vscode';
 import type { AnalysisSettings } from '../core/config';
-import { buildAnalysisRequestPayload } from '../lsp/analysisRequestBuilder';
 import type { AnalysisExecutionUnit } from '../model/analysisExecutionUnit';
 import type { AnalysisExecutorDeps } from '../services/analysisExecution';
 import type { Finding } from '../model/finding';
@@ -51,7 +50,6 @@ function makeFinding(overrides: Partial<Finding> = {}): Finding {
 
 function makeDeps(overrides: Partial<AnalysisExecutorDeps> = {}): AnalysisExecutorDeps {
   return {
-    buildAnalysisRequestPayload,
     runSpotBugsAnalysis: async () =>
       JSON.stringify({
         results: [],
@@ -116,7 +114,6 @@ describe('analysisExecution', () => {
       };
       const executor = createAnalysisExecutor(
         makeDeps({
-          buildAnalysisRequestPayload: unexpected,
           runSpotBugsAnalysis: unexpected,
         }),
       );
@@ -141,28 +138,11 @@ describe('analysisExecution', () => {
     const backendResponse = JSON.stringify({
       results: [],
     });
-    const payload = {
-      inputs: [],
-      effort: 'max',
-      targetResolutionRoots: ['/payload/root'],
-      runtimeClasspaths: ['/payload/runtime'],
-      extraAuxClasspaths: ['/payload/extra.jar'],
-      sourcepaths: ['/payload/source'],
-    };
-    let builderSettings: AnalysisSettings | undefined;
-    let builderOptions:
-      | Parameters<AnalysisExecutorDeps['buildAnalysisRequestPayload']>[1]
-      | undefined;
     let backendRequest: Parameters<AnalysisExecutorDeps['runSpotBugsAnalysis']>[0] | undefined;
     let parserInput: string | undefined;
 
     const executor = createAnalysisExecutor(
       makeDeps({
-        buildAnalysisRequestPayload: (receivedSettings, options) => {
-          builderSettings = receivedSettings;
-          builderOptions = options;
-          return payload;
-        },
         runSpotBugsAnalysis: async (request) => {
           backendRequest = request;
           return backendResponse;
@@ -181,21 +161,19 @@ describe('analysisExecution', () => {
 
     await executor.run(settings, target);
 
-    assert.strictEqual(builderSettings, settings);
-    assert.deepStrictEqual(builderOptions, {
-      inputs: [{ kind: 'source', path: target.inputs[0].path }],
-      targetResolutionRoots: target.inputs[0].resolutionRoots,
-      runtimeClasspaths: target.environment.runtimeClasspaths,
-      extraAuxClasspaths: settings.extraAuxClasspaths,
-      sourcepaths: target.targetSourceRoots,
-      sourceLookupPaths: target.sourceLookup.roots,
-      sourceOutputs: target.inputs[0].sourceOutputs,
-    });
     assert.deepStrictEqual(backendRequest, {
       targetPath: target.inputs[0].path,
-      payload,
+      payload: {
+        inputs: [{ kind: 'source', path: target.inputs[0].path }],
+        effort: settings.effort,
+        targetResolutionRoots: target.inputs[0].resolutionRoots,
+        runtimeClasspaths: target.environment.runtimeClasspaths,
+        extraAuxClasspaths: settings.extraAuxClasspaths,
+        sourcepaths: target.targetSourceRoots,
+        sourceLookupPaths: target.sourceLookup.roots,
+        sourceOutputs: target.inputs[0].sourceOutputs,
+      },
     });
-    assert.strictEqual(backendRequest?.payload, payload);
     assert.strictEqual(parserInput, backendResponse);
   });
 
