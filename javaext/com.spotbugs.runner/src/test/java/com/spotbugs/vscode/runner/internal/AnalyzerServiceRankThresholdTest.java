@@ -102,6 +102,9 @@ public class AnalyzerServiceRankThresholdTest {
         assertEquals(1, summary.getAnalyzedClassCount());
         assertEquals(1, summary.getAnalyzedPackageCount());
         assertTrue(summary.getAnalyzedCodeSize() > 0);
+        String expectedFullPath = new File(fixtureSourceRoot(), fixtureBug.getRealSourcePath())
+                .getAbsolutePath();
+        assertEquals(expectedFullPath, fixtureBug.getFullPath());
         assertNotNull(fixtureBug.getLongMessage());
         assertNotNull(fixtureBug.getCategoryDescription());
         assertFalse(fixtureBug.getAnnotationMessages().isEmpty());
@@ -217,9 +220,9 @@ public class AnalyzerServiceRankThresholdTest {
         if (threshold != null) {
             json.addProperty("priorityThreshold", threshold);
         }
-        JsonArray sourcepaths = new JsonArray();
-        sourcepaths.add(fixtureSourceRoot().getAbsolutePath());
-        json.add("sourcepaths", sourcepaths);
+        JsonArray sourceLookupPaths = new JsonArray();
+        sourceLookupPaths.add(fixtureSourceRoot().getAbsolutePath());
+        json.add("sourceLookupPaths", sourceLookupPaths);
         ConfigParseResult parsed = new ConfigParser().parse(json.toString());
         assertFalse(parsed.hasError());
 

@@ -1,6 +1,7 @@
 import * as assert from 'assert';
 import type { Uri } from 'vscode';
 import type { AnalysisSettings } from '../core/config';
+import { buildAnalysisRequestPayload } from '../lsp/analysisRequestBuilder';
 import type { AnalysisExecutionUnit } from '../model/analysisExecutionUnit';
 import type { AnalysisExecutorDeps } from '../services/analysisExecution';
 import type { Finding } from '../model/finding';
@@ -28,9 +29,10 @@ function makeTarget(vscode: ReturnType<typeof installVscodeMock>): AnalysisExecu
     environment: {
       runtimeClasspaths: ['/workspace/build/classes', '/workspace/lib/dependency.jar'],
     },
+    targetSourceRoots: ['/workspace/src/main/java'],
     sourceLookup: {
       preferredResource,
-      roots: ['/workspace/src/main/java'],
+      roots: ['/workspace/source-lookup'],
     },
   };
 }
@@ -49,14 +51,7 @@ function makeFinding(overrides: Partial<Finding> = {}): Finding {
 
 function makeDeps(overrides: Partial<AnalysisExecutorDeps> = {}): AnalysisExecutorDeps {
   return {
-    buildAnalysisRequestPayload: (settings, options) => ({
-      inputs: [],
-      effort: settings.effort,
-      targetResolutionRoots: options.targetResolutionRoots ?? null,
-      runtimeClasspaths: options.runtimeClasspaths ?? null,
-      extraAuxClasspaths: options.extraAuxClasspaths ?? null,
-      sourcepaths: options.sourcepaths ?? null,
-    }),
+    buildAnalysisRequestPayload,
     runSpotBugsAnalysis: async () =>
       JSON.stringify({
         results: [],
@@ -192,7 +187,8 @@ describe('analysisExecution', () => {
       targetResolutionRoots: target.inputs[0].resolutionRoots,
       runtimeClasspaths: target.environment.runtimeClasspaths,
       extraAuxClasspaths: settings.extraAuxClasspaths,
-      sourcepaths: target.sourceLookup.roots,
+      sourcepaths: target.targetSourceRoots,
+      sourceLookupPaths: target.sourceLookup.roots,
       sourceOutputs: target.inputs[0].sourceOutputs,
     });
     assert.deepStrictEqual(backendRequest, {
@@ -370,14 +366,20 @@ describe('analysisExecution', () => {
   it('keeps the analysis-start sourcepath snapshot through backend execution', async () => {
     const { createAnalysisExecutor } = loadAnalysisExecution();
     const target = makeTarget(installVscodeMock());
-    let backendSourcepaths: string[] | null | undefined;
+    const targetRoots = ['/workspace/src/main/java'];
+    const lookupRoots = ['/workspace/source-lookup'];
+    target.targetSourceRoots = targetRoots;
+    target.sourceLookup.roots = lookupRoots;
+    let requestTargetRoots: string[] | null | undefined;
+    let requestLookupPaths: string[] | null | undefined;
     let enrichmentSourcepaths: readonly string[] | null | undefined;
     const executor = createAnalysisExecutor(
       makeDeps({
         runSpotBugsAnalysis: async (request) => {
-          backendSourcepaths = request.payload.sourcepaths;
-          const roots = target.sourceLookup.roots as string[];
-          roots.splice(0, roots.length, '/mutated');
+          requestTargetRoots = request.payload.sourcepaths;
+          requestLookupPaths = request.payload.sourceLookupPaths;
+          targetRoots.push('/extra-target');
+          lookupRoots.splice(0, lookupRoots.length, '/mutated');
           return JSON.stringify({ results: [] });
         },
         parseAnalysisResponse: () => ({
@@ -396,7 +398,8 @@ describe('analysisExecution', () => {
 
     await executor.run({ effort: 'default' }, target);
 
-    assert.deepStrictEqual(backendSourcepaths, ['/workspace/src/main/java']);
-    assert.deepStrictEqual(enrichmentSourcepaths, ['/workspace/src/main/java']);
+    assert.deepStrictEqual(requestTargetRoots, ['/workspace/src/main/java']);
+    assert.deepStrictEqual(requestLookupPaths, ['/workspace/source-lookup']);
+    assert.deepStrictEqual(enrichmentSourcepaths, ['/workspace/source-lookup']);
   });
 });

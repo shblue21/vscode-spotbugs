@@ -8,7 +8,8 @@ export function buildAnalysisRequestPayload(
     targetResolutionRoots?: string[] | null;
     runtimeClasspaths?: string[] | null;
     extraAuxClasspaths?: string[] | null;
-    sourcepaths?: string[] | null;
+    sourcepaths?: readonly string[] | null;
+    sourceLookupPaths?: readonly string[] | null;
     sourceOutputs?: Record<string, string> | null;
     includeBaselineXml?: boolean;
   },
@@ -29,6 +30,10 @@ export function buildAnalysisRequestPayload(
     sourcepaths: Array.isArray(options.sourcepaths) ? options.sourcepaths.slice() : null,
     ...(options.includeBaselineXml === true ? { includeBaselineXml: true } : {}),
   };
+
+  if (Array.isArray(options.sourceLookupPaths)) {
+    payload.sourceLookupPaths = options.sourceLookupPaths.slice();
+  }
 
   const confidence = settings.minimumConfidence;
   if (confidence === 'high' || confidence === 'medium' || confidence === 'low') {

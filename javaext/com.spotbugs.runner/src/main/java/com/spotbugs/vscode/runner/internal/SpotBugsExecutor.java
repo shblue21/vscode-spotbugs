@@ -54,7 +54,7 @@ public class SpotBugsExecutor {
                 Project project = new Project();
                 findBugs.setProject(project);
                 for (String target : input.getTargets()) project.addFile(target);
-                project.addSourceDirs(input.getSourcepaths());
+                project.addSourceDirs(input.getSourceLookupPaths());
                 for (String path : input.getAuxClasspaths()) project.addAuxClasspathEntry(path);
                 DeferredSarifBugReporter reporter = new DeferredSarifBugReporter(project);
                 reporter.setPriorityThreshold(options.getConfidenceThreshold());

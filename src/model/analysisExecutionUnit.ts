@@ -23,6 +23,7 @@ interface AnalysisExecutionOptions {
 export interface AnalysisExecutionUnit {
   inputs: readonly PathAnalysisInput[];
   environment: AnalysisEnvironment;
+  targetSourceRoots: readonly string[] | undefined;
   sourceLookup: SourceLookupContext;
   options?: AnalysisExecutionOptions;
 }

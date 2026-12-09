@@ -150,6 +150,7 @@ describe('Config', () => {
     const outcome = await executor.run(config.getAnalysisSettings(), {
       inputs: [{ kind: 'artifact', path: '/workspace/Example.class' }],
       environment: {},
+      targetSourceRoots: undefined,
       sourceLookup: {},
     });
     assert.strictEqual(outcome.failure?.code, 'CFG_PLUGINS_INVALID');

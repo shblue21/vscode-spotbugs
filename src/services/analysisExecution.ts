@@ -124,7 +124,8 @@ export function createAnalysisExecutor(overrides: Partial<AnalysisExecutorDeps> 
         ? [...context.environment.runtimeClasspaths]
         : null,
       extraAuxClasspaths: settings.extraAuxClasspaths ?? null,
-      sourcepaths: context.sourceLookup.roots ? [...context.sourceLookup.roots] : null,
+      sourcepaths: context.targetSourceRoots ?? null,
+      sourceLookupPaths: context.sourceLookup.roots,
       ...(context.inputs.some((input) => Boolean(input.sourceOutputs)) ? { sourceOutputs } : {}),
       ...(context.options?.includeBaselineXml ? { includeBaselineXml: true } : {}),
     });

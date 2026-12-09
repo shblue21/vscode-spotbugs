@@ -76,7 +76,7 @@ export async function planAnalysis(
         scope = {
           kind: 'source-roots',
           uris: knownOwner
-            ? (unit.sourceLookup.roots ?? [])
+            ? (unit.targetSourceRoots ?? [])
                 .filter((root) => isPathInsideOrEqual(resource.fsPath, root))
                 .map((root) => Uri.file(root))
             : [],
