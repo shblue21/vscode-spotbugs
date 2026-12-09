@@ -43,7 +43,7 @@ public class AnalyzerService {
         return result;
     }
 
-    private PreparedAnalysisInput prepareAnalysis(IProgressMonitor monitor, AnalysisInput[] inputs) throws java.io.IOException {
+    PreparedAnalysisInput prepareAnalysis(IProgressMonitor monitor, AnalysisInput[] inputs) throws java.io.IOException {
         checkCanceled(monitor);
         this.lastTargetCount = 0;
         this.lastTargetResolutionRootCount = 0;
@@ -54,10 +54,9 @@ public class AnalyzerService {
 
         ClasspathConfigurer cpCfg = new ClasspathConfigurer();
         List<java.io.File> targetResolutionRootDirs = cpCfg.directoriesFrom(config.getTargetResolutionRoots());
-        List<String> sourcepaths = config.getSourcepaths();
         this.lastTargetResolutionRootCount = targetResolutionRootDirs.size();
         List<String> targets = new InputMaterializer().resolveTargets(
-                inputs, targetResolutionRootDirs, sourcepaths,
+                inputs, targetResolutionRootDirs, config.getTargetSourceRoots(),
                 config.getSourceOutputs(), monitor);
         this.lastTargetCount = targets.size();
         if (targets.isEmpty()) {
@@ -67,14 +66,14 @@ public class AnalyzerService {
         List<String> auxClasspaths = cpCfg.buildEffectiveAuxClasspath(
                 config.getRuntimeClasspaths(), config.getExtraAuxClasspaths());
         this.lastAuxClasspathCount = auxClasspaths.size();
-        return new PreparedAnalysisInput(targets, sourcepaths, auxClasspaths);
+        return new PreparedAnalysisInput(targets, config.getSourceLookupPaths(), auxClasspaths);
     }
 
     private void applyFullPaths(List<BugInfo> bugs, IProgressMonitor monitor, AnalysisInput[] inputs) {
         if (bugs == null || bugs.isEmpty()) {
             return;
         }
-        List<String> sourcepaths = config.getSourcepaths();
+        List<String> sourceLookupPaths = config.getSourceLookupPaths();
         SourcePathResolver resolver = new SourcePathResolver();
         for (BugInfo bug : bugs) {
             checkCanceled(monitor);
@@ -85,7 +84,7 @@ public class AnalyzerService {
                 continue;
             }
             for (AnalysisInput input : inputs) {
-                String fullPath = resolver.resolve(bug.getRealSourcePath(), sourcepaths, input.path, monitor);
+                String fullPath = resolver.resolve(bug.getRealSourcePath(), sourceLookupPaths, input.path, monitor);
                 if (fullPath != null && !fullPath.isEmpty()) {
                     bug.setFullPath(fullPath);
                     break;

@@ -14,7 +14,10 @@ export interface AnalysisRequestPayload {
   targetResolutionRoots?: string[] | null;
   runtimeClasspaths?: string[] | null;
   extraAuxClasspaths?: string[] | null;
+  /** Source roots used to select bytecode. */
   sourcepaths?: string[] | null;
+  /** Roots for finding source files. Defaults to sourcepaths when omitted or null. */
+  sourceLookupPaths?: string[] | null;
   sourceOutputs?: Record<string, string> | null;
   priorityThreshold?: number;
   includeFilterPaths?: string[];

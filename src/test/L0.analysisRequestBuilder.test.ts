@@ -57,6 +57,7 @@ describe('analysisRequestBuilder', () => {
         runtimeClasspaths: ['/workspace/build/classes', '/workspace/lib/dependency.jar'],
         extraAuxClasspaths: ['.'],
         sourcepaths: ['/workspace/src/main/java', '/workspace/generated/sources'],
+        sourceLookupPaths: ['/workspace/source-attachments'],
         sourceOutputs: Object.fromEntries([
           ['/workspace/src/main/java', '/workspace/build/classes'],
           ['/workspace/generated/sources', '/workspace/build/generated'],
@@ -69,7 +70,7 @@ describe('analysisRequestBuilder', () => {
     assert.deepStrictEqual(payload, fixture.payload);
   });
 
-  it('omits optional fields when arrays are empty', () => {
+  it('preserves explicit empty source lookup paths while omitting empty filters', () => {
     const payload = buildAnalysisRequestPayload(
       makeSettings({
         extraAuxClasspaths: [],
@@ -77,9 +78,10 @@ describe('analysisRequestBuilder', () => {
         excludeFilterPaths: [],
         excludeBaselineBugsPaths: [],
       }),
-      {},
+      { sourceLookupPaths: [] },
     );
 
+    assert.deepStrictEqual(payload.sourceLookupPaths, []);
     assert.strictEqual('targetResolutionRoots' in payload, true);
     assert.strictEqual(payload.targetResolutionRoots, null);
     assert.strictEqual('runtimeClasspaths' in payload, true);

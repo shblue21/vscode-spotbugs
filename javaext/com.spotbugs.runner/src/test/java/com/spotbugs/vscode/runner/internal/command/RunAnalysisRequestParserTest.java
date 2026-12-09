@@ -18,6 +18,8 @@ import org.junit.rules.TemporaryFolder;
 
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
+import com.google.gson.JsonNull;
+import com.google.gson.JsonParser;
 import com.spotbugs.vscode.runner.internal.config.Effort;
 import com.spotbugs.vscode.runner.internal.config.AnalysisConfig;
 
@@ -61,12 +63,13 @@ public class RunAnalysisRequestParserTest {
         assertEquals(Collections.singletonList("."), request.getConfig().getExtraAuxClasspaths());
         assertEquals(
                 Arrays.asList("/workspace/src/main/java", "/workspace/generated/sources"),
-                request.getConfig().getSourcepaths()
+                request.getConfig().getTargetSourceRoots()
         );
         assertEquals(
                 "/workspace/build/generated",
                 request.getConfig().getSourceOutputs().get("/workspace/generated/sources")
         );
+        assertEquals(List.of("/workspace/source-attachments"), request.getConfig().getSourceLookupPaths());
         assertEquals(5, request.getConfig().getExecutionOptions().getRankThreshold());
         assertEquals(
                 resolvedFixturePathList(payload, "includeFilterPaths"),
@@ -90,6 +93,23 @@ public class RunAnalysisRequestParserTest {
         assertEquals(request.getConfig().getExecutionOptions().getPluginPaths(),
                 parser.parse(context(fixture.get("targetPath").getAsString(), parseablePayload.toString()))
                         .getConfig().getExecutionOptions().getPluginPaths());
+    }
+
+    @Test
+    public void onlyUnspecifiedLookupPathsInheritTargetSourceRoots() throws Exception {
+        JsonObject payload = JsonParser.parseString(
+                "{\"inputs\":[{\"kind\":\"source\",\"path\":\"/project\"}],\"sourcepaths\":[\"/src\"]}").getAsJsonObject();
+        AnalysisConfig omitted = parser.parse(context("/project", payload.toString())).getConfig();
+        assertEquals(List.of("/src"), omitted.getSourceLookupPaths());
+
+        payload.add("sourceLookupPaths", JsonNull.INSTANCE);
+        AnalysisConfig explicitNull = parser.parse(context("/project", payload.toString())).getConfig();
+        assertEquals(List.of("/src"), explicitNull.getSourceLookupPaths());
+
+        payload.add("sourceLookupPaths", new JsonArray());
+        AnalysisConfig explicitEmpty = parser.parse(context("/project", payload.toString())).getConfig();
+        assertEquals(List.of(), explicitEmpty.getSourceLookupPaths());
+        assertEquals(List.of("/src"), explicitEmpty.getTargetSourceRoots());
     }
 
     @Test

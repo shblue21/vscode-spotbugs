@@ -755,13 +755,13 @@ describe('analysisTargetResolver', () => {
       );
 
       assert.strictEqual(result.resolution.status, 'ok', testCase.sourcepath);
-      assert.deepStrictEqual(
-        result.resolution.status === 'ok'
-          ? result.resolution.target.unit.inputs[0].resolutionRoots
-          : undefined,
-        [outputRoot],
-        testCase.sourcepath,
-      );
+      const unit = result.resolution.target.unit;
+      assert.deepStrictEqual(unit.inputs[0].resolutionRoots, [outputRoot], testCase.sourcepath);
+      const lookupRoots = unit.sourceLookup.roots;
+      assert.deepStrictEqual(lookupRoots, [testCase.sourcepath]);
+      assert.ok(Array.isArray(lookupRoots));
+      lookupRoots.push('/workspace/source-attachments');
+      assert.deepStrictEqual(unit.targetSourceRoots, [testCase.sourcepath]);
     }
   });
 

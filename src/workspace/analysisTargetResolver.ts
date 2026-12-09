@@ -132,9 +132,10 @@ export function createTargetResolver(overrides: Partial<TargetResolverDeps> = {}
           },
         ],
         environment: { runtimeClasspaths: args.runtimeClasspaths },
+        targetSourceRoots: args.sourcepaths,
         sourceLookup: {
           preferredResource: args.sourceLookupResource,
-          roots: args.sourcepaths,
+          roots: args.sourcepaths?.slice(),
         },
       },
       diagnosticScope: args.diagnosticScope,

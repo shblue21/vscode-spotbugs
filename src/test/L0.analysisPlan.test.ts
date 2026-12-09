@@ -50,6 +50,7 @@ describe('analysis plan execution', () => {
       settings: { effort: 'default' },
       inputs: [{ kind: 'source', path }],
       environment: {},
+      targetSourceRoots: undefined,
       sourceLookup: {},
     });
     const plan: AnalysisPlan = {

@@ -17,7 +17,8 @@ public final class AnalysisConfig {
     private final List<String> targetResolutionRoots;
     private final List<String> runtimeClasspaths;
     private final List<String> extraAuxClasspaths;
-    private final List<String> sourcepaths;
+    private final List<String> targetSourceRoots;
+    private final List<String> sourceLookupPaths;
     private final Map<String, String> sourceOutputs;
 
     private AnalysisConfig(Builder b) {
@@ -31,9 +32,10 @@ public final class AnalysisConfig {
         this.extraAuxClasspaths = b.extraAuxClasspaths == null
                 ? Collections.emptyList()
                 : Collections.unmodifiableList(new ArrayList<>(b.extraAuxClasspaths));
-        this.sourcepaths = b.sourcepaths == null
+        this.targetSourceRoots = b.targetSourceRoots == null
                 ? Collections.emptyList()
-                : Collections.unmodifiableList(new ArrayList<>(b.sourcepaths));
+                : Collections.unmodifiableList(new ArrayList<>(b.targetSourceRoots));
+        this.sourceLookupPaths = List.copyOf(b.sourceLookupPaths);
         this.sourceOutputs = b.sourceOutputs == null
                 ? Collections.emptyMap()
                 : Collections.unmodifiableMap(new LinkedHashMap<>(b.sourceOutputs));
@@ -42,7 +44,8 @@ public final class AnalysisConfig {
     public List<String> getTargetResolutionRoots() { return targetResolutionRoots; }
     public List<String> getRuntimeClasspaths() { return runtimeClasspaths; }
     public List<String> getExtraAuxClasspaths() { return extraAuxClasspaths; }
-    public List<String> getSourcepaths() { return sourcepaths; }
+    public List<String> getTargetSourceRoots() { return targetSourceRoots; }
+    public List<String> getSourceLookupPaths() { return sourceLookupPaths; }
     public Map<String, String> getSourceOutputs() { return sourceOutputs; }
 
     public AnalysisExecutionOptions getExecutionOptions() { return executionOptions; }
@@ -56,13 +59,15 @@ public final class AnalysisConfig {
         private List<String> targetResolutionRoots;
         private List<String> runtimeClasspaths;
         private List<String> extraAuxClasspaths;
-        private List<String> sourcepaths;
+        private List<String> targetSourceRoots;
+        private List<String> sourceLookupPaths = Collections.emptyList();
         private Map<String, String> sourceOutputs;
 
         Builder targetResolutionRoots(List<String> roots) { this.targetResolutionRoots = roots; return this; }
         Builder runtimeClasspaths(List<String> cp) { this.runtimeClasspaths = cp; return this; }
         Builder extraAuxClasspaths(List<String> cp) { this.extraAuxClasspaths = cp; return this; }
-        Builder sourcepaths(List<String> sp) { this.sourcepaths = sp; return this; }
+        Builder targetSourceRoots(List<String> roots) { this.targetSourceRoots = roots; return this; }
+        Builder sourceLookupPaths(List<String> paths) { this.sourceLookupPaths = paths; return this; }
         Builder sourceOutputs(Map<String, String> outputs) { this.sourceOutputs = outputs; return this; }
 
         AnalysisConfig build() { return new AnalysisConfig(this); }

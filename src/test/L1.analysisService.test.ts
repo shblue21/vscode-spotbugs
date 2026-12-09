@@ -28,6 +28,7 @@ function analysisTarget(
         },
       ],
       environment: { runtimeClasspaths: options.runtimeClasspaths },
+      targetSourceRoots: options.sourcepaths,
       sourceLookup: {
         preferredResource: resource,
         roots: options.sourcepaths,
@@ -70,7 +71,7 @@ describe('analysisService', () => {
       resolution: {
         status: 'ok',
         target: {
-          unit: { inputs, environment: {}, sourceLookup: {} },
+          unit: { inputs, environment: {}, targetSourceRoots: undefined, sourceLookup: {} },
         },
       },
       issues: [],
@@ -86,6 +87,33 @@ describe('analysisService', () => {
       [resource.toString()],
     );
     assert.deepStrictEqual(requests, [inputs]);
+  });
+
+  it('limits project diagnostic replacement to the selected source roots', async () => {
+    const project = vscode.Uri.file('/workspace/project') as any;
+    const selected = '/workspace/project/src';
+    const lookupOnly = '/workspace/project/attached';
+    const target = analysisTarget(project.fsPath, project, { sourcepaths: [selected] });
+    target.unit.sourceLookup.roots = [selected, lookupOnly];
+    resolverModule.resolveProjectAnalysisTargetDetailed = async () => ({
+      resolution: { status: 'ok', target },
+      issues: [],
+    });
+    vscode.commands.executeCommand = async () => [project.toString()];
+    spotbugsClient.runSpotBugsAnalysis = async () => JSON.stringify({ results: [] });
+
+    const result = await service.analyzeFileDetailed(
+      { getAnalysisSettings: () => ({ effort: 'default' }) } as any,
+      project,
+      undefined,
+      'project',
+    );
+    const scope = result.context.diagnosticScope;
+    assert.ok(scope?.kind === 'source-roots');
+    assert.deepStrictEqual(
+      scope.uris.map((uri) => uri.fsPath),
+      [selected],
+    );
   });
 
   it('returns resolution issues through analyzeFileDetailed', async () => {

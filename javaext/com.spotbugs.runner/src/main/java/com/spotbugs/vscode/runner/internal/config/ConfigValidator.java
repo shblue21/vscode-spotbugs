@@ -41,7 +41,9 @@ public class ConfigValidator {
         List<String> targetResolutionRoots = normalizeList(schema.getTargetResolutionRoots());
         List<String> runtimeClasspaths = normalizeList(schema.getRuntimeClasspaths());
         List<String> extraAuxClasspaths = normalizeList(schema.getExtraAuxClasspaths());
-        List<String> sps = normalizeList(schema.getSourcepaths());
+        List<String> targetSourceRoots = normalizeList(schema.getSourcepaths());
+        List<String> sourceLookupPaths = schema.getSourceLookupPaths() == null
+                ? targetSourceRoots : normalizeList(schema.getSourceLookupPaths());
         Map<String, String> sourceOutputs = normalizeMap(schema.getSourceOutputs());
 
         Integer priorityThreshold = schema.getPriorityThreshold();
@@ -100,7 +102,8 @@ public class ConfigValidator {
             .targetResolutionRoots(targetResolutionRoots)
             .runtimeClasspaths(runtimeClasspaths)
             .extraAuxClasspaths(extraAuxClasspaths)
-            .sourcepaths(sps)
+            .targetSourceRoots(targetSourceRoots)
+            .sourceLookupPaths(sourceLookupPaths)
             .sourceOutputs(sourceOutputs)
             .build();
 

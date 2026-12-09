@@ -13,7 +13,8 @@ public class ConfigSchema {
     private List<String> targetResolutionRoots; // optional
     private List<String> runtimeClasspaths;   // optional
     private List<String> extraAuxClasspaths;  // optional
-    private List<String> sourcepaths;         // optional
+    private List<String> sourcepaths;         // optional source roots for target selection
+    private List<String> sourceLookupPaths;   // optional roots for locating source files
     private Map<String, String> sourceOutputs; // optional source-to-output mapping
     private String minimumConfidence;
     private Integer priorityThreshold;        // optional
@@ -29,6 +30,7 @@ public class ConfigSchema {
     public List<String> getRuntimeClasspaths() { return runtimeClasspaths; }
     public List<String> getExtraAuxClasspaths() { return extraAuxClasspaths; }
     public List<String> getSourcepaths() { return sourcepaths; }
+    public List<String> getSourceLookupPaths() { return sourceLookupPaths; }
     public Map<String, String> getSourceOutputs() { return sourceOutputs; }
     public String getMinimumConfidence() { return minimumConfidence; }
     public Integer getPriorityThreshold() { return priorityThreshold; }

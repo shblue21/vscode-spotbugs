@@ -17,6 +17,9 @@
       "/workspace/src/main/java",
       "/workspace/generated/sources"
     ],
+    "sourceLookupPaths": [
+      "/workspace/source-attachments"
+    ],
     "sourceOutputs": {
       "/workspace/src/main/java": "/workspace/build/classes",
       "/workspace/generated/sources": "/workspace/build/generated"
