@@ -150,10 +150,14 @@ public class RunAnalysisRequestParserTest {
 
     @Test
     public void parsesMultipleTypedInputsIndependentlyOfDisplayTarget() throws Exception {
-        RunAnalysisRequest request = parser.parse(context("display", "{\"inputs\":[{\"kind\":\"source\",\"path\":\"/project/A.java\"},{\"kind\":\"artifact\",\"path\":\"/project/B.jar\"}]}"));
+        RunAnalysisRequest request = parser.parse(context("display", "{\"inputs\":["
+                + "{\"kind\":\"source\",\"path\":\"/shared\",\"nestedSourceRoots\":[\"/shared/checks\"]},"
+                + "{\"kind\":\"artifact\",\"path\":\"/project/B.jar\"}]}"));
         assertEquals(2, request.getInputs().length);
         assertEquals(com.spotbugs.vscode.runner.internal.AnalysisInput.Kind.SOURCE, request.getInputs()[0].kind);
         assertEquals("/project/B.jar", request.getInputs()[1].path);
+        assertEquals(List.of("/shared/checks"), request.getInputs()[0].nestedSourceRoots);
+        assertTrue(request.getInputs()[1].nestedSourceRoots.isEmpty());
     }
 
     @Test

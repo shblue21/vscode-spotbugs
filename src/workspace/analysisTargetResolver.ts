@@ -18,7 +18,7 @@ import {
 import { containsMatchingFile } from './fileTraversal';
 import { isPathInsideOrEqual, pathComparisonKey, relativePath, uniquePaths } from './pathIdentity';
 import { getProjectRootPaths } from './projectDiscovery';
-import type { SourceSelection } from './classpathTypes';
+import type { SharedOutputSource, SourceSelection } from './classpathTypes';
 
 interface AnalysisTarget {
   unit: AnalysisExecutionUnit;
@@ -87,6 +87,7 @@ export function createTargetResolver(overrides: Partial<TargetResolverDeps> = {}
     runtimeClasspaths?: string[];
     sourcepaths?: string[];
     sourceOutputs?: Record<string, string>;
+    sharedSources?: SharedOutputSource[];
     issues: AnalysisResolutionIssue[];
   };
 
@@ -145,6 +146,7 @@ export function createTargetResolver(overrides: Partial<TargetResolverDeps> = {}
   async function readClasspaths(
     project: Uri,
     options: {
+      includeSharedOutputSources?: boolean;
       logSuccess?: boolean;
       logEmpty?: boolean;
       logFailure?: boolean;
@@ -156,6 +158,7 @@ export function createTargetResolver(overrides: Partial<TargetResolverDeps> = {}
   ): Promise<ClasspathInfo> {
     try {
       const outcome = await deps.getClasspathsOutcome(project, {
+        includeSharedOutputSources: options.includeSharedOutputSources,
         logFailures: options.logFailure,
         expectedProjectRoot: options.expectedProjectRoot,
         scope: options.scope,
@@ -191,6 +194,7 @@ export function createTargetResolver(overrides: Partial<TargetResolverDeps> = {}
         runtimeClasspaths:
           cp.runtimeClasspaths.length > 0 ? cp.runtimeClasspaths.slice() : undefined,
         sourcepaths: cp.sourcepaths.slice(),
+        sharedSources: cp.sharedSources,
         sourceOutputs: cp.sourceOutputs ? { ...cp.sourceOutputs } : undefined,
         issues: outcome.issues,
       };
@@ -502,11 +506,13 @@ export function createTargetResolver(overrides: Partial<TargetResolverDeps> = {}
       sourcepaths,
       sourceOutputs,
       sourceSelection,
+      sharedSources,
       issues,
     } = await readClasspaths(projectUri, {
       logEmpty: true,
       logFailure: true,
       expectedProjectRoot: projectUri,
+      includeSharedOutputSources: true,
       scope: 'runtime',
       analysisResource: projectUri,
       token,
@@ -554,24 +560,39 @@ export function createTargetResolver(overrides: Partial<TargetResolverDeps> = {}
         ? projectRoot
         : outputResolution.outputPath;
 
-    return {
-      resolution: {
-        status: 'ok',
-        target: createAnalysisTarget({
-          kind:
-            sourceSelection !== 'source-less' && analysisPath === projectRoot
-              ? 'source'
-              : 'artifact',
-          targetPath: analysisPath,
-          sourceLookupResource: projectUri,
-          targetResolutionRoots: classTargetRoots,
-          runtimeClasspaths,
-          sourcepaths,
-          sourceOutputs,
-        }),
-      },
-      issues: resolutionIssues,
-    };
+    const kind =
+      sourceSelection !== 'source-less' && analysisPath === projectRoot ? 'source' : 'artifact';
+    const target = createAnalysisTarget({
+      kind,
+      targetPath: analysisPath,
+      sourceLookupResource: projectUri,
+      targetResolutionRoots: classTargetRoots,
+      runtimeClasspaths,
+      sourcepaths,
+      sourceOutputs,
+    });
+    if (kind === 'source' && sharedSources) {
+      const usableOutputKeys = new Set(
+        outputResolution.targetResolutionRoots.map(pathComparisonKey),
+      );
+      const usableSharedSources = sharedSources.filter(({ output }) =>
+        usableOutputKeys.has(pathComparisonKey(output)),
+      );
+      target.unit.inputs = [
+        ...target.unit.inputs,
+        ...usableSharedSources.map(({ path, output, nestedSourceRoots }) => ({
+          kind: 'source' as const,
+          path,
+          sourceOutputs: { [path]: output },
+          nestedSourceRoots,
+        })),
+      ];
+      target.unit.sourceLookup.roots = uniquePaths([
+        ...(sourcepaths ?? []),
+        ...usableSharedSources.map(({ path }) => path),
+      ]);
+    }
+    return { resolution: { status: 'ok', target }, issues: resolutionIssues };
   }
 
   return {

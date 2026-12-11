@@ -30,6 +30,44 @@ public class InputMaterializerTest {
     }
 
     @Test
+    public void additionalMappedSourceDirectoryUsesOnlyMatchingClassesInTheSharedOutput() throws Exception {
+        File primary = temporary.newFolder("src");
+        File shared = temporary.newFolder("shared");
+        File output = temporary.newFolder("classes");
+        Files.createFile(new File(primary, "App.java").toPath());
+        Files.createFile(new File(shared, "Broken.java").toPath());
+        File app = new File(output, "App.class");
+        File broken = new File(output, "Broken.class");
+        Files.createFile(app.toPath());
+        Files.createFile(broken.toPath());
+        Files.createFile(new File(output, "Other.class").toPath());
+        Files.createFile(new File(shared, "stray.jar").toPath());
+        var checks = Files.createDirectory(shared.toPath().resolve("checks"));
+        var child = Files.createDirectory(shared.toPath().resolve("child"));
+        Files.createFile(checks.resolve("Moved.java"));
+        Files.createFile(child.resolve("Keep.java"));
+        Files.createFile(Files.createDirectory(output.toPath().resolve("checks")).resolve("Moved.class"));
+        Files.createFile(Files.createDirectory(output.toPath().resolve("child")).resolve("Keep.class"));
+        var keep = Files.createFile(output.toPath().resolve("Keep.class"));
+
+        var sharedInput = new AnalysisInput(AnalysisInput.Kind.SOURCE, shared.getPath(),
+                List.of(child.toString(), checks.toString()));
+        var inputs = new AnalysisInput[] {
+                new AnalysisInput(AnalysisInput.Kind.SOURCE, primary.getPath()),
+                sharedInput,
+                new AnalysisInput(AnalysisInput.Kind.SOURCE, child.toString()) };
+        var mappings = Map.of(primary.getPath(), output.getPath(), shared.getPath(), output.getPath(),
+                child.toString(), output.getPath());
+        var materializer = new InputMaterializer();
+        var actualTargets = materializer.resolveTargets(
+                inputs, List.of(output), List.of(primary.getPath()), mappings, null);
+        assertEquals(List.of(app.getAbsolutePath(), broken.getAbsolutePath(), keep.toString()), actualTargets);
+        var targetsWithoutOutput = materializer.resolveTargets(new AnalysisInput[] { sharedInput },
+                List.of(), List.of(primary.getPath()), mappings, null);
+        assertTrue(targetsWithoutOutput.isEmpty());
+    }
+
+    @Test
     public void multipleExplicitInputsAreDeduplicatedInOrder() throws Exception {
         File a = temporary.newFile("A.class");
         File b = temporary.newFile("B.jar");

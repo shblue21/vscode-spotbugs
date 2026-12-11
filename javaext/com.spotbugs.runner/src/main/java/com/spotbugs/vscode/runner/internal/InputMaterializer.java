@@ -16,7 +16,7 @@ public final class InputMaterializer {
         ArtifactInputMaterializer artifact = new ArtifactInputMaterializer();
         for (AnalysisInput input : inputs) {
             targets.addAll(input.kind == AnalysisInput.Kind.SOURCE
-                    ? source.resolveTargets(new String[] { input.path }, outputs, sources, sourceOutputs, monitor)
+                    ? source.resolveTargets(new String[] { input.path }, outputs, sources, sourceOutputs, input.nestedSourceRoots, monitor)
                     : artifact.resolveTargets(input.path, monitor));
         }
         return new ArrayList<>(targets);

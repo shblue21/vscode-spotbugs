@@ -20,6 +20,7 @@ import {
 const SOURCE_PATHS = 'org.eclipse.jdt.ls.core.sourcePaths';
 const OUTPUT_PATH = 'org.eclipse.jdt.ls.core.outputPath';
 const CLASSPATH_ENTRIES = 'org.eclipse.jdt.ls.core.classpathEntries';
+const CPE_SOURCE = 3;
 
 type SourceOutput = {
   sourcepath: string;
@@ -29,12 +30,14 @@ type SourceOutput = {
 };
 
 type ProjectSettings = {
+  registeredSources?: Record<string, string | null>;
   defaultOutput?: string;
   sourceOutputs: SourceOutput[];
   sourceInventory: 'unknown' | 'source-less' | 'known';
 };
 
 export interface ClasspathLookupOptions {
+  includeSharedOutputSources?: boolean;
   logFailures?: boolean;
   scope?: ClasspathScope;
   expectedProjectRoot?: ProjectRef;
@@ -114,13 +117,18 @@ export async function lookupJavaProjectClasspath(
     }
     const projectSettings = settings ?? { sourceOutputs: [], sourceInventory: 'unknown' };
 
+    const projectRoot = pathOf(response.projectRoot);
     const selectedSources = selectSources(
       projectSettings.sourceOutputs,
       resourcePath,
-      pathOf(response.projectRoot),
+      projectRoot,
       scope,
     );
     const sourcepaths = uniquePaths(selectedSources.map((entry) => entry.sourcepath));
+    const shared =
+      projectRoot && projectSettings.registeredSources
+        ? selectSharedOutputSources(projectSettings.registeredSources, selectedSources, projectRoot)
+        : undefined;
     const sourceOutputs = Object.fromEntries(
       selectedSources.flatMap((entry) => {
         const output = entry.declaredOutput ?? entry.output;
@@ -157,6 +165,7 @@ export async function lookupJavaProjectClasspath(
       targetResolutionRoots,
       sourcepaths,
       sourceOutputs,
+      ...(shared && { sharedSources: shared }),
       sourceSelection:
         projectSettings.sourceInventory === 'known'
           ? selectedSources.length > 0
@@ -191,6 +200,21 @@ async function loadSettings(
       };
     }
     const normalized = normalizeSettings(raw, snapshot!.declaredSourceOutputs);
+    const entries = raw[CLASSPATH_ENTRIES];
+    if (options.includeSharedOutputSources && Array.isArray(entries)) {
+      const registeredSources: Record<string, string | null> = Object.create(null);
+      for (const entry of entries) {
+        if (!record(entry) || entry.kind !== CPE_SOURCE) continue;
+        const root = text(entry.path);
+        if (!root) continue;
+
+        const output = text(entry.output) ?? normalized.settings.defaultOutput;
+        const isTest = record(entry.attributes) && entry.attributes.test === 'true';
+        // Even a root with no eligible output is a boundary for its parent.
+        registeredSources[root] = isTest ? null : (output ?? null);
+      }
+      normalized.settings.registeredSources = registeredSources;
+    }
     return {
       settings: normalized.settings,
       ...(normalized.complete
@@ -254,7 +278,7 @@ function normalizeSettings(
         raw[SOURCE_PATHS].length === 0 &&
         Array.isArray(entries) &&
         entries.every(
-          (entry) => record(entry) && typeof entry.kind === 'number' && entry.kind !== 3,
+          (entry) => record(entry) && typeof entry.kind === 'number' && entry.kind !== CPE_SOURCE,
         ) &&
         Object.keys(declaredSourceOutputs).length === 0
           ? 'source-less'
@@ -263,14 +287,14 @@ function normalizeSettings(
                 (entry) =>
                   record(entry) &&
                   typeof entry.kind === 'number' &&
-                  (entry.kind !== 3 || !!text(entry.path)),
+                  (entry.kind !== CPE_SOURCE || !!text(entry.path)),
               ) &&
               sourceOutputs.length > 0 &&
               sourceOutputs.every((source) =>
                 entries.some(
                   (entry) =>
                     record(entry) &&
-                    entry.kind === 3 &&
+                    entry.kind === CPE_SOURCE &&
                     text(entry.path) &&
                     samePath(entry.path as string, source.sourcepath),
                 ),
@@ -280,6 +304,44 @@ function normalizeSettings(
     },
     complete: Array.isArray(entries),
   };
+}
+
+function selectSharedOutputSources(
+  registered: Record<string, string | null>,
+  selected: SourceOutput[],
+  projectRoot: string,
+) {
+  const registeredEntries = Object.entries(registered);
+  const selectedOutputs = new Map(
+    selected.map((entry) => [
+      pathComparisonKey(entry.sourcepath),
+      entry.declaredOutput ?? entry.output,
+    ]),
+  );
+  const internalOutputs = new Set<string>();
+  for (const [root, output] of registeredEntries) {
+    if (!output || !isPathInsideOrEqual(projectRoot, root)) continue;
+
+    const selectedOutput = selectedOutputs.get(pathComparisonKey(root));
+    if (selectedOutput && samePath(output, selectedOutput)) {
+      internalOutputs.add(pathComparisonKey(output));
+    }
+  }
+  const roots = Object.keys(registered);
+  const shared = registeredEntries.flatMap(([root, output]) => {
+    if (
+      !output ||
+      !internalOutputs.has(pathComparisonKey(output)) ||
+      isPathInsideOrEqual(projectRoot, root) ||
+      selectedOutputs.has(pathComparisonKey(root))
+    )
+      return [];
+    const nestedSourceRoots = roots.filter(
+      (child) => !samePath(root, child) && isPathInsideOrEqual(root, child),
+    );
+    return [{ path: root, output, nestedSourceRoots }];
+  });
+  return shared.length ? shared : undefined;
 }
 
 function selectSources(
