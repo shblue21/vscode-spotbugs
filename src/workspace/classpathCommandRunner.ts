@@ -20,6 +20,7 @@ import {
 const SOURCE_PATHS = 'org.eclipse.jdt.ls.core.sourcePaths';
 const OUTPUT_PATH = 'org.eclipse.jdt.ls.core.outputPath';
 const CLASSPATH_ENTRIES = 'org.eclipse.jdt.ls.core.classpathEntries';
+const CPE_SOURCE = 3;
 
 type SourceOutput = {
   sourcepath: string;
@@ -201,16 +202,18 @@ async function loadSettings(
     const normalized = normalizeSettings(raw, snapshot!.declaredSourceOutputs);
     const entries = raw[CLASSPATH_ENTRIES];
     if (options.includeSharedOutputSources && Array.isArray(entries)) {
-      normalized.settings.registeredSources = Object.fromEntries(
-        entries.flatMap((entry) => {
-          if (!record(entry) || entry.kind !== 3) return [];
-          const sourcepath = text(entry.path);
-          const output = text(entry.output) ?? normalized.settings.defaultOutput;
-          const isTest = record(entry.attributes) && entry.attributes.test === 'true';
-          // Even a root with no eligible output is a boundary for its parent.
-          return sourcepath ? [[sourcepath, isTest ? null : (output ?? null)]] : [];
-        }),
-      );
+      const registeredSources: Record<string, string | null> = Object.create(null);
+      for (const entry of entries) {
+        if (!record(entry) || entry.kind !== CPE_SOURCE) continue;
+        const root = text(entry.path);
+        if (!root) continue;
+
+        const output = text(entry.output) ?? normalized.settings.defaultOutput;
+        const isTest = record(entry.attributes) && entry.attributes.test === 'true';
+        // Even a root with no eligible output is a boundary for its parent.
+        registeredSources[root] = isTest ? null : (output ?? null);
+      }
+      normalized.settings.registeredSources = registeredSources;
     }
     return {
       settings: normalized.settings,
@@ -275,7 +278,7 @@ function normalizeSettings(
         raw[SOURCE_PATHS].length === 0 &&
         Array.isArray(entries) &&
         entries.every(
-          (entry) => record(entry) && typeof entry.kind === 'number' && entry.kind !== 3,
+          (entry) => record(entry) && typeof entry.kind === 'number' && entry.kind !== CPE_SOURCE,
         ) &&
         Object.keys(declaredSourceOutputs).length === 0
           ? 'source-less'
@@ -284,14 +287,14 @@ function normalizeSettings(
                 (entry) =>
                   record(entry) &&
                   typeof entry.kind === 'number' &&
-                  (entry.kind !== 3 || !!text(entry.path)),
+                  (entry.kind !== CPE_SOURCE || !!text(entry.path)),
               ) &&
               sourceOutputs.length > 0 &&
               sourceOutputs.every((source) =>
                 entries.some(
                   (entry) =>
                     record(entry) &&
-                    entry.kind === 3 &&
+                    entry.kind === CPE_SOURCE &&
                     text(entry.path) &&
                     samePath(entry.path as string, source.sourcepath),
                 ),

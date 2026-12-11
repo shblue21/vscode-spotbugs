@@ -50,16 +50,21 @@ public class InputMaterializerTest {
         Files.createFile(Files.createDirectory(output.toPath().resolve("child")).resolve("Keep.class"));
         var keep = Files.createFile(output.toPath().resolve("Keep.class"));
 
+        var sharedInput = new AnalysisInput(AnalysisInput.Kind.SOURCE, shared.getPath(),
+                List.of(child.toString(), checks.toString()));
         var inputs = new AnalysisInput[] {
                 new AnalysisInput(AnalysisInput.Kind.SOURCE, primary.getPath()),
-                new AnalysisInput(AnalysisInput.Kind.SOURCE, shared.getPath(), List.of(child.toString(), checks.toString())),
+                sharedInput,
                 new AnalysisInput(AnalysisInput.Kind.SOURCE, child.toString()) };
         var mappings = Map.of(primary.getPath(), output.getPath(), shared.getPath(), output.getPath(),
                 child.toString(), output.getPath());
-        assertEquals(List.of(app.getAbsolutePath(), broken.getAbsolutePath(), keep.toString()), new InputMaterializer().resolveTargets(
-                inputs, List.of(output), List.of(primary.getPath()), mappings, null));
-        assertTrue(new InputMaterializer().resolveTargets(new AnalysisInput[] { inputs[1] },
-                List.of(), List.of(primary.getPath()), mappings, null).isEmpty());
+        var materializer = new InputMaterializer();
+        var actualTargets = materializer.resolveTargets(
+                inputs, List.of(output), List.of(primary.getPath()), mappings, null);
+        assertEquals(List.of(app.getAbsolutePath(), broken.getAbsolutePath(), keep.toString()), actualTargets);
+        var targetsWithoutOutput = materializer.resolveTargets(new AnalysisInput[] { sharedInput },
+                List.of(), List.of(primary.getPath()), mappings, null);
+        assertTrue(targetsWithoutOutput.isEmpty());
     }
 
     @Test

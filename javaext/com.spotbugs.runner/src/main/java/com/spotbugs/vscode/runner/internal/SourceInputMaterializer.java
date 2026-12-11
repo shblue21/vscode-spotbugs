@@ -57,30 +57,32 @@ public class SourceInputMaterializer {
         if (inputs == null) {
             return targets;
         }
-        for (String p : inputs) {
+        for (String inputPath : inputs) {
             checkCanceled(monitor);
-            if (p == null || p.trim().isEmpty()) {
+            if (inputPath == null || inputPath.trim().isEmpty()) {
                 continue;
             }
-            File f = new File(p);
-            if (f.isDirectory()) {
-                // Walk an explicitly added source root only against an already selected output.
-                Path mappedOutput = sourceOutputs == null ? null : toNormalizedPath(sourceOutputs.get(p));
-                if (mappedOutput != null && sourcepaths != null && !sourcepaths.contains(p)) {
+            File inputFile = new File(inputPath);
+            if (inputFile.isDirectory()) {
+                // Additional project inputs have an output mapping and are omitted from the primary source roots.
+                Path mappedOutput = sourceOutputs == null ? null : toNormalizedPath(sourceOutputs.get(inputPath));
+                boolean additionalSourceRoot =
+                        mappedOutput != null && sourcepaths != null && !sourcepaths.contains(inputPath);
+                if (additionalSourceRoot) {
                     if (!isSelectedOutput(mappedOutput, targetResolutionRootDirs)) continue;
 
-                    SourceRoot owner = new SourceRoot(f.toPath().toAbsolutePath().normalize(), mappedOutput, 0);
+                    SourceRoot owner = new SourceRoot(inputFile.toPath().toAbsolutePath().normalize(), mappedOutput, 0);
                     Set<Path> boundaries = new HashSet<>();
                     for (String nested : nestedSourceRoots) {
                         Path boundary = toNormalizedPath(nested);
                         if (boundary != null) boundaries.add(boundary);
                     }
-                    collectDeclaredSourceTree(f, owner, boundaries, targets, seen, sourceFiles, monitor);
+                    collectDeclaredSourceTree(inputFile, owner, boundaries, targets, seen, sourceFiles, monitor);
                     continue;
                 }
                 // If a source directory is selected, map it to an output directory first.
                 boolean handledAsSource = collectOutputClassesForSourceDirectory(
-                        p,
+                        inputPath,
                         targetResolutionRootDirs,
                         sourceRoots,
                         sourceOutputs != null && !sourceOutputs.isEmpty(),
@@ -90,22 +92,22 @@ public class SourceInputMaterializer {
                         monitor
                 );
                 if (!handledAsSource) {
-                    collectTargetsRecursively(f, targetResolutionRootDirs, sourceRoots, targets, seen, sourceFiles, monitor);
+                    collectTargetsRecursively(inputFile, targetResolutionRootDirs, sourceRoots, targets, seen, sourceFiles, monitor);
                 }
                 continue;
             }
-            if (isAnalysisTargetFile(p)) {
-                if (f.exists() && f.isFile()) addIfNew(f.getAbsolutePath(), targets, seen);
+            if (isAnalysisTargetFile(inputPath)) {
+                if (inputFile.exists() && inputFile.isFile()) addIfNew(inputFile.getAbsolutePath(), targets, seen);
                 continue;
             }
-            if (isJavaSourceFile(p)) {
-                addTargetsForJavaFile(p, targetResolutionRootDirs, sourceRoots, targets, seen, sourceFiles, monitor);
+            if (isJavaSourceFile(inputPath)) {
+                addTargetsForJavaFile(inputPath, targetResolutionRootDirs, sourceRoots, targets, seen, sourceFiles, monitor);
                 continue;
             }
             // Unknown type: add existing file or scan directory
-            if (f.exists()) {
-                if (f.isFile()) addIfNew(f.getAbsolutePath(), targets, seen);
-                else if (f.isDirectory()) collectTargetsRecursively(f, targetResolutionRootDirs, sourceRoots, targets, seen, sourceFiles, monitor);
+            if (inputFile.exists()) {
+                if (inputFile.isFile()) addIfNew(inputFile.getAbsolutePath(), targets, seen);
+                else if (inputFile.isDirectory()) collectTargetsRecursively(inputFile, targetResolutionRootDirs, sourceRoots, targets, seen, sourceFiles, monitor);
             }
         }
         return targets;

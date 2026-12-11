@@ -572,11 +572,15 @@ export function createTargetResolver(overrides: Partial<TargetResolverDeps> = {}
       sourceOutputs,
     });
     if (kind === 'source' && sharedSources) {
-      const usable = new Set(outputResolution.targetResolutionRoots.map(pathComparisonKey));
-      const shared = sharedSources.filter(({ output }) => usable.has(pathComparisonKey(output)));
+      const usableOutputKeys = new Set(
+        outputResolution.targetResolutionRoots.map(pathComparisonKey),
+      );
+      const usableSharedSources = sharedSources.filter(({ output }) =>
+        usableOutputKeys.has(pathComparisonKey(output)),
+      );
       target.unit.inputs = [
         ...target.unit.inputs,
-        ...shared.map(({ path, output, nestedSourceRoots }) => ({
+        ...usableSharedSources.map(({ path, output, nestedSourceRoots }) => ({
           kind: 'source' as const,
           path,
           sourceOutputs: { [path]: output },
@@ -585,7 +589,7 @@ export function createTargetResolver(overrides: Partial<TargetResolverDeps> = {}
       ];
       target.unit.sourceLookup.roots = uniquePaths([
         ...(sourcepaths ?? []),
-        ...shared.map(({ path }) => path),
+        ...usableSharedSources.map(({ path }) => path),
       ]);
     }
     return { resolution: { status: 'ok', target }, issues: resolutionIssues };
