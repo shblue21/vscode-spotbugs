@@ -57,12 +57,25 @@ final class RunAnalysisRequestParser {
                         || !input.get("kind").isJsonPrimitive() || !input.get("kind").getAsJsonPrimitive().isString()) throw new IllegalArgumentException();
                 String kind = input.get("kind").getAsString();
                 if (!kind.equals("source") && !kind.equals("artifact")) throw new IllegalArgumentException();
-                result.add(new AnalysisInput(kind.equals("source") ? AnalysisInput.Kind.SOURCE : AnalysisInput.Kind.ARTIFACT, input.get("path").getAsString()));
+                result.add(new AnalysisInput(kind.equals("source") ? AnalysisInput.Kind.SOURCE : AnalysisInput.Kind.ARTIFACT,
+                        input.get("path").getAsString(), nestedSourceRoots(input)));
             }
             return result.toArray(new AnalysisInput[0]);
         } catch (RuntimeException error) {
             throw new AbstractCommandAction.CommandActionException("INVALID_ARGUMENT", "Analysis requires non-empty inputs with source/artifact kind and path");
         }
+    }
+
+    private static List<String> nestedSourceRoots(JsonObject input) {
+        if (!input.has("nestedSourceRoots")) return List.of();
+        List<String> roots = new ArrayList<>();
+        for (JsonElement root : input.getAsJsonArray("nestedSourceRoots")) {
+            if (!root.isJsonPrimitive() || !root.getAsJsonPrimitive().isString() || root.getAsString().isBlank()) {
+                throw new IllegalArgumentException();
+            }
+            roots.add(root.getAsString());
+        }
+        return roots;
     }
 
     private AbstractCommandAction.CommandActionException configFailure(ConfigError error) {

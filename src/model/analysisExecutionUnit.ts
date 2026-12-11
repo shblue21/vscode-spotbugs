@@ -3,6 +3,7 @@ import type { Uri } from 'vscode';
 interface PathAnalysisInput {
   kind: 'source' | 'artifact';
   path: string;
+  nestedSourceRoots?: readonly string[];
   resolutionRoots?: readonly string[] | null;
   sourceOutputs?: Readonly<Record<string, string>> | null;
 }

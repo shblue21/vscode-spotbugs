@@ -44,6 +44,12 @@ public class SourceInputMaterializer {
             Map<String, String> sourceOutputs,
             IProgressMonitor monitor
     ) throws IOException {
+        return resolveTargets(inputs, targetResolutionRootDirs, sourcepaths, sourceOutputs, List.of(), monitor);
+    }
+
+    List<String> resolveTargets(String[] inputs, List<File> targetResolutionRootDirs,
+            List<String> sourcepaths, Map<String, String> sourceOutputs, List<String> nestedSourceRoots,
+            IProgressMonitor monitor) throws IOException {
         List<String> targets = new ArrayList<>();
         Set<String> seen = new HashSet<>();
         SourceFileCache sourceFiles = new SourceFileCache();
@@ -58,6 +64,20 @@ public class SourceInputMaterializer {
             }
             File f = new File(p);
             if (f.isDirectory()) {
+                // Walk an explicitly added source root only against an already selected output.
+                Path mappedOutput = sourceOutputs == null ? null : toNormalizedPath(sourceOutputs.get(p));
+                if (mappedOutput != null && sourcepaths != null && !sourcepaths.contains(p)) {
+                    if (!isSelectedOutput(mappedOutput, targetResolutionRootDirs)) continue;
+
+                    SourceRoot owner = new SourceRoot(f.toPath().toAbsolutePath().normalize(), mappedOutput, 0);
+                    Set<Path> boundaries = new HashSet<>();
+                    for (String nested : nestedSourceRoots) {
+                        Path boundary = toNormalizedPath(nested);
+                        if (boundary != null) boundaries.add(boundary);
+                    }
+                    collectDeclaredSourceTree(f, owner, boundaries, targets, seen, sourceFiles, monitor);
+                    continue;
+                }
                 // If a source directory is selected, map it to an output directory first.
                 boolean handledAsSource = collectOutputClassesForSourceDirectory(
                         p,
@@ -89,6 +109,12 @@ public class SourceInputMaterializer {
             }
         }
         return targets;
+    }
+
+    private static boolean isSelectedOutput(Path mappedOutput, List<File> outputRoots) {
+        if (outputRoots == null) return false;
+        return outputRoots.stream()
+                .anyMatch(root -> root != null && mappedOutput.equals(root.toPath().toAbsolutePath().normalize()));
     }
 
     private void collectTargetsRecursively(
@@ -182,7 +208,7 @@ public class SourceInputMaterializer {
         }
         if (relativeDir.isEmpty()) {
             if (!boundaries.isEmpty() && owner != null && owner.outputRoot != null) {
-                collectDeclaredSourceTree(sourceDirFile, owner, sourceRoots, out, seen, sourceFiles, monitor);
+                collectDeclaredSourceTree(sourceDirFile, owner, boundaries, out, seen, sourceFiles, monitor);
             } else {
                 collectMappedClassesForSourceTree(sourceDirFile, targetResolutionRootDirs, sourceRoots,
                         out, seen, sourceFiles, monitor);
@@ -202,7 +228,7 @@ public class SourceInputMaterializer {
         for (SourceRoot root : sourceRoots) {
             checkCanceled(monitor);
             if (boundaries.contains(root.path) && root.outputRoot != null) {
-                collectDeclaredSourceTree(root.path.toFile(), root, sourceRoots, out, seen, sourceFiles, monitor);
+                collectDeclaredSourceTree(root.path.toFile(), root, boundaries, out, seen, sourceFiles, monitor);
             }
         }
         return true;
@@ -210,23 +236,16 @@ public class SourceInputMaterializer {
 
     /** Each declared descendant owns its walk; deeper roots are handled independently. */
     private void collectDeclaredSourceTree(File directory, SourceRoot owner,
-            List<SourceRoot> roots, List<String> out, Set<String> seen,
+            Set<Path> boundaries, List<String> out, Set<String> seen,
             SourceFileCache sourceFiles, IProgressMonitor monitor) throws IOException {
         checkCanceled(monitor);
-        Path location = directory.toPath().toAbsolutePath().normalize();
-        for (SourceRoot root : roots) {
-            if (location.startsWith(root.path)) {
-                // In particular, do not enter a more specific root without a mapping.
-                if (root != owner) return;
-                break;
-            }
-        }
         File[] children = directory.listFiles();
         if (children == null) return;
         for (File child : children) {
             checkCanceled(monitor);
             if (child.isDirectory()) {
-                collectDeclaredSourceTree(child, owner, roots, out, seen, sourceFiles, monitor);
+                if (boundaries.contains(child.toPath().toAbsolutePath().normalize())) continue;
+                collectDeclaredSourceTree(child, owner, boundaries, out, seen, sourceFiles, monitor);
             } else if (child.isFile() && isJavaSourceFile(child.getName())) {
                 String relative = normalizeRelativePath(owner.path.relativize(child.toPath()
                         .toAbsolutePath().normalize()).toString());

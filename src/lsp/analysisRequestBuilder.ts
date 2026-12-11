@@ -17,7 +17,11 @@ export function buildAnalysisRequestPayload(
   }
 
   const payload: AnalysisRequestPayload = {
-    inputs: unit.inputs.map(({ kind, path }) => ({ kind, path })),
+    inputs: unit.inputs.map(({ kind, path, nestedSourceRoots }) => ({
+      kind,
+      path,
+      ...(nestedSourceRoots?.length && { nestedSourceRoots: [...nestedSourceRoots] }),
+    })),
     effort: settings.effort,
     targetResolutionRoots: unit.inputs.some((input) => Array.isArray(input.resolutionRoots))
       ? [...new Set(unit.inputs.flatMap((input) => input.resolutionRoots ?? []))]
