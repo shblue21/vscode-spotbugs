@@ -4,6 +4,8 @@ import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
+import org.eclipse.jdt.core.IClasspathEntry;
+
 import com.google.gson.Gson;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
@@ -31,7 +33,7 @@ public final class ProjectSettingsSnapshot {
                 JsonObject entry = item.getAsJsonObject();
                 JsonElement kind = entry.get("kind");
                 if (kind == null || !kind.isJsonPrimitive() || !kind.getAsJsonPrimitive().isNumber()
-                        || kind.getAsDouble() != 3) continue; // IClasspathEntry.CPE_SOURCE
+                        || kind.getAsDouble() != IClasspathEntry.CPE_SOURCE) continue;
                 String source = text(entry.get("path"));
                 String output = text(entry.get("output"));
                 if (source != null && output != null) outputs.put(source, output);

@@ -30,7 +30,7 @@ public class InputMaterializerTest {
     }
 
     @Test
-    public void additionalMappedSourceDirectoryUsesOnlyMatchingClassesInTheSharedOutput() throws Exception {
+    public void sharedSourceWalkStopsAtNestedRootsAndIncludesSelectedChild() throws Exception {
         File primary = temporary.newFolder("src");
         File shared = temporary.newFolder("shared");
         File output = temporary.newFolder("classes");

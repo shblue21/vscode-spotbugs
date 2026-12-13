@@ -55,10 +55,16 @@ final class RunAnalysisRequestParser {
                 JsonObject input = element.getAsJsonObject();
                 if (!input.get("path").isJsonPrimitive() || !input.get("path").getAsJsonPrimitive().isString()
                         || !input.get("kind").isJsonPrimitive() || !input.get("kind").getAsJsonPrimitive().isString()) throw new IllegalArgumentException();
-                String kind = input.get("kind").getAsString();
-                if (!kind.equals("source") && !kind.equals("artifact")) throw new IllegalArgumentException();
-                result.add(new AnalysisInput(kind.equals("source") ? AnalysisInput.Kind.SOURCE : AnalysisInput.Kind.ARTIFACT,
-                        input.get("path").getAsString(), nestedSourceRoots(input)));
+                String kindName = input.get("kind").getAsString();
+                AnalysisInput.Kind kind;
+                if (kindName.equals("source")) {
+                    kind = AnalysisInput.Kind.SOURCE;
+                } else if (kindName.equals("artifact")) {
+                    kind = AnalysisInput.Kind.ARTIFACT;
+                } else {
+                    throw new IllegalArgumentException();
+                }
+                result.add(new AnalysisInput(kind, input.get("path").getAsString(), parseNestedSourceRoots(input)));
             }
             return result.toArray(new AnalysisInput[0]);
         } catch (RuntimeException error) {
@@ -66,7 +72,7 @@ final class RunAnalysisRequestParser {
         }
     }
 
-    private static List<String> nestedSourceRoots(JsonObject input) {
+    private static List<String> parseNestedSourceRoots(JsonObject input) {
         if (!input.has("nestedSourceRoots")) return List.of();
         List<String> roots = new ArrayList<>();
         for (JsonElement root : input.getAsJsonArray("nestedSourceRoots")) {

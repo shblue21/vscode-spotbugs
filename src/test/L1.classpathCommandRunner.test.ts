@@ -40,14 +40,14 @@ describe('Java classpath contract', () => {
     const output = '/workspace/app/target/classes';
     const shared = '/workspace/shared/src/test/java';
     const checks = shared + '/checks';
-    const other = shared + '/other';
-    const child = checks + '/library';
+    const differentOutputRoot = shared + '/other';
+    const sharedOutputChild = checks + '/library';
     const entries = [
       { kind: 3, path: local, output },
       { kind: 3, path: shared }, // Uses the project default and has no JDT test flag.
       { kind: 3, path: checks, output, attributes: { test: 'true' } },
-      { kind: 3, path: other, output: '/workspace/other-bin' },
-      { kind: 3, path: child, output },
+      { kind: 3, path: differentOutputRoot, output: '/workspace/other-bin' },
+      { kind: 3, path: sharedOutputChild, output },
     ];
     gateway.requestJavaProjectSettings = async () =>
       snapshot(
@@ -71,15 +71,18 @@ describe('Java classpath contract', () => {
       assert.strictEqual(result.status, 'resolved');
       assert.deepStrictEqual(result.classpath.targetResolutionRoots, [output]);
       assert.deepStrictEqual(result.classpath.sourcepaths, [local]);
-      assert.deepStrictEqual(
-        result.classpath.sharedSources,
-        includeSharedOutputSources
-          ? [
-              { path: shared, output, nestedSourceRoots: [checks, other, child] },
-              { path: child, output, nestedSourceRoots: [] },
-            ]
-          : undefined,
-      );
+      if (!includeSharedOutputSources) {
+        assert.strictEqual(Object.hasOwn(result.classpath, 'sharedSources'), false);
+        continue;
+      }
+      assert.deepStrictEqual(result.classpath.sharedSources, [
+        {
+          path: shared,
+          output,
+          nestedSourceRoots: [checks, differentOutputRoot, sharedOutputChild],
+        },
+        { path: sharedOutputChild, output, nestedSourceRoots: [] },
+      ]);
     }
   });
 
