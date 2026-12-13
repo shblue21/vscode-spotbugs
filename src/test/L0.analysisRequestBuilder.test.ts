@@ -119,7 +119,8 @@ describe('analysisRequestBuilder', () => {
     };
     const second = {
       kind: 'source' as const,
-      path: '/gen/B.java',
+      path: gen,
+      nestedSourceRoots: ['/gen/checks'],
       resolutionRoots: ['/a', '/c'],
       sourceOutputs: { [src]: '/a', [gen]: '/c' },
     };
@@ -129,7 +130,7 @@ describe('analysisRequestBuilder', () => {
     });
     assert.deepStrictEqual(payload.inputs, [
       { kind: 'source', path: first.path },
-      { kind: 'source', path: second.path },
+      { kind: 'source', path: second.path, nestedSourceRoots: second.nestedSourceRoots },
     ]);
     assert.deepStrictEqual(payload.targetResolutionRoots, ['/b', '/a', '/c']);
     assert.deepStrictEqual(payload.sourceOutputs, { [src]: '/a', [gen]: '/c' });

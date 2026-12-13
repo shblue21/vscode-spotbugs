@@ -8,7 +8,7 @@ export interface AnalysisPlugin {
 }
 
 export interface AnalysisRequestPayload {
-  inputs: Array<{ kind: 'source' | 'artifact'; path: string }>;
+  inputs: Array<{ kind: 'source' | 'artifact'; path: string; nestedSourceRoots?: string[] }>;
   effort: string;
   minimumConfidence?: 'high' | 'medium' | 'low';
   targetResolutionRoots?: string[] | null;

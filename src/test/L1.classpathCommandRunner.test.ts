@@ -33,6 +33,59 @@ describe('Java classpath contract', () => {
 
   afterEach(() => restoreGateway());
 
+  it('adds only registered production roots sharing a selected internal output to project analysis', async () => {
+    const { gateway, service } = loadService();
+    const project = 'file:///workspace/app';
+    const local = '/workspace/app/src/main/java';
+    const output = '/workspace/app/target/classes';
+    const shared = '/workspace/shared/src/test/java';
+    const checks = shared + '/checks';
+    const differentOutputRoot = shared + '/other';
+    const sharedOutputChild = checks + '/library';
+    const entries = [
+      { kind: 3, path: local, output },
+      { kind: 3, path: shared }, // Uses the project default and has no JDT test flag.
+      { kind: 3, path: checks, output, attributes: { test: 'true' } },
+      { kind: 3, path: differentOutputRoot, output: '/workspace/other-bin' },
+      { kind: 3, path: sharedOutputChild, output },
+    ];
+    gateway.requestJavaProjectSettings = async () =>
+      snapshot(
+        {
+          'org.eclipse.jdt.ls.core.classpathEntries': entries,
+          'org.eclipse.jdt.ls.core.sourcePaths': entries.map((entry) => entry.path),
+          'org.eclipse.jdt.ls.core.outputPath': output,
+        },
+        { [local]: output },
+      );
+    gateway.requestJavaClasspaths = async () => ({
+      projectRoot: project,
+      classpaths: [output],
+      modulepaths: [],
+    });
+    for (const includeSharedOutputSources of [false, true]) {
+      const result = await service.getClasspathsOutcome(project, {
+        scope: 'runtime',
+        includeSharedOutputSources,
+      });
+      assert.strictEqual(result.status, 'resolved');
+      assert.deepStrictEqual(result.classpath.targetResolutionRoots, [output]);
+      assert.deepStrictEqual(result.classpath.sourcepaths, [local]);
+      if (!includeSharedOutputSources) {
+        assert.strictEqual(Object.hasOwn(result.classpath, 'sharedSources'), false);
+        continue;
+      }
+      assert.deepStrictEqual(result.classpath.sharedSources, [
+        {
+          path: shared,
+          output,
+          nestedSourceRoots: [checks, differentOutputRoot, sharedOutputChild],
+        },
+        { path: sharedOutputChild, output, nestedSourceRoots: [] },
+      ]);
+    }
+  });
+
   it('uses the exact cancellable workspace-command arguments', async () => {
     const calls: unknown[][] = [];
     const token = { isCancellationRequested: false } as any;
