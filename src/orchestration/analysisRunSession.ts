@@ -53,7 +53,7 @@ interface WorkspaceAnalysisSessionTree {
 
 interface AnalysisSessionDiagnostics {
   replaceForScope(scope: DiagnosticUpdateScope, findings: Finding[]): void;
-  replaceAll(findings: Finding[]): void;
+  replaceAll(projects: ProjectResult[]): void;
 }
 
 interface WorkspaceProgressCallbacks {
@@ -173,7 +173,6 @@ async function runWorkspaceBody(args: RunWorkspaceAnalysisSessionArgs): Promise<
     return;
   }
 
-  let aggregated: Finding[] = [];
   let projectResults: ProjectResult[] = [];
   let resolutionIssues: AnalysisResolutionIssue[] = [];
   let cleanupWarnings: ProjectCleanupWarning[] = [];
@@ -257,7 +256,6 @@ async function runWorkspaceBody(args: RunWorkspaceAnalysisSessionArgs): Promise<
       return;
     }
     projectResults = res.results;
-    aggregated = res.results.flatMap((result) => result.findings);
     resolutionIssues = [...discovery.issues, ...res.context.resolutionIssues];
     cleanupWarnings = res.context.cleanupWarnings ?? [];
     cancelled =
@@ -279,14 +277,14 @@ async function runWorkspaceBody(args: RunWorkspaceAnalysisSessionArgs): Promise<
 
   args.tree.showWorkspaceResults(projectResults, workspaceFolderUri);
   if (projectResults.every((result) => !result.error)) {
-    args.diagnostics.replaceAll(aggregated);
+    args.diagnostics.replaceAll(projectResults);
   }
 
   emitNotices(
     args.notifier,
     buildWorkspaceCompletionNotices(
       projectResults,
-      aggregated.length,
+      projectResults.reduce((total, project) => total + project.findings.length, 0),
       resolutionIssues,
       cleanupWarnings,
     ),

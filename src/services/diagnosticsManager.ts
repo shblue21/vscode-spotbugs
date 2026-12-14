@@ -10,11 +10,13 @@ import {
   Uri,
   workspace,
 } from 'vscode';
-import type { DiagnosticUpdateScope } from '../model/diagnosticScope';
+import type { DiagnosticUpdateScope, ProjectDiagnosticScope } from '../model/diagnosticScope';
 import { SETTINGS_SECTION, settingKeys } from '../constants/settings';
 import { Finding } from '../model/finding';
 import { Severity } from '../model/severity';
 import { formatFindingSummary, rankToSeverity } from '../formatters/findingFormatting';
+import type { ProjectResult } from './projectResult';
+import { pathComparisonKey } from '../workspace/pathIdentity';
 import { getBestEffortFileUri } from '../workspace/findingLocator';
 import {
   getFindingDiagnosticCodeValue,
@@ -26,12 +28,12 @@ import {
 type FindingRange = {
   range: Range;
   finding: Finding;
+  projectKey?: string;
 };
 
 type FindingBucket = {
   uri: Uri;
   entries: FindingRange[];
-  diagnostics: Diagnostic[];
 };
 
 export class SpotBugsDiagnosticsManager {
@@ -49,17 +51,17 @@ export class SpotBugsDiagnosticsManager {
       for (const [key, entries] of this.findingsByFile) {
         const uri = Uri.parse(key);
         if (event.affectsConfiguration(section, uri)) {
-          this.collection.set(
-            uri,
-            entries.map(({ range, finding }) => this.createDiagnostic(range, finding, uri)),
-          );
+          this.publishFile(uri, entries);
         }
       }
     });
     this.documentOpenSubscription = workspace.onDidOpenTextDocument((document) => {
       const entries = this.findingsByFile.get(document.uri.toString());
       if (entries) {
-        this.publishGrouped(this.groupFindings(entries.map(({ finding }) => finding)));
+        for (const entry of entries) {
+          entry.range = this.createRange(entry.finding) ?? entry.range;
+        }
+        this.publishFile(document.uri, entries);
       }
     });
   }
@@ -78,20 +80,22 @@ export class SpotBugsDiagnosticsManager {
     this.filesByReturnedScope.clear();
   }
 
-  replaceAll(findings: Finding[]): void {
+  replaceAll(projects: Pick<ProjectResult, 'projectUri' | 'findings'>[]): void {
+    const grouped = new Map<string, FindingBucket>();
+    for (const { projectUri, findings } of projects) {
+      const projectKey = pathComparisonKey(Uri.parse(projectUri).fsPath);
+      for (const finding of findings) {
+        const uri = this.resolveFileUri(finding);
+        if (uri) this.appendFinding(grouped, uri, finding, projectKey);
+      }
+    }
     this.clearAll();
-    this.publishGrouped(this.groupFindings(findings));
+    this.publishGrouped(grouped);
   }
 
   replaceForScope(scope: DiagnosticUpdateScope, findings: Finding[]): void {
     if (scope.kind === 'source-roots') {
-      const owns = (file: Uri) =>
-        scope.uris.some((uri) => isUriInsideOrEqual(uri, file)) &&
-        !(scope.excludedUris ?? []).some((uri) => isUriInsideOrEqual(uri, file));
-      for (const key of this.findingsByFile.keys()) {
-        if (owns(Uri.parse(key))) this.deletePublishedFile(key);
-      }
-      this.publishGrouped(this.groupFindings(findings, owns));
+      this.replaceProjectFindings(scope, findings);
       return;
     }
     if (scope.kind === 'file') {
@@ -123,23 +127,19 @@ export class SpotBugsDiagnosticsManager {
     });
 
     const entries: FindingRange[] = [];
-    const diagnostics: Diagnostic[] = [];
     for (const finding of filtered) {
       const range = this.createRange(finding);
       if (!range) continue;
-      diagnostics.push(this.createDiagnostic(range, finding, targetUri));
       entries.push({ range, finding });
     }
 
-    const key = targetUri.toString();
-    if (diagnostics.length === 0) {
+    if (entries.length === 0) {
       this.collection.delete(targetUri);
-      this.findingsByFile.delete(key);
+      this.findingsByFile.delete(targetUri.toString());
       return;
     }
 
-    this.collection.set(targetUri, diagnostics);
-    this.findingsByFile.set(key, entries);
+    this.publishFile(targetUri, entries);
   }
 
   getFindingsAt(uri: Uri, position: Position): Finding[] {
@@ -148,11 +148,74 @@ export class SpotBugsDiagnosticsManager {
     return entries.filter(({ range }) => range.contains(position)).map(({ finding }) => finding);
   }
 
-  private appendFinding(bucket: FindingBucket, finding: Finding): void {
+  private replaceProjectFindings(scope: ProjectDiagnosticScope, findings: Finding[]): void {
+    const projectKey = pathComparisonKey(scope.projectUri.fsPath);
+    const isSelectedInternal = (file: Uri) =>
+      scope.uris.some((uri) => isUriInsideOrEqual(uri, file)) &&
+      !scope.excludedUris?.some((uri) => isUriInsideOrEqual(uri, file));
+    const { externalRoots } = scope;
+    const isSelectedExternal = (file: Uri) =>
+      externalRoots !== undefined &&
+      !isUriInsideOrEqual(scope.projectUri, file) &&
+      externalRoots.some(
+        (root) =>
+          isPathInsideOrEqual(root.path, file.fsPath) &&
+          !root.nestedSourceRoots?.some((child) => isPathInsideOrEqual(child, file.fsPath)),
+      );
+
+    const grouped = this.groupFindings(
+      findings,
+      (uri, finding) =>
+        isSelectedInternal(uri) ||
+        (path.isAbsolute(finding.location.fullPath ?? '') && isSelectedExternal(uri)),
+      projectKey,
+    );
+
+    for (const [key, entries] of this.findingsByFile) {
+      const uri = Uri.parse(key);
+      if (isSelectedInternal(uri)) {
+        this.deletePublishedFile(key);
+        continue;
+      }
+      // A project still owns its old diagnostics after a source root moves or is removed.
+      if (externalRoots === undefined || isUriInsideOrEqual(scope.projectUri, uri)) continue;
+
+      // Shared files can contain results from several workspace projects.
+      const incoming = grouped.get(key);
+      if (incoming?.entries.length) {
+        const otherProjectEntries = entries.filter(
+          (entry) => entry.projectKey !== undefined && entry.projectKey !== projectKey,
+        );
+        // Only a publishable result supersedes standalone diagnostics, including Artifacts.
+        this.revokeReturnedOwnership(key);
+        incoming.entries.push(...otherProjectEntries);
+        continue;
+      }
+
+      grouped.delete(key);
+      const remainingEntries = entries.filter((entry) => entry.projectKey !== projectKey);
+      if (remainingEntries.length === entries.length) continue;
+      if (remainingEntries.length === 0) {
+        this.deletePublishedFile(key);
+      } else {
+        grouped.set(key, { uri, entries: remainingEntries });
+      }
+    }
+    this.publishGrouped(grouped);
+  }
+
+  private appendFinding(
+    grouped: Map<string, FindingBucket>,
+    uri: Uri,
+    finding: Finding,
+    projectKey?: string,
+  ): void {
+    const key = uri.toString();
+    const bucket = grouped.get(key) ?? { uri, entries: [] };
     const range = this.createRange(finding);
-    if (!range) return;
-    bucket.entries.push({ range, finding });
-    bucket.diagnostics.push(this.createDiagnostic(range, finding, bucket.uri));
+    if (range) bucket.entries.push({ range, finding, projectKey });
+    // Artifacts still replace the file's previous diagnostics when no line is available.
+    grouped.set(key, bucket);
   }
 
   private getDiagnosticSeverity(rank: number | undefined, uri: Uri): DiagnosticSeverity {
@@ -276,32 +339,33 @@ export class SpotBugsDiagnosticsManager {
 
   private groupFindings(
     findings: Finding[],
-    includeFile: (uri: Uri) => boolean = () => true,
+    includeFinding: (uri: Uri, finding: Finding) => boolean = () => true,
+    projectKey?: string,
   ): Map<string, FindingBucket> {
     const grouped = new Map<string, FindingBucket>();
 
     for (const finding of findings) {
       const fileUri = this.resolveFileUri(finding);
-      if (!fileUri || !includeFile(fileUri)) {
+      if (!fileUri || !includeFinding(fileUri, finding)) {
         continue;
       }
-      const key = fileUri.toString();
-      const entry = grouped.get(key) ?? {
-        uri: fileUri,
-        entries: [],
-        diagnostics: [],
-      };
-      this.appendFinding(entry, finding);
-      grouped.set(key, entry);
+      this.appendFinding(grouped, fileUri, finding, projectKey);
     }
 
     return grouped;
   }
 
+  private publishFile(uri: Uri, entries: FindingRange[]): void {
+    this.collection.set(
+      uri,
+      entries.map(({ range, finding }) => this.createDiagnostic(range, finding, uri)),
+    );
+    this.findingsByFile.set(uri.toString(), entries);
+  }
+
   private publishGrouped(grouped: Map<string, FindingBucket>, publishedFiles?: Set<string>): void {
-    for (const [key, { uri, diagnostics, entries }] of grouped) {
-      this.collection.set(uri, diagnostics);
-      this.findingsByFile.set(key, entries);
+    for (const [key, { uri, entries }] of grouped) {
+      this.publishFile(uri, entries);
       publishedFiles?.add(key);
     }
   }

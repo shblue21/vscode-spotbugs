@@ -1,10 +1,11 @@
 import { Uri, type CancellationToken } from 'vscode';
 import type { Config } from '../core/config';
+import type { AnalysisExecutionUnit } from '../model/analysisExecutionUnit';
 import type { AnalysisPlan, AnalysisSelection, PlannedAnalysisUnit } from '../model/analysisPlan';
+import type { DiagnosticUpdateScope, ProjectDiagnosticScope } from '../model/diagnosticScope';
 import { createAnalysisFailureOutcome } from './analysisExecution';
 import { getProjectRootPaths } from '../workspace/projectDiscovery';
 import { isPathInsideOrEqual, samePath } from '../workspace/pathIdentity';
-import type { DiagnosticUpdateScope } from '../model/diagnosticScope';
 import {
   resolveFileAnalysisTargetDetailed,
   resolveProjectAnalysisTargetDetailed,
@@ -73,13 +74,14 @@ export async function planAnalysis(
       if (selection.kind === 'project' && !selection.includeBaselineXml) {
         const projects = await getProjectRootPaths({ includeWorkspaceFallback: false, token });
         const knownOwner = projects.some((root) => samePath(root, resource.fsPath));
+        const targetRoots = knownOwner ? (unit.targetSourceRoots ?? []) : [];
         scope = {
           kind: 'source-roots',
-          uris: knownOwner
-            ? (unit.targetSourceRoots ?? [])
-                .filter((root) => isPathInsideOrEqual(resource.fsPath, root))
-                .map((root) => Uri.file(root))
-            : [],
+          projectUri: resource,
+          externalRoots: getExternalDiagnosticRoots(resource.fsPath, targetRoots, unit.inputs),
+          uris: targetRoots
+            .filter((root) => isPathInsideOrEqual(resource.fsPath, root))
+            .map((root) => Uri.file(root)),
           excludedUris: projects
             .filter(
               (root) =>
@@ -129,4 +131,18 @@ export async function planAnalysis(
     resolutionIssues,
     cancelled: token?.isCancellationRequested === true,
   };
+}
+
+function getExternalDiagnosticRoots(
+  projectPath: string,
+  targetRoots: readonly string[],
+  inputs: AnalysisExecutionUnit['inputs'],
+): ProjectDiagnosticScope['externalRoots'] {
+  const sourceInputs = inputs.filter((input) => input.kind === 'source');
+  if (!targetRoots.length || !sourceInputs.length) return undefined;
+
+  return [
+    ...targetRoots.map((path) => ({ path })),
+    ...sourceInputs.map(({ path, nestedSourceRoots }) => ({ path, nestedSourceRoots })),
+  ].filter((root) => !isPathInsideOrEqual(projectPath, root.path));
 }
