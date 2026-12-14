@@ -77,6 +77,7 @@ describe('package contributions', () => {
       'spotbugs.analyzeSource',
       'spotbugs.analyzeArtifacts',
       'spotbugs.analyzeProject',
+      'spotbugs.inspectAnalysisEnvironment',
       'spotbugs.revealFindingSource',
       'spotbugs.openFindingDetails',
       'spotbugs.suppressFindings',

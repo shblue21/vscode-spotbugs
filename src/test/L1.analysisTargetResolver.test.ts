@@ -144,6 +144,9 @@ describe('analysisTargetResolver', () => {
     );
 
     assert.strictEqual(result.resolution.status, 'no-class-targets');
+    assert.deepStrictEqual(result.resolution.declaredOutputPaths, [
+      '/workspace/project/target/classes',
+    ]);
     assert.deepStrictEqual(result.issues, []);
   });
 

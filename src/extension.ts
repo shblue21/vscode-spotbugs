@@ -14,6 +14,10 @@ import { FilterTreeDataProvider } from './ui/filterTreeDataProvider';
 import { SpotBugsCommands } from './constants/commands';
 import { getJavaExtension } from './core/utils';
 import { checkCode, runWorkspaceAnalysis } from './commands/analysis';
+import {
+  createAnalysisEnvironmentInspector,
+  ENVIRONMENT_SCHEME,
+} from './commands/analysisEnvironment';
 import { revealFindingSource } from './commands/navigation';
 import { Config } from './core/config';
 import { Logger } from './core/logger';
@@ -82,6 +86,7 @@ async function doActivate(_operationId: string, context: ExtensionContext): Prom
     await getJavaExtension();
 
     const config = new Config(context);
+    const environmentInspector = createAnalysisEnvironmentInspector(config);
 
     const spotbugsTreeDataProvider = new SpotBugsTreeDataProvider();
     const filterTreeDataProvider = new FilterTreeDataProvider(filterPaths(config));
@@ -162,6 +167,14 @@ async function doActivate(_operationId: string, context: ExtensionContext): Prom
           }
         }
       }),
+
+      environmentInspector,
+      workspace.registerTextDocumentContentProvider(ENVIRONMENT_SCHEME, environmentInspector),
+      workspace.onDidCloseTextDocument((document) => environmentInspector.close(document.uri)),
+      instrumentOperationAsVsCodeCommand(
+        SpotBugsCommands.INSPECT_ANALYSIS_ENVIRONMENT,
+        environmentInspector.inspect,
+      ),
 
       ...(
         [

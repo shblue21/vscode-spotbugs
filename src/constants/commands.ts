@@ -17,6 +17,7 @@ export enum JavaCompileWorkspaceStatus {
 export namespace SpotBugsCommands {
   export const ANALYZE_SOURCE: string = 'spotbugs.analyzeSource';
   export const ANALYZE_ARTIFACTS: string = 'spotbugs.analyzeArtifacts';
+  export const INSPECT_ANALYSIS_ENVIRONMENT: string = 'spotbugs.inspectAnalysisEnvironment';
   export const ANALYZE_PROJECT: string = 'spotbugs.analyzeProject';
   export const ANALYZE_WORKSPACE: string = 'spotbugs.analyzeWorkspace';
   export const REVEAL_FINDING_SOURCE: string = 'spotbugs.revealFindingSource';

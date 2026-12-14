@@ -34,11 +34,12 @@ interface TargetResolutionFailure {
   status: 'no-class-targets';
   errorCode: string;
   message: string;
+  declaredOutputPaths?: readonly string[];
 }
 
 type TargetResolution = TargetResolutionOk | TargetResolutionFailure;
 
-interface TargetResolutionResult {
+export interface TargetResolutionResult {
   resolution: TargetResolution;
   issues: AnalysisResolutionIssue[];
 }
@@ -527,20 +528,18 @@ export function createTargetResolver(overrides: Partial<TargetResolverDeps> = {}
         allowFallbackFromUnusableOutput: true,
       },
     );
-    if (!outputResolution.outputPath) {
+    if (
+      !outputResolution.outputPath ||
+      !(await deps.hasClassTargets(outputResolution.outputPath))
+    ) {
+      const reason = outputResolution.outputPath
+        ? `no compiled classes in ${outputResolution.outputPath}`
+        : 'no output folder.';
       return {
-        resolution: noClassTargets(
-          `Skipping SpotBugs analysis for ${projectUriString}: no output folder.`,
-        ),
-        issues: resolutionIssues,
-      };
-    }
-
-    if (!(await deps.hasClassTargets(outputResolution.outputPath))) {
-      return {
-        resolution: noClassTargets(
-          `Skipping SpotBugs analysis for ${projectUriString}: no compiled classes in ${outputResolution.outputPath}`,
-        ),
+        resolution: {
+          ...noClassTargets(`Skipping SpotBugs analysis for ${projectUriString}: ${reason}`),
+          declaredOutputPaths: targetResolutionRoots,
+        },
         issues: resolutionIssues,
       };
     }
