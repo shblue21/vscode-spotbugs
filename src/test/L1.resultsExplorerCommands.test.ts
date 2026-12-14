@@ -185,7 +185,7 @@ describe('resultsExplorerCommands', () => {
     ]);
   });
 
-  it('reconciles the displayed inspector after each registered exploration command', async () => {
+  it('preserves the inspector on invalid analysis and reconciles it after exploration commands', async () => {
     let informationCount = 0;
     const registeredCommands = new Map<string, (...args: unknown[]) => unknown>();
     const subscriptions: Array<{ dispose(): void }> = [];
@@ -231,6 +231,20 @@ describe('resultsExplorerCommands', () => {
         subscriptions,
       } as never);
       const finding = makeFinding();
+      tree.showResults([finding], resultResource, []);
+      await select({ selection: [new findingTreeItem.FindingItem(finding)] });
+      assert.ok(webview.html.includes('NP_ALWAYS_NULL'));
+      vscode.workspace.fs.stat = async () => ({ type: vscode.FileType.File });
+      vscode.window.activeTextEditor = {
+        document: { uri: vscode.Uri.file('/workspace/README.md') },
+      };
+      for (const commandId of ['spotbugs.analyzeSource', 'spotbugs.analyzeArtifacts']) {
+        const command = registeredCommands.get(commandId);
+        assert.ok(command, commandId);
+        await command();
+        assert.ok(webview.html.includes('NP_ALWAYS_NULL'), commandId);
+      }
+
       for (const commandId of [
         'spotbugs.searchResults',
         'spotbugs.clearSearch',

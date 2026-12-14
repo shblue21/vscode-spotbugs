@@ -1,4 +1,5 @@
-import { commands, l10n, ProgressLocation, window, type Uri } from 'vscode';
+import { commands, l10n, ProgressLocation, window } from 'vscode';
+import type { AnalysisSelection } from '../model/analysisPlan';
 import { Config } from '../core/config';
 import { Logger } from '../core/logger';
 import { Notifier, defaultNotifier } from '../core/notifier';
@@ -14,15 +15,13 @@ import { getPrimaryWorkspaceFolder } from '../workspace/workspaceRoots';
 import * as analysisRunSession from './analysisRunSession';
 import { AnalysisRunCoordinator, type AnalysisRunLease } from './analysisRunCoordinator';
 
-interface RunFileAnalysisArgs {
+interface RunResourceAnalysisArgs {
   config: Config;
   tree: SpotBugsTreeDataProvider;
   diagnostics: SpotBugsDiagnosticsManager;
-  coordinator: AnalysisRunCoordinator;
-  uri?: Uri;
-  analysisKind?: 'source' | 'artifact' | 'project';
+  selection: AnalysisSelection;
+  lease: AnalysisRunLease;
   notifier?: Notifier;
-  lease?: AnalysisRunLease;
 }
 
 interface RunWorkspaceAnalysisArgs {
@@ -33,37 +32,28 @@ interface RunWorkspaceAnalysisArgs {
   notifier?: Notifier;
 }
 
-export async function runFileAnalysis(args: RunFileAnalysisArgs): Promise<void> {
+export async function runResourceAnalysis(args: RunResourceAnalysisArgs): Promise<void> {
+  const { selection, lease } = args;
   const notifier = args.notifier ?? defaultNotifier;
   const startedAtMs = Date.now();
   const command = {
     source: 'spotbugs.analyzeSource',
     artifact: 'spotbugs.analyzeArtifacts',
     project: 'spotbugs.analyzeProject',
-  }[args.analysisKind ?? 'source'];
+  }[selection.kind];
   Logger.log(`Command ${command} triggered.`);
 
-  const fileUri = args.uri ?? getActiveFileUri();
-  const lease = fileUri ? (args.lease ?? args.coordinator.begin()) : undefined;
-  if (lease && !lease.isCurrent()) return;
+  if (!lease.isCurrent()) return;
   await focusSpotbugsTree();
-
-  if (!fileUri || !lease) {
-    notifier.error(l10n.t('No Java file selected for SpotBugs analysis.'));
-    Logger.log('No Java file selected for analysis.');
-    return;
-  }
-  if (!lease.isCurrent()) {
-    return;
-  }
+  if (!lease.isCurrent()) return;
 
   await analysisRunSession.runFileAnalysisSession({
     config: args.config,
     tree: args.tree,
     diagnostics: args.diagnostics,
     notifier,
-    uri: fileUri,
-    analysisKind: args.analysisKind,
+    uri: selection.resource,
+    analysisKind: selection.kind,
     startedAtMs,
     lease,
     dependencies: createAnalysisSessionDependencies(),
@@ -125,8 +115,4 @@ function createAnalysisSessionDependencies(): analysisRunSession.AnalysisSession
 
 async function focusSpotbugsTree(): Promise<void> {
   await commands.executeCommand('spotbugs-view.focus');
-}
-
-function getActiveFileUri(): Uri | undefined {
-  return window.activeTextEditor?.document.uri;
 }

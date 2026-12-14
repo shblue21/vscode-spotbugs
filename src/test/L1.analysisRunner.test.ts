@@ -3,7 +3,17 @@ import { JavaCompileWorkspaceStatus } from '../constants/commands';
 import { AnalysisRunCoordinator } from '../orchestration/analysisRunCoordinator';
 import { installVscodeMock, resetVscodeMock } from './helpers/mockVscode';
 
-installVscodeMock();
+const mock = installVscodeMock();
+
+function commandArgs(coordinator: AnalysisRunCoordinator) {
+  return {
+    config: { getAnalysisSettings: () => ({}) } as any,
+    tree: createNoopTree(),
+    diagnostics: createNoopDiagnostics(),
+    inspector: { clear: () => undefined },
+    coordinator,
+  };
+}
 
 function createNoopTree() {
   return {
@@ -79,25 +89,22 @@ describe('analysisRunner', () => {
       const { delegated, restore } = captureFileAnalysisSessions();
       const coordinator = new AnalysisRunCoordinator();
       const command = require('../commands/analysis') as typeof import('../commands/analysis');
-      const config = { getAnalysisSettings: () => ({}) } as any;
+      const args = commandArgs(coordinator);
+      vscode.workspace.fs.stat = async () => ({ type: vscode.FileType.File });
       try {
-        const project = command.checkCode(
-          config,
-          createNoopTree(),
-          createNoopDiagnostics(),
-          vscode.Uri.file(pendingStage === 'lookup' ? '/project/A.java' : '/outside/A.java') as any,
-          coordinator,
-          'project',
-        );
+        const project = command.checkCode({
+          ...args,
+          uri: vscode.Uri.file(
+            pendingStage === 'lookup' ? '/project/A.java' : '/outside/A.java',
+          ) as any,
+          kind: 'project',
+        });
         await ready;
-        await command.checkCode(
-          config,
-          createNoopTree(),
-          createNoopDiagnostics(),
-          vscode.Uri.file('/project/B.java') as any,
-          coordinator,
-          'source',
-        );
+        await command.checkCode({
+          ...args,
+          uri: vscode.Uri.file('/project/B.java') as any,
+          kind: 'source',
+        });
         const newer = delegated[0] as { lease: { isCurrent(): boolean }; analysisKind: string };
         release(pendingStage === 'lookup' ? ['/project'] : { uri: vscode.Uri.file('/project') });
         await project;
@@ -155,15 +162,14 @@ describe('analysisRunner', () => {
           state = code;
         },
       };
+      vscode.workspace.fs.stat = async () => ({ type: vscode.FileType.File });
       const run = (kind: 'source' | 'project') =>
-        command.checkCode(
-          {} as any,
+        command.checkCode({
+          ...commandArgs(coordinator),
           tree,
-          createNoopDiagnostics(),
-          vscode.Uri.file('/outside/A.java') as any,
-          coordinator,
+          uri: vscode.Uri.file('/outside/A.java') as any,
           kind,
-        );
+        });
       let oldRun: Promise<void> | undefined;
       let projectRun: Promise<void> | undefined;
       let newRun: Promise<void> | undefined;
@@ -221,14 +227,11 @@ describe('analysisRunner', () => {
     const { delegated, restore } = captureFileAnalysisSessions();
     try {
       const command = require('../commands/analysis') as typeof import('../commands/analysis');
-      await command.checkCode(
-        { getAnalysisSettings: () => ({}) } as any,
-        createNoopTree(),
-        createNoopDiagnostics(),
-        vscode.Uri.file('/project/A.java') as any,
-        coordinator,
-        'project',
-      );
+      await command.checkCode({
+        ...commandArgs(coordinator),
+        uri: vscode.Uri.file('/project/A.java') as any,
+        kind: 'project',
+      });
       assert.strictEqual(beginCount, 1);
       assert.strictEqual((delegated[0] as any).lease, lease);
     } finally {
@@ -270,12 +273,12 @@ describe('analysisRunner', () => {
         error: () => undefined,
       };
 
-      await runner.runFileAnalysis({
+      await runner.runResourceAnalysis({
         config,
         tree,
         diagnostics,
-        coordinator,
-        uri,
+        lease: coordinator.begin(),
+        selection: { kind: 'source', resource: uri },
         notifier,
       });
 
@@ -302,7 +305,13 @@ describe('analysisRunner', () => {
       const builds = commandCalls.filter(([command]) => command === 'java.workspace.compile');
       assert.deepStrictEqual(builds, [['java.workspace.compile', false, token]]);
       assert.strictEqual(builds[0][2], token);
-      await runner.runFileAnalysis({ config, tree, diagnostics, coordinator, uri });
+      await runner.runResourceAnalysis({
+        config,
+        tree,
+        diagnostics,
+        lease: coordinator.begin(),
+        selection: { kind: 'source', resource: uri },
+      });
       assert.strictEqual(delegated.length, 2);
       assert.strictEqual(
         (delegated[1] as { notifier: unknown }).notifier,
@@ -313,77 +322,141 @@ describe('analysisRunner', () => {
     }
   });
 
-  it('uses the active editor URI when no explicit file URI is provided', async () => {
-    const vscode = installVscodeMock();
-    const activeUri = vscode.Uri.file('/workspace/src/Active.java') as any;
-    resetVscodeMock({
-      window: {
-        activeTextEditor: {
-          document: {
-            uri: activeUri,
-          },
-        },
-      } as any,
+  it('uses an explicit URI ahead of the editor and accepts supported files and folders', async () => {
+    const { checkCode } = await import('../commands/analysis');
+    const args = commandArgs(new AnalysisRunCoordinator());
+    const active = mock.Uri.file('/workspace/Active.java');
+    mock.window.activeTextEditor = { document: { uri: active } };
+    mock.workspace.fs.stat = async (uri) => ({
+      type: uri.fsPath.endsWith('build.v2') ? mock.FileType.Directory : mock.FileType.File,
     });
     const { delegated, restore } = captureFileAnalysisSessions();
-
     try {
-      const runner =
-        require('../orchestration/analysisRunner') as typeof import('../orchestration/analysisRunner');
-
-      await runner.runFileAnalysis({
-        config: { getAnalysisSettings: () => ({}) } as any,
-        tree: createNoopTree(),
-        diagnostics: createNoopDiagnostics(),
-        coordinator: new AnalysisRunCoordinator(),
-        notifier: {
-          info: () => undefined,
-          warn: () => undefined,
-          error: () => undefined,
-        },
-      });
-
-      assert.strictEqual(delegated.length, 1);
-      assert.strictEqual((delegated[0] as { uri: unknown }).uri, activeUri);
+      await checkCode({ ...args, kind: 'source' });
+      const inputs = [
+        ['source', 'Other.JAVA'],
+        ['source', 'build.v2'],
+        ['artifact', 'build.v2'],
+        ['artifact', 'Test.class'],
+        ['artifact', 'lib.JAR'],
+        ['artifact', 'lib.zip'],
+      ] as const;
+      for (const [kind, name] of inputs) {
+        await checkCode({ ...args, kind, uri: mock.Uri.file('/workspace/' + name) as any });
+      }
+      const sessions =
+        delegated as import('../orchestration/analysisRunSession').RunFileAnalysisSessionArgs[];
+      assert.strictEqual(sessions[0].uri, active);
+      assert.deepStrictEqual(
+        sessions.slice(1).map((s) => [s.analysisKind, s.uri.fsPath]),
+        inputs.map(([kind, name]) => [kind, '/workspace/' + name]),
+      );
     } finally {
       restore();
+      args.coordinator.dispose();
     }
   });
 
-  it('uses the default notifier for no-active-file errors without delegating', async () => {
-    const commandCalls: unknown[][] = [];
-    const errors: string[] = [];
-    resetVscodeMock({
-      commands: {
-        executeCommand: async (...args: unknown[]) => {
-          commandCalls.push(args);
-        },
-      } as any,
-      window: {
-        showErrorMessage: async (message: string) => {
-          errors.push(message);
-          return undefined;
-        },
-      } as any,
-    });
+  it('rejects invalid inputs without cancelling the active run, clearing the inspector or focusing the tree', async () => {
+    const { checkCode } = await import('../commands/analysis');
+    const args = commandArgs(new AnalysisRunCoordinator());
+    const active = args.coordinator.begin();
+    let clears = 0;
+    const calls: unknown[] = [];
+    const messages: string[] = [];
+    mock.commands.executeCommand = async (command) => calls.push(command);
+    mock.window.showWarningMessage = mock.window.showErrorMessage = async (message) => {
+      messages.push(message);
+      return undefined;
+    };
+    mock.workspace.fs.stat = async (uri) => {
+      if (uri.fsPath.endsWith('missing.java')) throw new Error('Not found');
+      if (uri.fsPath.startsWith('/project/sources.')) return { type: mock.FileType.Directory };
+      return { type: mock.FileType.File };
+    };
+    const inspector = { clear: () => clears++ };
     const { delegated, restore } = captureFileAnalysisSessions();
-
     try {
-      const runner =
-        require('../orchestration/analysisRunner') as typeof import('../orchestration/analysisRunner');
-
-      await runner.runFileAnalysis({
-        config: { getAnalysisSettings: () => ({}) } as any,
-        tree: createNoopTree(),
-        diagnostics: createNoopDiagnostics(),
-        coordinator: new AnalysisRunCoordinator(),
+      await checkCode({ ...args, inspector, kind: 'source' });
+      for (const kind of ['source', 'artifact'] as const) {
+        for (const uri of [
+          mock.Uri.file('/project/README.md'),
+          mock.Uri.parse('untitled:Untitled-1'),
+          mock.Uri.parse('spotbugs-environment:/project/report.txt'),
+        ]) {
+          mock.window.activeTextEditor = { document: { uri } };
+          await checkCode({ ...args, inspector, kind });
+        }
+      }
+      mock.window.activeTextEditor = { document: { uri: mock.Uri.file('/project/Good.java') } };
+      await checkCode({
+        ...args,
+        inspector,
+        kind: 'source',
+        uri: mock.Uri.file('/project/missing.java') as any,
       });
-
-      assert.deepStrictEqual(commandCalls, [['spotbugs-view.focus']]);
-      assert.deepStrictEqual(errors, ['No Java file selected for SpotBugs analysis.']);
+      for (const name of ['lib.jar', 'sources.JAR', 'sources.zip', 'sources.class']) {
+        await checkCode({
+          ...args,
+          inspector,
+          kind: 'source',
+          uri: mock.Uri.file('/project/' + name) as any,
+        });
+      }
+      await checkCode({ ...args, inspector, kind: 'artifact' });
+      assert.strictEqual(messages.length, 13);
+      assert.strictEqual(active.isCurrent(), true);
+      assert.strictEqual(clears, 0);
+      assert.deepStrictEqual(calls, []);
       assert.deepStrictEqual(delegated, []);
     } finally {
       restore();
+      args.coordinator.dispose();
+    }
+  });
+
+  it('ignores late input checks after a newer analysis or reset', async () => {
+    const { checkCode } = await import('../commands/analysis');
+    const { resetResults } = await import('../commands/reset');
+    const args = commandArgs(new AnalysisRunCoordinator());
+    let clears = 0;
+    const inspector = { clear: () => clears++ };
+    const run = (name: string) =>
+      checkCode({ ...args, inspector, kind: 'source', uri: mock.Uri.file(name) as any });
+    let finish!: (stat: unknown) => void;
+    mock.workspace.fs.stat = (uri) =>
+      uri.fsPath === '/slow.java'
+        ? new Promise((resolve) => {
+            finish = resolve;
+          })
+        : Promise.resolve({ type: mock.FileType.File });
+    const { delegated, restore } = captureFileAnalysisSessions();
+    try {
+      const older = run('/slow.java');
+      await run('/new.java');
+      finish({ type: mock.FileType.File });
+      await older;
+      const valid = run('/slow.java');
+      await run('/README.md');
+      finish({ type: mock.FileType.File });
+      await valid;
+
+      const pending = run('/slow.java');
+      await resetResults(
+        { ...args.tree, showInitialMessage: () => undefined },
+        { ...args.diagnostics, clearAll: () => undefined },
+        args.coordinator,
+      );
+      finish({ type: mock.FileType.File });
+      await pending;
+      assert.strictEqual(clears, 2);
+      assert.deepStrictEqual(
+        delegated.map((args: any) => args.uri.fsPath),
+        ['/new.java', '/slow.java'],
+      );
+    } finally {
+      restore();
+      args.coordinator.dispose();
     }
   });
 

@@ -12,28 +12,46 @@ interface AnalysisCancellationState {
 }
 
 export class AnalysisRunCoordinator {
+  private requestSequence = 0;
   private generation = 0;
   private disposed = false;
   private currentCancellation?: AnalysisCancellationState;
 
   public constructor(private readonly createCancellationSource?: () => CancellationTokenSource) {}
 
+  // Only a newer accepted run or an invalidation supersedes a pending request.
+  public prepare() {
+    const requestId = ++this.requestSequence;
+    const canStart = () => !this.disposed && requestId > this.generation;
+    return {
+      canStart,
+      begin: () => (canStart() ? this.start(requestId) : undefined),
+    };
+  }
+
   public begin(): AnalysisRunLease {
-    this.cancelCurrent();
-    const generation = ++this.generation;
+    return this.start(++this.requestSequence);
+  }
+
+  private start(generation: number): AnalysisRunLease {
+    const previous = this.currentCancellation;
+    this.generation = generation;
     const source = this.disposed ? undefined : this.createCancellationSource?.();
+    const token = source?.token;
     const cancellation = source ? { source, cancelled: false } : undefined;
     this.currentCancellation = cancellation;
+    // Cancellation handlers may synchronously begin another run.
+    this.cancelSource(previous, true);
 
     return {
-      token: source?.token,
+      token,
       isCurrent: () => !this.disposed && generation === this.generation,
       cancel: () => this.cancelSource(cancellation, false),
     };
   }
 
   public invalidate(): void {
-    this.generation += 1;
+    this.generation = ++this.requestSequence;
     this.cancelCurrent();
   }
 

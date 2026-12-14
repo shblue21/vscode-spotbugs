@@ -171,16 +171,15 @@ async function doActivate(_operationId: string, context: ExtensionContext): Prom
         ] as const
       ).map(([command, kind]) =>
         instrumentOperationAsVsCodeCommand(command, (uri: Uri | undefined) =>
-          clearInspectorBeforeOperation(findingInspectorState, () =>
-            checkCode(
-              config,
-              spotbugsTreeDataProvider,
-              diagnosticsManager,
-              uri,
-              analysisRunCoordinator,
-              kind,
-            ),
-          ),
+          checkCode({
+            config,
+            tree: spotbugsTreeDataProvider,
+            diagnostics: diagnosticsManager,
+            inspector: findingInspectorState,
+            coordinator: analysisRunCoordinator,
+            kind,
+            uri,
+          }),
         ),
       ),
 
