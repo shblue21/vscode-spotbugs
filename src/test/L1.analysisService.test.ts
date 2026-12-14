@@ -92,9 +92,14 @@ describe('analysisService', () => {
   it('limits project diagnostic replacement to the selected source roots', async () => {
     const project = vscode.Uri.file('/workspace/project') as any;
     const selected = '/workspace/project/src';
-    const lookupOnly = '/workspace/project/attached';
-    const target = analysisTarget(project.fsPath, project, { sourcepaths: [selected] });
-    target.unit.sourceLookup.roots = [selected, lookupOnly];
+    const external = '/workspace/other/src';
+    const shared = '/workspace/shared/src';
+    const lookupOnly = '/workspace/attached';
+    const target = analysisTarget(project.fsPath, project, { sourcepaths: [selected, external] });
+    const primaryInput = target.unit.inputs[0];
+    const sharedInput = { ...primaryInput, path: shared };
+    target.unit.inputs = [primaryInput, sharedInput];
+    target.unit.sourceLookup.roots = [selected, external, shared, lookupOnly];
     resolverModule.resolveProjectAnalysisTargetDetailed = async () => ({
       resolution: { status: 'ok', target },
       issues: [],
@@ -102,18 +107,33 @@ describe('analysisService', () => {
     vscode.commands.executeCommand = async () => [project.toString()];
     spotbugsClient.runSpotBugsAnalysis = async () => JSON.stringify({ results: [] });
 
-    const result = await service.analyzeFileDetailed(
-      { getAnalysisSettings: () => ({ effort: 'default' }) } as any,
-      project,
-      undefined,
-      'project',
+    const getProjectScope = async () => {
+      const result = await service.analyzeFileDetailed(
+        { getAnalysisSettings: () => ({ effort: 'default' }) } as any,
+        project,
+        undefined,
+        'project',
+      );
+      const scope = result.context.diagnosticScope;
+      assert.ok(scope?.kind === 'source-roots');
+      return scope;
+    };
+    const scope = await getProjectScope();
+    assert.strictEqual(scope.projectUri.fsPath, project.fsPath);
+    assert.deepStrictEqual(
+      scope.externalRoots?.map((root) => root.path),
+      [external, shared],
     );
-    const scope = result.context.diagnosticScope;
-    assert.ok(scope?.kind === 'source-roots');
     assert.deepStrictEqual(
       scope.uris.map((uri) => uri.fsPath),
       [selected],
     );
+
+    target.unit.inputs = [primaryInput];
+    target.unit.targetSourceRoots = [selected];
+    assert.deepStrictEqual((await getProjectScope()).externalRoots, []);
+    vscode.commands.executeCommand = async () => [];
+    assert.strictEqual((await getProjectScope()).externalRoots, undefined);
   });
 
   it('returns resolution issues through analyzeFileDetailed', async () => {

@@ -427,7 +427,10 @@ function createWorkspaceHarness(overrides: Partial<AnalysisSessionDependencies> 
           calls.push(
             `diagnostics:${scope.kind}:${scope.kind === 'source-roots' ? scope.uris.map((uri) => uri.fsPath).join(',') : scope.uri.fsPath}:${findings.length}`,
           ),
-        replaceAll: (findings: Finding[]) => calls.push(`replaceAll:${findings.length}`),
+        replaceAll: (projects) => {
+          assert.deepStrictEqual(projects, workspaceResults.at(-1));
+          calls.push(`replaceAll:${projects.flatMap((project) => project.findings).length}`);
+        },
       },
       notifier: {
         info: (message: string) => infos.push(message),
