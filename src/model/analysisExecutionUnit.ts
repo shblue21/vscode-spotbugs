@@ -17,7 +17,7 @@ interface SourceLookupContext {
   roots?: readonly string[] | null;
 }
 
-interface AnalysisExecutionOptions {
+export interface AnalysisExecutionOptions {
   includeBaselineXml?: boolean;
 }
 
