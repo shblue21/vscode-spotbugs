@@ -1,4 +1,12 @@
 # Changelog
+## [0.15.1](https://github.com/shblue21/vscode-spotbugs/compare/v0.15.0...v0.15.1) (2026-12-14)
+
+
+### Bug Fixes
+
+* include external Java sources that share a project output directory ([#234](https://github.com/shblue21/vscode-spotbugs/issues/234)) ([e16476a](https://github.com/shblue21/vscode-spotbugs/commit/e16476a96e466814953684ce4a8f391497fbfdaf))
+* refresh external source diagnostics by project ([#236](https://github.com/shblue21/vscode-spotbugs/issues/236)) ([55d4da8](https://github.com/shblue21/vscode-spotbugs/commit/55d4da82da5fb845caff795200f1d22875adc1c8))
+
 ## [0.15.0](https://github.com/shblue21/vscode-spotbugs/compare/v0.14.1...v0.15.0) (2026-11-19)
 
 
