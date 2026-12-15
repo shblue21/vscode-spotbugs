@@ -43,6 +43,7 @@ export function bindFindingInspectorToTree(
     if (finding) {
       inspectorState.select(finding);
       if (
+        finding.location.sourceResolution !== 'unresolved' &&
         getFindingSourcePath(finding) !== undefined &&
         options.revealSourceOnSelection?.() === true &&
         options.revealFindingSource

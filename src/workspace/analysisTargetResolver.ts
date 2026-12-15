@@ -3,7 +3,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { Logger } from '../core/logger';
 import type { DiagnosticUpdateScope } from '../model/diagnosticScope';
-import type { AnalysisExecutionUnit } from '../model/analysisExecutionUnit';
+import type { AnalysisExecutionUnit, ArchiveProject } from '../model/analysisExecutionUnit';
 import type { AnalysisResolutionIssue } from '../lsp/javaLsOutcome';
 import { getClasspathsOutcome, type ClasspathScope } from './classpathService';
 import { NO_CLASS_TARGETS_CODE, NO_CLASS_TARGETS_MESSAGE } from './analysisTargetCodes';
@@ -17,7 +17,7 @@ import {
 } from './outputResolver';
 import { containsMatchingFile } from './fileTraversal';
 import { isPathInsideOrEqual, pathComparisonKey, relativePath, uniquePaths } from './pathIdentity';
-import { getProjectRootPaths } from './projectDiscovery';
+import { getJavaProjectRoots } from './projectDiscovery';
 import type { SharedOutputSource, SourceSelection } from './classpathTypes';
 
 interface AnalysisTarget {
@@ -50,7 +50,7 @@ interface TargetResolverDeps {
   hasLooseClassTargets: typeof hasLooseClassTargets;
   isBytecodeTarget: typeof isBytecodeTarget;
   containsJavaSources: typeof containsJavaSources;
-  getProjectRootPaths: typeof getProjectRootPaths;
+  getJavaProjectRoots: typeof getJavaProjectRoots;
   isDirectory: (targetPath: string) => Promise<boolean>;
   getWorkspaceFolder: typeof workspace.getWorkspaceFolder;
   dirname: typeof path.dirname;
@@ -64,7 +64,7 @@ const defaultDeps: TargetResolverDeps = {
   hasLooseClassTargets,
   isBytecodeTarget,
   containsJavaSources,
-  getProjectRootPaths,
+  getJavaProjectRoots,
   isDirectory: async (targetPath: string) => {
     try {
       return (await fs.promises.stat(targetPath)).isDirectory();
@@ -116,6 +116,7 @@ export function createTargetResolver(overrides: Partial<TargetResolverDeps> = {}
     kind: 'source' | 'artifact';
     targetPath: string;
     sourceLookupResource: Uri;
+    archiveProject?: ArchiveProject;
     targetResolutionRoots?: string[];
     runtimeClasspaths?: string[];
     sourcepaths?: string[];
@@ -136,6 +137,7 @@ export function createTargetResolver(overrides: Partial<TargetResolverDeps> = {}
         targetSourceRoots: args.sourcepaths,
         sourceLookup: {
           preferredResource: args.sourceLookupResource,
+          archiveProject: args.archiveProject,
           roots: args.sourcepaths?.slice(),
         },
       },
@@ -318,20 +320,18 @@ export function createTargetResolver(overrides: Partial<TargetResolverDeps> = {}
   ): Promise<TargetResolutionResult> {
     const targetPath = uri.fsPath;
     const isDirectoryTarget = await deps.isDirectory(targetPath);
-    let metadataUri: Uri | undefined = canQueryMetadataDirectly(targetPath) ? uri : undefined;
-    let selectedProjectRootPath: string | undefined;
+    const isArchive = !isDirectoryTarget && isArchivePath(targetPath);
+    let metadataUri: Uri | undefined = uri;
+    let owningProjectRoot: string | undefined;
+    let archiveProject: ArchiveProject | undefined;
 
-    if (isDirectoryTarget || isArchivePath(targetPath)) {
-      const projectRoots = uniquePaths(
-        await deps.getProjectRootPaths({
-          includeWorkspaceFallback: false,
-          token,
-        }),
-      );
+    if (isDirectoryTarget || isArchive) {
+      const roots = await deps.getJavaProjectRoots(token);
+      const projectRoots = uniquePaths(roots ?? []);
       const owningProjectRoots = projectRoots
         .filter((projectRoot) => isPathInsideOrEqual(projectRoot, targetPath))
         .sort((left, right) => pathComparisonKey(right).length - pathComparisonKey(left).length);
-      const owningProjectRoot = owningProjectRoots[0];
+      owningProjectRoot = owningProjectRoots[0];
       const containsAnotherProject =
         isDirectoryTarget &&
         projectRoots.some(
@@ -351,8 +351,10 @@ export function createTargetResolver(overrides: Partial<TargetResolverDeps> = {}
           issues: [],
         };
       }
-      selectedProjectRootPath = owningProjectRoot;
-      metadataUri = selectedProjectRootPath ? Uri.file(selectedProjectRootPath) : undefined;
+      metadataUri = owningProjectRoot ? Uri.file(owningProjectRoot) : undefined;
+      if (kind === 'artifact' && isArchive) {
+        archiveProject = roots === undefined ? 'unavailable' : metadataUri;
+      }
     }
 
     const classpathInfo = metadataUri
@@ -362,7 +364,7 @@ export function createTargetResolver(overrides: Partial<TargetResolverDeps> = {}
           logFailure: true,
           analysisResource: uri,
           token,
-          ...(selectedProjectRootPath
+          ...(owningProjectRoot
             ? {
                 expectedProjectRoot: metadataUri,
               }
@@ -388,7 +390,7 @@ export function createTargetResolver(overrides: Partial<TargetResolverDeps> = {}
       sourceOutputs,
       issues,
     } = classpathInfo;
-    const projectRootPath = returnedProjectRootPath ?? selectedProjectRootPath;
+    const projectRootPath = returnedProjectRootPath ?? owningProjectRoot;
     const resolutionIssues = [...issues];
     const declaredOutputPath = targetResolutionRoots?.[0];
 
@@ -479,6 +481,7 @@ export function createTargetResolver(overrides: Partial<TargetResolverDeps> = {}
           kind: kind ?? 'source',
           targetPath,
           sourceLookupResource: uri,
+          archiveProject,
           targetResolutionRoots:
             classTargetRoots.length > 0 ? classTargetRoots : targetResolutionRoots,
           runtimeClasspaths,
@@ -1124,11 +1127,6 @@ function deriveMarkerRelativeJavaSourceDirectoryPath(sourceDir: string): string 
     return '';
   }
   return undefined;
-}
-
-function canQueryMetadataDirectly(targetPath: string): boolean {
-  const extension = path.extname(targetPath).toLowerCase();
-  return extension !== '.jar' && extension !== '.zip';
 }
 
 function isArchivePath(targetPath: string): boolean {

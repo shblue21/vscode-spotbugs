@@ -145,6 +145,13 @@ describe('findingInspectorController', () => {
     assert.strictEqual(state.current.status, 'selected');
     assert.strictEqual(state.current.finding, findingWithoutSource);
     assert.strictEqual(previewCount, 0);
+
+    const unresolved = makeFinding({
+      location: { realSourcePath: 'demo/Broken.java', sourceResolution: 'unresolved' },
+    });
+    await tree.fireSelection(new findingTreeItem.FindingItem(unresolved));
+    assert.strictEqual(state.current.finding, unresolved);
+    assert.strictEqual(previewCount, 0);
   });
 
   it('retains current finding and stales preview on generic group selection', async () => {

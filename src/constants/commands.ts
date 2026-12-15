@@ -45,6 +45,7 @@ export namespace SpotBugsCommands {
 // Java Language Server delegate command IDs (handled by the JDT LS plugin)
 export namespace SpotBugsLSCommands {
   export const PROJECT_SETTINGS: string = 'java.spotbugs.project.settings';
+  export const RESOLVE_PROJECT_SOURCES: string = 'java.spotbugs.resolveProjectSources';
   export const ANALYZE_SOURCES: string = 'java.spotbugs.analyzeSources';
   export const ANALYZE_ARTIFACTS: string = 'java.spotbugs.analyzeArtifacts';
   export const PLUGIN_INVENTORY: string = 'java.spotbugs.plugins.inventory';

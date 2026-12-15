@@ -1,3 +1,4 @@
+import * as path from 'path';
 import { commands, type CancellationToken } from 'vscode';
 import { JavaLanguageServerCommands, SpotBugsLSCommands } from '../constants/commands';
 import { decodeCommandResponseEnvelope } from './commandResponseEnvelope';
@@ -8,10 +9,10 @@ export interface JavaLsClasspathResponse {
   modulepaths: string[];
 }
 
-interface JavaLsProjectSettingsResponse {
+type JavaLsProjectSettingsResponse = {
   settings: Record<string, unknown>;
   declaredSourceOutputs: Record<string, string>;
-}
+};
 
 export async function executeWorkspaceCommand<T>(
   command: string,
@@ -37,6 +38,40 @@ export async function requestJavaClasspaths(
   );
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return !!value && typeof value === 'object' && !Array.isArray(value);
+}
+
+function decodeSingleResult(
+  response: unknown,
+  invalidResponse: string,
+  invalidResult = invalidResponse,
+): Record<string, unknown> {
+  const decoded = decodeCommandResponseEnvelope(
+    typeof response === 'string' ? JSON.parse(response) : response,
+  );
+  if (!decoded) throw new Error(invalidResponse);
+  if (decoded.errors?.length) {
+    throw new Error(decoded.errors.map((error) => error.message ?? error.code).join('; '));
+  }
+  if (decoded.results?.length !== 1 || !isRecord(decoded.results[0])) {
+    throw new Error(invalidResult);
+  }
+  return decoded.results[0];
+}
+
+function isProjectSettingsResponse(
+  value: Record<string, unknown>,
+): value is JavaLsProjectSettingsResponse {
+  return (
+    isRecord(value.settings) &&
+    isRecord(value.declaredSourceOutputs) &&
+    Object.values(value.declaredSourceOutputs).every(
+      (output) => typeof output === 'string' && output.trim().length > 0,
+    )
+  );
+}
+
 export async function requestJavaProjectSettings(
   uri: string,
   token?: CancellationToken,
@@ -47,27 +82,36 @@ export async function requestJavaProjectSettings(
     ...(token ? [token] : []),
   );
   if (response === undefined || response === null) return undefined;
-  const decoded = decodeCommandResponseEnvelope(
-    typeof response === 'string' ? JSON.parse(response) : response,
+  const invalidSnapshot = 'Invalid Java project settings snapshot.';
+  const value = decodeSingleResult(
+    response,
+    'Invalid Java project settings response.',
+    invalidSnapshot,
   );
-  if (!decoded) throw new Error('Invalid Java project settings response.');
-  if (decoded.errors?.length)
-    throw new Error(decoded.errors.map((error) => error.message ?? error.code).join('; '));
-  const value = decoded.results?.[0];
-  const record = (input: unknown): input is Record<string, unknown> =>
-    !!input && typeof input === 'object' && !Array.isArray(input);
-  if (
-    decoded.results?.length !== 1 ||
-    !record(value) ||
-    !record(value.settings) ||
-    !record(value.declaredSourceOutputs) ||
-    !Object.values(value.declaredSourceOutputs).every(
-      (output) => typeof output === 'string' && output.trim(),
-    )
-  ) {
-    throw new Error('Invalid Java project settings snapshot.');
+  if (!isProjectSettingsResponse(value)) throw new Error(invalidSnapshot);
+  return value;
+}
+
+export async function requestProjectSourcePaths(
+  projectUri: string,
+  sourcePaths: readonly string[],
+  token?: CancellationToken,
+): Promise<ReadonlyMap<string, string>> {
+  const response = await executeWorkspaceCommand<unknown>(
+    SpotBugsLSCommands.RESOLVE_PROJECT_SOURCES,
+    projectUri,
+    JSON.stringify(sourcePaths),
+    ...(token ? [token] : []),
+  );
+  const paths = decodeSingleResult(response, 'Invalid project source paths response.');
+  const resolved = new Map<string, string>();
+  for (const [relative, absolute] of Object.entries(paths)) {
+    if (typeof absolute !== 'string' || !path.isAbsolute(absolute)) {
+      throw new Error('Expected an absolute project source path.');
+    }
+    resolved.set(relative, absolute);
   }
-  return value as unknown as JavaLsProjectSettingsResponse;
+  return resolved;
 }
 
 export async function requestJavaIsTestFile(
