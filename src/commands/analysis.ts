@@ -2,9 +2,9 @@ import { FileType, Uri, window, workspace, l10n } from 'vscode';
 import * as path from 'path';
 import { getProjectRootPaths } from '../workspace/projectDiscovery';
 import { isPathInsideOrEqual } from '../workspace/pathIdentity';
-import { Config } from '../core/config';
-import { SpotBugsDiagnosticsManager } from '../services/diagnosticsManager';
-import { SpotBugsTreeDataProvider } from '../ui/spotbugsTreeDataProvider';
+import type { Config } from '../core/config';
+import type { SpotBugsDiagnosticsManager } from '../services/diagnosticsManager';
+import type { SpotBugsTreeDataProvider } from '../ui/spotbugsTreeDataProvider';
 import {
   runResourceAnalysis,
   runWorkspaceAnalysis as runWorkspaceAnalysisFlow,
@@ -12,9 +12,9 @@ import {
 import type { AnalysisSelection } from '../model/analysisPlan';
 import type { FindingInspectorState } from '../ui/findingInspectorState';
 import { isBytecodeTarget } from '../workspace/outputResolver';
-import {
+import type {
   AnalysisRunCoordinator,
-  type AnalysisRunLease,
+  AnalysisRunLease,
 } from '../orchestration/analysisRunCoordinator';
 
 interface ResourceAnalysisCommand {
@@ -33,7 +33,7 @@ async function supportsInput(kind: 'source' | 'artifact', resource: Uri): Promis
 
   let type: FileType;
   try {
-    ({ type } = await workspace.fs.stat(resource));
+    type = (await workspace.fs.stat(resource)).type;
   } catch {
     return false;
   }
@@ -44,7 +44,7 @@ async function supportsInput(kind: 'source' | 'artifact', resource: Uri): Promis
     : isBytecodeTarget(resource.fsPath);
 }
 
-export async function checkCode({
+export async function analyzeResource({
   config,
   tree,
   diagnostics,
@@ -54,7 +54,9 @@ export async function checkCode({
   uri,
 }: ResourceAnalysisCommand): Promise<void> {
   const resource = uri ?? window.activeTextEditor?.document.uri;
+  let target: Uri;
   let lease: AnalysisRunLease;
+
   if (kind === 'project') {
     lease = coordinator.begin();
     if (!lease.isCurrent()) return;
@@ -69,8 +71,9 @@ export async function checkCode({
           .filter((root) => isPathInsideOrEqual(root, resource.fsPath))
           .sort((a, b) => b.length - a.length)[0]
       : undefined;
-    if (owner) uri = Uri.file(owner);
-    else {
+    if (owner) {
+      target = Uri.file(owner);
+    } else {
       const selected = await window.showQuickPick(
         projects.map((root) => ({
           label: path.basename(root),
@@ -84,7 +87,7 @@ export async function checkCode({
         tree.showAnalysisFailure(l10n.t('Analysis cancelled'), 'ANALYSIS_CANCELLED');
         return;
       }
-      uri = selected.uri;
+      target = selected.uri;
     }
   } else {
     const pending = coordinator.prepare();
@@ -104,7 +107,7 @@ export async function checkCode({
     const accepted = pending.begin();
     if (!accepted?.isCurrent()) return;
     lease = accepted;
-    uri = resource;
+    target = resource;
     inspector.clear();
   }
 
@@ -112,7 +115,7 @@ export async function checkCode({
     config,
     tree,
     diagnostics,
-    selection: { kind, resource: uri },
+    selection: { kind, resource: target },
     lease,
   });
 }

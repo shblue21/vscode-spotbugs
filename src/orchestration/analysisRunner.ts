@@ -1,19 +1,20 @@
 import { commands, l10n, ProgressLocation, window } from 'vscode';
+import { SpotBugsCommands } from '../constants/commands';
 import type { AnalysisSelection } from '../model/analysisPlan';
-import { Config } from '../core/config';
+import type { Config } from '../core/config';
 import { Logger } from '../core/logger';
-import { Notifier, defaultNotifier } from '../core/notifier';
+import { type Notifier, defaultNotifier } from '../core/notifier';
 import {
   analyzeFileDetailed,
   analyzeWorkspaceFromProjectsDetailed,
 } from '../services/analysisService';
-import { SpotBugsDiagnosticsManager } from '../services/diagnosticsManager';
+import type { SpotBugsDiagnosticsManager } from '../services/diagnosticsManager';
 import { buildWorkspaceAuto } from '../services/workspaceBuildService';
-import { SpotBugsTreeDataProvider } from '../ui/spotbugsTreeDataProvider';
+import type { SpotBugsTreeDataProvider } from '../ui/spotbugsTreeDataProvider';
 import { getWorkspaceProjectDiscovery } from '../workspace/projectDiscovery';
 import { getPrimaryWorkspaceFolder } from '../workspace/workspaceRoots';
 import * as analysisRunSession from './analysisRunSession';
-import { AnalysisRunCoordinator, type AnalysisRunLease } from './analysisRunCoordinator';
+import type { AnalysisRunCoordinator, AnalysisRunLease } from './analysisRunCoordinator';
 
 interface RunResourceAnalysisArgs {
   config: Config;
@@ -37,9 +38,9 @@ export async function runResourceAnalysis(args: RunResourceAnalysisArgs): Promis
   const notifier = args.notifier ?? defaultNotifier;
   const startedAtMs = Date.now();
   const command = {
-    source: 'spotbugs.analyzeSource',
-    artifact: 'spotbugs.analyzeArtifacts',
-    project: 'spotbugs.analyzeProject',
+    source: SpotBugsCommands.ANALYZE_SOURCE,
+    artifact: SpotBugsCommands.ANALYZE_ARTIFACTS,
+    project: SpotBugsCommands.ANALYZE_PROJECT,
   }[selection.kind];
   Logger.log(`Command ${command} triggered.`);
 
@@ -61,7 +62,7 @@ export async function runResourceAnalysis(args: RunResourceAnalysisArgs): Promis
 }
 
 export async function runWorkspaceAnalysis(args: RunWorkspaceAnalysisArgs): Promise<void> {
-  Logger.log('Command spotbugs.analyzeWorkspace triggered.');
+  Logger.log(`Command ${SpotBugsCommands.ANALYZE_WORKSPACE} triggered.`);
   const lease = args.coordinator.begin();
   await focusSpotbugsTree();
   if (!lease.isCurrent()) {

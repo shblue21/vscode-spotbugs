@@ -1,6 +1,11 @@
 import * as assert from 'assert';
+import type { Uri } from 'vscode';
 import { JavaCompileWorkspaceStatus } from '../constants/commands';
 import { AnalysisRunCoordinator } from '../orchestration/analysisRunCoordinator';
+import type {
+  RunFileAnalysisSessionArgs,
+  RunWorkspaceAnalysisSessionArgs,
+} from '../orchestration/analysisRunSession';
 import { installVscodeMock, resetVscodeMock } from './helpers/mockVscode';
 
 const mock = installVscodeMock();
@@ -35,16 +40,16 @@ function createNoopDiagnostics() {
 }
 
 function captureFileAnalysisSessions(): {
-  delegated: unknown[];
+  delegated: RunFileAnalysisSessionArgs[];
   restore: () => void;
 } {
   const session =
     require('../orchestration/analysisRunSession') as typeof import('../orchestration/analysisRunSession');
   const original = session.runFileAnalysisSession;
-  const delegated: unknown[] = [];
-  session.runFileAnalysisSession = (async (args: unknown) => {
+  const delegated: RunFileAnalysisSessionArgs[] = [];
+  session.runFileAnalysisSession = async (args) => {
     delegated.push(args);
-  }) as typeof session.runFileAnalysisSession;
+  };
   return {
     delegated,
     restore: () => {
@@ -88,11 +93,11 @@ describe('analysisRunner', () => {
       };
       const { delegated, restore } = captureFileAnalysisSessions();
       const coordinator = new AnalysisRunCoordinator();
-      const command = require('../commands/analysis') as typeof import('../commands/analysis');
+      const { analyzeResource } = await import('../commands/analysis');
       const args = commandArgs(coordinator);
       vscode.workspace.fs.stat = async () => ({ type: vscode.FileType.File });
       try {
-        const project = command.checkCode({
+        const project = analyzeResource({
           ...args,
           uri: vscode.Uri.file(
             pendingStage === 'lookup' ? '/project/A.java' : '/outside/A.java',
@@ -100,12 +105,12 @@ describe('analysisRunner', () => {
           kind: 'project',
         });
         await ready;
-        await command.checkCode({
+        await analyzeResource({
           ...args,
           uri: vscode.Uri.file('/project/B.java') as any,
           kind: 'source',
         });
-        const newer = delegated[0] as { lease: { isCurrent(): boolean }; analysisKind: string };
+        const newer = delegated[0];
         release(pendingStage === 'lookup' ? ['/project'] : { uri: vscode.Uri.file('/project') });
         await project;
         assert.strictEqual(delegated.length, 1);
@@ -126,7 +131,7 @@ describe('analysisRunner', () => {
         require('../workspace/projectDiscovery') as typeof import('../workspace/projectDiscovery');
       const service =
         require('../services/analysisService') as typeof import('../services/analysisService');
-      const command = require('../commands/analysis') as typeof import('../commands/analysis');
+      const { analyzeResource } = await import('../commands/analysis');
       const originalLookup = discovery.getProjectRootPaths;
       const originalAnalyze = service.analyzeFileDetailed;
       let dismiss!: () => void;
@@ -164,7 +169,7 @@ describe('analysisRunner', () => {
       };
       vscode.workspace.fs.stat = async () => ({ type: vscode.FileType.File });
       const run = (kind: 'source' | 'project') =>
-        command.checkCode({
+        analyzeResource({
           ...commandArgs(coordinator),
           tree,
           uri: vscode.Uri.file('/outside/A.java') as any,
@@ -226,14 +231,14 @@ describe('analysisRunner', () => {
     };
     const { delegated, restore } = captureFileAnalysisSessions();
     try {
-      const command = require('../commands/analysis') as typeof import('../commands/analysis');
-      await command.checkCode({
+      const { analyzeResource } = await import('../commands/analysis');
+      await analyzeResource({
         ...commandArgs(coordinator),
         uri: vscode.Uri.file('/project/A.java') as any,
         kind: 'project',
       });
       assert.strictEqual(beginCount, 1);
-      assert.strictEqual((delegated[0] as any).lease, lease);
+      assert.strictEqual(delegated[0].lease, lease);
     } finally {
       discovery.getProjectRootPaths = originalLookup;
       restore();
@@ -284,8 +289,7 @@ describe('analysisRunner', () => {
 
       assert.deepStrictEqual(commandCalls, [['coordinator.begin'], ['spotbugs-view.focus']]);
       assert.strictEqual(delegated.length, 1);
-      const args =
-        delegated[0] as import('../orchestration/analysisRunSession').RunFileAnalysisSessionArgs;
+      const args = delegated[0];
       assert.strictEqual(args.config, config);
       assert.strictEqual(args.tree, tree);
       assert.strictEqual(args.diagnostics, diagnostics);
@@ -313,17 +317,14 @@ describe('analysisRunner', () => {
         selection: { kind: 'source', resource: uri },
       });
       assert.strictEqual(delegated.length, 2);
-      assert.strictEqual(
-        (delegated[1] as { notifier: unknown }).notifier,
-        require('../core/notifier').defaultNotifier,
-      );
+      assert.strictEqual(delegated[1].notifier, require('../core/notifier').defaultNotifier);
     } finally {
       restore();
     }
   });
 
   it('uses an explicit URI ahead of the editor and accepts supported files and folders', async () => {
-    const { checkCode } = await import('../commands/analysis');
+    const { analyzeResource } = await import('../commands/analysis');
     const args = commandArgs(new AnalysisRunCoordinator());
     const active = mock.Uri.file('/workspace/Active.java');
     mock.window.activeTextEditor = { document: { uri: active } };
@@ -332,7 +333,7 @@ describe('analysisRunner', () => {
     });
     const { delegated, restore } = captureFileAnalysisSessions();
     try {
-      await checkCode({ ...args, kind: 'source' });
+      await analyzeResource({ ...args, kind: 'source' });
       const inputs = [
         ['source', 'Other.JAVA'],
         ['source', 'build.v2'],
@@ -342,13 +343,11 @@ describe('analysisRunner', () => {
         ['artifact', 'lib.zip'],
       ] as const;
       for (const [kind, name] of inputs) {
-        await checkCode({ ...args, kind, uri: mock.Uri.file('/workspace/' + name) as any });
+        await analyzeResource({ ...args, kind, uri: mock.Uri.file('/workspace/' + name) as any });
       }
-      const sessions =
-        delegated as import('../orchestration/analysisRunSession').RunFileAnalysisSessionArgs[];
-      assert.strictEqual(sessions[0].uri, active);
+      assert.strictEqual(delegated[0].uri, active);
       assert.deepStrictEqual(
-        sessions.slice(1).map((s) => [s.analysisKind, s.uri.fsPath]),
+        delegated.slice(1).map((s) => [s.analysisKind, s.uri.fsPath]),
         inputs.map(([kind, name]) => [kind, '/workspace/' + name]),
       );
     } finally {
@@ -358,15 +357,15 @@ describe('analysisRunner', () => {
   });
 
   it('rejects invalid inputs without cancelling the active run, clearing the inspector or focusing the tree', async () => {
-    const { checkCode } = await import('../commands/analysis');
+    const { analyzeResource } = await import('../commands/analysis');
     const args = commandArgs(new AnalysisRunCoordinator());
     const active = args.coordinator.begin();
     let clears = 0;
     const calls: unknown[] = [];
-    const messages: string[] = [];
+    let messageCount = 0;
     mock.commands.executeCommand = async (command) => calls.push(command);
-    mock.window.showWarningMessage = mock.window.showErrorMessage = async (message) => {
-      messages.push(message);
+    mock.window.showWarningMessage = mock.window.showErrorMessage = async () => {
+      messageCount++;
       return undefined;
     };
     mock.workspace.fs.stat = async (uri) => {
@@ -376,8 +375,14 @@ describe('analysisRunner', () => {
     };
     const inspector = { clear: () => clears++ };
     const { delegated, restore } = captureFileAnalysisSessions();
+    const assertRejected = async (kind: 'source' | 'artifact', uri?: Uri) => {
+      const input = uri ?? mock.window.activeTextEditor?.document.uri;
+      const before = messageCount;
+      await analyzeResource({ ...args, inspector, kind, uri });
+      assert.strictEqual(messageCount, before + 1, `${kind}: ${input?.toString() ?? 'no editor'}`);
+    };
     try {
-      await checkCode({ ...args, inspector, kind: 'source' });
+      await assertRejected('source');
       for (const kind of ['source', 'artifact'] as const) {
         for (const uri of [
           mock.Uri.file('/project/README.md'),
@@ -385,26 +390,20 @@ describe('analysisRunner', () => {
           mock.Uri.parse('spotbugs-environment:/project/report.txt'),
         ]) {
           mock.window.activeTextEditor = { document: { uri } };
-          await checkCode({ ...args, inspector, kind });
+          await assertRejected(kind);
         }
       }
       mock.window.activeTextEditor = { document: { uri: mock.Uri.file('/project/Good.java') } };
-      await checkCode({
-        ...args,
-        inspector,
-        kind: 'source',
-        uri: mock.Uri.file('/project/missing.java') as any,
-      });
-      for (const name of ['lib.jar', 'sources.JAR', 'sources.zip', 'sources.class']) {
-        await checkCode({
-          ...args,
-          inspector,
-          kind: 'source',
-          uri: mock.Uri.file('/project/' + name) as any,
-        });
+      for (const name of [
+        'missing.java',
+        'lib.jar',
+        'sources.JAR',
+        'sources.zip',
+        'sources.class',
+      ]) {
+        await assertRejected('source', mock.Uri.file('/project/' + name) as unknown as Uri);
       }
-      await checkCode({ ...args, inspector, kind: 'artifact' });
-      assert.strictEqual(messages.length, 13);
+      await assertRejected('artifact');
       assert.strictEqual(active.isCurrent(), true);
       assert.strictEqual(clears, 0);
       assert.deepStrictEqual(calls, []);
@@ -416,13 +415,13 @@ describe('analysisRunner', () => {
   });
 
   it('ignores late input checks after a newer analysis or reset', async () => {
-    const { checkCode } = await import('../commands/analysis');
+    const { analyzeResource } = await import('../commands/analysis');
     const { resetResults } = await import('../commands/reset');
     const args = commandArgs(new AnalysisRunCoordinator());
     let clears = 0;
     const inspector = { clear: () => clears++ };
     const run = (name: string) =>
-      checkCode({ ...args, inspector, kind: 'source', uri: mock.Uri.file(name) as any });
+      analyzeResource({ ...args, inspector, kind: 'source', uri: mock.Uri.file(name) as any });
     let finish!: (stat: unknown) => void;
     mock.workspace.fs.stat = (uri) =>
       uri.fsPath === '/slow.java'
@@ -451,7 +450,7 @@ describe('analysisRunner', () => {
       await pending;
       assert.strictEqual(clears, 2);
       assert.deepStrictEqual(
-        delegated.map((args: any) => args.uri.fsPath),
+        delegated.map((args) => args.uri.fsPath),
         ['/new.java', '/slow.java'],
       );
     } finally {
@@ -507,7 +506,7 @@ describe('analysisRunner', () => {
       require('../orchestration/analysisRunSession') as typeof import('../orchestration/analysisRunSession');
     const notifierModule = require('../core/notifier') as typeof import('../core/notifier');
     const originalRunWorkspaceAnalysisSession = session.runWorkspaceAnalysisSession;
-    const delegated: unknown[] = [];
+    const delegated: RunWorkspaceAnalysisSessionArgs[] = [];
     const discovery =
       require('../workspace/projectDiscovery') as typeof import('../workspace/projectDiscovery');
     const analysis =
@@ -586,8 +585,7 @@ describe('analysisRunner', () => {
         },
       ]);
       assert.strictEqual(delegated.length, 1);
-      const delegatedArgs =
-        delegated[0] as import('../orchestration/analysisRunSession').RunWorkspaceAnalysisSessionArgs;
+      const delegatedArgs = delegated[0];
       assert.strictEqual(delegatedArgs.config, config);
       assert.strictEqual(delegatedArgs.tree, tree);
       assert.strictEqual(delegatedArgs.diagnostics, diagnostics);
