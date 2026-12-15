@@ -1,9 +1,10 @@
 import * as assert from 'assert';
 import * as path from 'path';
+import { settingKeys } from '../constants/settings';
 import type { AnalysisExecutionUnit } from '../model/analysisExecutionUnit';
 import { installVscodeMock, resetVscodeMock } from './helpers/mockVscode';
 
-installVscodeMock();
+const vscode = installVscodeMock();
 
 describe('Config', () => {
   beforeEach(() => {
@@ -32,9 +33,76 @@ describe('Config', () => {
     assert.strictEqual(config.revealSourceOnSelection, false);
   });
 
+  it('resolves relative settings against the only workspace folder even for external targets', async () => {
+    const configModule = await import('../core/config');
+    const root = path.resolve('/app');
+    const absoluteFilter = path.resolve('/filters/global.xml');
+    const settings: Record<string, string[] | undefined> = {
+      [settingKeys.filtersIncludePaths]: ['include.xml'],
+      [settingKeys.filtersExcludePaths]: ['spotbugs-suppressions.xml', absoluteFilter],
+      [settingKeys.filtersExcludeBaselineBugsPaths]: ['baseline.xml'],
+      [settingKeys.analysisExtraAuxClasspaths]: ['../lib/aux.jar'],
+    };
+    const plugin = { id: 'example', path: 'plugins/tool.jar', enabled: true };
+    resetVscodeMock({
+      workspace: {
+        workspaceFolders: [{ name: 'app', uri: vscode.Uri.file(root) }],
+        getConfiguration: () => ({
+          get: (key: string) => settings[key],
+          inspect: (key: string) =>
+            key === settingKeys.pluginsRegistrations ? { workspaceValue: [plugin] } : undefined,
+        }),
+      },
+    } as never);
+    const config = new configModule.Config({} as never);
+    for (const target of [
+      '/app/src/Main.java',
+      '/shared/src/demo/Broken.java',
+      '/shared/src',
+      '/shared/src.v2',
+      '/lib/app.jar',
+    ]) {
+      const resolved = config.getAnalysisSettings(vscode.Uri.file(path.resolve(target)) as never);
+      assert.deepStrictEqual(resolved.excludeFilterPaths, [
+        path.resolve(root, 'spotbugs-suppressions.xml'),
+        absoluteFilter,
+      ]);
+      assert.deepStrictEqual(resolved.includeFilterPaths, [path.resolve(root, 'include.xml')]);
+      assert.deepStrictEqual(resolved.excludeBaselineBugsPaths, [
+        path.resolve(root, 'baseline.xml'),
+      ]);
+      assert.deepStrictEqual(resolved.extraAuxClasspaths, [path.resolve(root, '../lib/aux.jar')]);
+      assert.strictEqual(resolved.plugins?.[0].path, path.resolve(root, plugin.path));
+    }
+  });
+
+  it('keeps the external file directory as the fallback with zero or multiple workspace folders', async () => {
+    const configModule = await import('../core/config');
+    const file = path.resolve('/shared/src/demo/Broken.java');
+    for (const roots of [[], ['/app-a', '/app-b']]) {
+      resetVscodeMock({
+        workspace: {
+          workspaceFolders: roots.map((name) => ({
+            name,
+            uri: vscode.Uri.file(path.resolve(name)),
+          })),
+          getConfiguration: () => ({
+            get: (key: string) =>
+              key === settingKeys.filtersExcludePaths ? ['rules.xml'] : undefined,
+            inspect: () => undefined,
+          }),
+        },
+      } as never);
+      const config = new configModule.Config({} as never);
+      const settings = config.getAnalysisSettings(vscode.Uri.file(file) as never);
+      assert.deepStrictEqual(settings.excludeFilterPaths, [
+        path.resolve(path.dirname(file), 'rules.xml'),
+      ]);
+    }
+  });
+
   it('projects active registrations into the request using resource-relative paths without merging duplicates', async () => {
     const { buildAnalysisRequestPayload } = await import('../lsp/analysisRequestBuilder');
-    const vscode = installVscodeMock();
     const workspaceA = vscode.Uri.file('/workspace-a');
     const workspaceB = vscode.Uri.file('/workspace-b');
     const registrations = [
