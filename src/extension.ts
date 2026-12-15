@@ -1,10 +1,10 @@
 import {
   CancellationTokenSource,
-  ExtensionContext,
+  type ExtensionContext,
   languages,
   l10n,
   window,
-  Uri,
+  type Uri,
   workspace,
 } from 'vscode';
 import { SETTINGS_SECTION } from './constants/settings';
@@ -13,7 +13,7 @@ import { PluginInventoryTreeDataProvider } from './ui/pluginInventoryTreeDataPro
 import { FilterTreeDataProvider } from './ui/filterTreeDataProvider';
 import { SpotBugsCommands } from './constants/commands';
 import { getJavaExtension } from './core/utils';
-import { checkCode, runWorkspaceAnalysis } from './commands/analysis';
+import { analyzeResource, runWorkspaceAnalysis } from './commands/analysis';
 import { revealFindingSource } from './commands/navigation';
 import { Config } from './core/config';
 import { Logger } from './core/logger';
@@ -171,16 +171,15 @@ async function doActivate(_operationId: string, context: ExtensionContext): Prom
         ] as const
       ).map(([command, kind]) =>
         instrumentOperationAsVsCodeCommand(command, (uri: Uri | undefined) =>
-          clearInspectorBeforeOperation(findingInspectorState, () =>
-            checkCode(
-              config,
-              spotbugsTreeDataProvider,
-              diagnosticsManager,
-              uri,
-              analysisRunCoordinator,
-              kind,
-            ),
-          ),
+          analyzeResource({
+            config,
+            tree: spotbugsTreeDataProvider,
+            diagnostics: diagnosticsManager,
+            inspector: findingInspectorState,
+            coordinator: analysisRunCoordinator,
+            kind,
+            uri,
+          }),
         ),
       ),
 

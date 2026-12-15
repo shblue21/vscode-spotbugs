@@ -1,49 +1,79 @@
-import { Uri, window, l10n } from 'vscode';
+import { FileType, Uri, window, workspace, l10n } from 'vscode';
 import * as path from 'path';
 import { getProjectRootPaths } from '../workspace/projectDiscovery';
 import { isPathInsideOrEqual } from '../workspace/pathIdentity';
-import { Config } from '../core/config';
-import { SpotBugsDiagnosticsManager } from '../services/diagnosticsManager';
-import { SpotBugsTreeDataProvider } from '../ui/spotbugsTreeDataProvider';
+import type { Config } from '../core/config';
+import type { SpotBugsDiagnosticsManager } from '../services/diagnosticsManager';
+import type { SpotBugsTreeDataProvider } from '../ui/spotbugsTreeDataProvider';
 import {
-  runFileAnalysis,
+  runResourceAnalysis,
   runWorkspaceAnalysis as runWorkspaceAnalysisFlow,
 } from '../orchestration/analysisRunner';
-import { AnalysisRunCoordinator } from '../orchestration/analysisRunCoordinator';
+import type { AnalysisSelection } from '../model/analysisPlan';
+import type { FindingInspectorState } from '../ui/findingInspectorState';
+import { isBytecodeTarget } from '../workspace/outputResolver';
+import type {
+  AnalysisRunCoordinator,
+  AnalysisRunLease,
+} from '../orchestration/analysisRunCoordinator';
 
-export async function checkCode(
-  config: Config,
-  spotbugsTreeDataProvider: SpotBugsTreeDataProvider,
-  diagnostics: SpotBugsDiagnosticsManager,
-  uri: Uri | undefined,
-  coordinator: AnalysisRunCoordinator,
-  kind: 'source' | 'artifact' | 'project' = 'source',
-): Promise<void> {
-  if (
-    kind === 'source' &&
-    uri &&
-    ['.class', '.jar', '.zip'].includes(path.extname(uri.fsPath).toLowerCase())
-  ) {
-    await window.showWarningMessage(
-      l10n.t('Select Java sources or use Analyze Artifacts for bytecode.'),
-    );
-    return;
+interface ResourceAnalysisCommand {
+  config: Config;
+  tree: SpotBugsTreeDataProvider;
+  diagnostics: SpotBugsDiagnosticsManager;
+  inspector: Pick<FindingInspectorState, 'clear'>;
+  coordinator: AnalysisRunCoordinator;
+  kind: AnalysisSelection['kind'];
+  uri?: Uri;
+}
+
+async function supportsInput(kind: 'source' | 'artifact', resource: Uri): Promise<boolean> {
+  if (resource.scheme !== 'file') return false;
+  if (kind === 'source' && isBytecodeTarget(resource.fsPath)) return false;
+
+  let type: FileType;
+  try {
+    type = (await workspace.fs.stat(resource)).type;
+  } catch {
+    return false;
   }
-  const lease = kind === 'project' ? coordinator.begin() : undefined;
+  if (type & FileType.Directory) return true;
+  if (!(type & FileType.File)) return false;
+  return kind === 'source'
+    ? path.extname(resource.fsPath).toLowerCase() === '.java'
+    : isBytecodeTarget(resource.fsPath);
+}
+
+export async function analyzeResource({
+  config,
+  tree,
+  diagnostics,
+  inspector,
+  coordinator,
+  kind,
+  uri,
+}: ResourceAnalysisCommand): Promise<void> {
+  const resource = uri ?? window.activeTextEditor?.document.uri;
+  let target: Uri;
+  let lease: AnalysisRunLease;
+
   if (kind === 'project') {
-    const resource = uri ?? window.activeTextEditor?.document.uri;
+    lease = coordinator.begin();
+    if (!lease.isCurrent()) return;
+    inspector.clear();
     const projects = await getProjectRootPaths({
       includeWorkspaceFallback: false,
-      token: lease?.token,
+      token: lease.token,
     });
-    if (!lease?.isCurrent()) return;
+    if (!lease.isCurrent()) return;
     const owner = resource
       ? projects
           .filter((root) => isPathInsideOrEqual(root, resource.fsPath))
           .sort((a, b) => b.length - a.length)[0]
       : undefined;
-    if (owner) uri = Uri.file(owner);
-    else {
+    if (owner) {
+      target = Uri.file(owner);
+    } else {
       const selected = await window.showQuickPick(
         projects.map((root) => ({
           label: path.basename(root),
@@ -54,22 +84,38 @@ export async function checkCode(
       );
       if (!lease.isCurrent()) return;
       if (!selected) {
-        spotbugsTreeDataProvider.showAnalysisFailure(
-          l10n.t('Analysis cancelled'),
-          'ANALYSIS_CANCELLED',
-        );
+        tree.showAnalysisFailure(l10n.t('Analysis cancelled'), 'ANALYSIS_CANCELLED');
         return;
       }
-      uri = selected.uri;
+      target = selected.uri;
     }
+  } else {
+    const pending = coordinator.prepare();
+    if (!resource || !(await supportsInput(kind, resource))) {
+      if (!pending.canStart()) return;
+      if (!resource && kind === 'source') {
+        void window.showErrorMessage(l10n.t('No Java file selected for SpotBugs analysis.'));
+      } else {
+        void window.showWarningMessage(
+          kind === 'source'
+            ? l10n.t('Select a Java source file or a folder.')
+            : l10n.t('Select a class file, JAR, ZIP, or bytecode folder.'),
+        );
+      }
+      return;
+    }
+    const accepted = pending.begin();
+    if (!accepted?.isCurrent()) return;
+    lease = accepted;
+    target = resource;
+    inspector.clear();
   }
-  await runFileAnalysis({
+
+  await runResourceAnalysis({
     config,
-    tree: spotbugsTreeDataProvider,
+    tree,
     diagnostics,
-    coordinator,
-    uri,
-    analysisKind: kind,
+    selection: { kind, resource: target },
     lease,
   });
 }

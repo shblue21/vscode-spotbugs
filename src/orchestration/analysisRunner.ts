@@ -1,28 +1,28 @@
-import { commands, l10n, ProgressLocation, window, type Uri } from 'vscode';
-import { Config } from '../core/config';
+import { commands, l10n, ProgressLocation, window } from 'vscode';
+import { SpotBugsCommands } from '../constants/commands';
+import type { AnalysisSelection } from '../model/analysisPlan';
+import type { Config } from '../core/config';
 import { Logger } from '../core/logger';
-import { Notifier, defaultNotifier } from '../core/notifier';
+import { type Notifier, defaultNotifier } from '../core/notifier';
 import {
   analyzeFileDetailed,
   analyzeWorkspaceFromProjectsDetailed,
 } from '../services/analysisService';
-import { SpotBugsDiagnosticsManager } from '../services/diagnosticsManager';
+import type { SpotBugsDiagnosticsManager } from '../services/diagnosticsManager';
 import { buildWorkspaceAuto } from '../services/workspaceBuildService';
-import { SpotBugsTreeDataProvider } from '../ui/spotbugsTreeDataProvider';
+import type { SpotBugsTreeDataProvider } from '../ui/spotbugsTreeDataProvider';
 import { getWorkspaceProjectDiscovery } from '../workspace/projectDiscovery';
 import { getPrimaryWorkspaceFolder } from '../workspace/workspaceRoots';
 import * as analysisRunSession from './analysisRunSession';
-import { AnalysisRunCoordinator, type AnalysisRunLease } from './analysisRunCoordinator';
+import type { AnalysisRunCoordinator, AnalysisRunLease } from './analysisRunCoordinator';
 
-interface RunFileAnalysisArgs {
+interface RunResourceAnalysisArgs {
   config: Config;
   tree: SpotBugsTreeDataProvider;
   diagnostics: SpotBugsDiagnosticsManager;
-  coordinator: AnalysisRunCoordinator;
-  uri?: Uri;
-  analysisKind?: 'source' | 'artifact' | 'project';
+  selection: AnalysisSelection;
+  lease: AnalysisRunLease;
   notifier?: Notifier;
-  lease?: AnalysisRunLease;
 }
 
 interface RunWorkspaceAnalysisArgs {
@@ -33,37 +33,28 @@ interface RunWorkspaceAnalysisArgs {
   notifier?: Notifier;
 }
 
-export async function runFileAnalysis(args: RunFileAnalysisArgs): Promise<void> {
+export async function runResourceAnalysis(args: RunResourceAnalysisArgs): Promise<void> {
+  const { selection, lease } = args;
   const notifier = args.notifier ?? defaultNotifier;
   const startedAtMs = Date.now();
   const command = {
-    source: 'spotbugs.analyzeSource',
-    artifact: 'spotbugs.analyzeArtifacts',
-    project: 'spotbugs.analyzeProject',
-  }[args.analysisKind ?? 'source'];
+    source: SpotBugsCommands.ANALYZE_SOURCE,
+    artifact: SpotBugsCommands.ANALYZE_ARTIFACTS,
+    project: SpotBugsCommands.ANALYZE_PROJECT,
+  }[selection.kind];
   Logger.log(`Command ${command} triggered.`);
 
-  const fileUri = args.uri ?? getActiveFileUri();
-  const lease = fileUri ? (args.lease ?? args.coordinator.begin()) : undefined;
-  if (lease && !lease.isCurrent()) return;
+  if (!lease.isCurrent()) return;
   await focusSpotbugsTree();
-
-  if (!fileUri || !lease) {
-    notifier.error(l10n.t('No Java file selected for SpotBugs analysis.'));
-    Logger.log('No Java file selected for analysis.');
-    return;
-  }
-  if (!lease.isCurrent()) {
-    return;
-  }
+  if (!lease.isCurrent()) return;
 
   await analysisRunSession.runFileAnalysisSession({
     config: args.config,
     tree: args.tree,
     diagnostics: args.diagnostics,
     notifier,
-    uri: fileUri,
-    analysisKind: args.analysisKind,
+    uri: selection.resource,
+    analysisKind: selection.kind,
     startedAtMs,
     lease,
     dependencies: createAnalysisSessionDependencies(),
@@ -71,7 +62,7 @@ export async function runFileAnalysis(args: RunFileAnalysisArgs): Promise<void> 
 }
 
 export async function runWorkspaceAnalysis(args: RunWorkspaceAnalysisArgs): Promise<void> {
-  Logger.log('Command spotbugs.analyzeWorkspace triggered.');
+  Logger.log(`Command ${SpotBugsCommands.ANALYZE_WORKSPACE} triggered.`);
   const lease = args.coordinator.begin();
   await focusSpotbugsTree();
   if (!lease.isCurrent()) {
@@ -125,8 +116,4 @@ function createAnalysisSessionDependencies(): analysisRunSession.AnalysisSession
 
 async function focusSpotbugsTree(): Promise<void> {
   await commands.executeCommand('spotbugs-view.focus');
-}
-
-function getActiveFileUri(): Uri | undefined {
-  return window.activeTextEditor?.document.uri;
 }

@@ -32,6 +32,81 @@ function createCancellationFactory() {
 }
 
 describe('AnalysisRunCoordinator', () => {
+  it('reserves input checks without cancelling the current run or older pending checks', () => {
+    const cancellation = createCancellationFactory();
+    const coordinator = new AnalysisRunCoordinator(cancellation.create);
+    const active = coordinator.begin();
+    const first = coordinator.prepare();
+    const second = coordinator.prepare();
+
+    assert.strictEqual(cancellation.sources.length, 1);
+    assert.ok(active.isCurrent() && !active.token?.isCancellationRequested);
+    const accepted = first.begin();
+    assert.ok(accepted && accepted.isCurrent());
+    assert.strictEqual(first.begin(), undefined);
+    assert.strictEqual(second.canStart(), true);
+    const latest = second.begin();
+    assert.ok(latest?.isCurrent());
+    assert.strictEqual(accepted.isCurrent(), false);
+    assert.strictEqual(active.isCurrent(), false);
+    assert.deepStrictEqual(
+      cancellation.sources.map((s) => [s.cancelCalls, s.disposeCalls]),
+      [
+        [1, 1],
+        [1, 1],
+        [0, 0],
+      ],
+    );
+    coordinator.dispose();
+  });
+
+  it('rejects stale checks after a newer start, reset or disposal', () => {
+    const cancellation = createCancellationFactory();
+    const coordinator = new AnalysisRunCoordinator(cancellation.create);
+    const earlier = coordinator.prepare();
+    const active = coordinator.prepare().begin()!;
+    assert.strictEqual(earlier.canStart(), false);
+    assert.strictEqual(earlier.begin(), undefined);
+    active.cancel();
+    assert.ok(active.isCurrent());
+    assert.ok(active.token?.isCancellationRequested);
+    const beforeImmediate = coordinator.prepare();
+    coordinator.begin();
+    assert.strictEqual(beforeImmediate.begin(), undefined);
+    const beforeReset = coordinator.prepare();
+    coordinator.invalidate();
+    assert.strictEqual(beforeReset.begin(), undefined);
+    const beforeDispose = coordinator.prepare();
+    coordinator.dispose();
+    assert.strictEqual(beforeDispose.begin(), undefined);
+    assert.strictEqual(coordinator.prepare().begin(), undefined);
+    assert.deepStrictEqual(
+      cancellation.sources.map((s) => [s.cancelCalls, s.disposeCalls]),
+      [
+        [1, 1],
+        [1, 1],
+      ],
+    );
+  });
+
+  it('keeps a run started by a synchronous cancellation listener current', () => {
+    const cancellation = createCancellationFactory();
+    const coordinator = new AnalysisRunCoordinator(cancellation.create);
+    coordinator.begin();
+    let latest: ReturnType<typeof coordinator.begin> | undefined;
+    cancellation.sources[0].cancel = () => {
+      latest = coordinator.begin();
+    };
+    const superseded = coordinator.prepare().begin()!;
+    assert.strictEqual(superseded.isCurrent(), false);
+    assert.ok(latest?.isCurrent());
+    coordinator.dispose();
+    assert.deepStrictEqual(
+      cancellation.sources.map((s) => s.disposeCalls),
+      [1, 1, 1],
+    );
+  });
+
   it('makes the previous lease stale when a newer run begins', () => {
     const cancellation = createCancellationFactory();
     const coordinator = new AnalysisRunCoordinator(cancellation.create);

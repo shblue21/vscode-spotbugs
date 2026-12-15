@@ -111,7 +111,10 @@ const MockCodeActionKind = {
   },
 };
 
+const MockFileType = { File: 1, Directory: 2, SymbolicLink: 64 };
+
 type VscodeMock = {
+  FileType: typeof MockFileType;
   Uri: typeof MockUri;
   EventEmitter: typeof MockEventEmitter;
   TreeItem: typeof MockTreeItem;
@@ -373,6 +376,7 @@ function createVscodeMock(overrides: Partial<VscodeMock> = {}): VscodeMock {
   };
 
   return {
+    FileType: MockFileType,
     Uri: MockUri,
     EventEmitter: MockEventEmitter,
     TreeItem: MockTreeItem,
