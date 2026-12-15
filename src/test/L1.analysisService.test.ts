@@ -2,6 +2,8 @@ import * as assert from 'assert';
 import { mkdtemp, writeFile, rm } from 'fs/promises';
 import * as os from 'os';
 import * as path from 'path';
+import { JavaLanguageServerCommands } from '../constants/commands';
+import { buildAnalysisRequestPayload } from '../lsp/analysisRequestBuilder';
 import { projectReportRun } from '../services/projectResult';
 import { NO_CLASS_TARGETS_CODE } from '../workspace/analysisTargetCodes';
 import { installVscodeMock, resetVscodeMock } from './helpers/mockVscode';
@@ -43,6 +45,7 @@ describe('analysisService', () => {
   let resolverModule: typeof import('../workspace/analysisTargetResolver');
   let spotbugsClient: typeof import('../lsp/spotbugsClient');
   let service: typeof import('../services/analysisService');
+  let planAnalysis: typeof import('../services/analysisPlanner').planAnalysis;
   let restoreMocks: () => void;
 
   beforeEach(() => {
@@ -57,6 +60,7 @@ describe('analysisService', () => {
       Object.assign(spotbugsClient, originalClient);
     };
     service = require('../services/analysisService');
+    planAnalysis = require('../services/analysisPlanner').planAnalysis;
   });
 
   afterEach(() => restoreMocks());
@@ -87,6 +91,55 @@ describe('analysisService', () => {
       [resource.toString()],
     );
     assert.deepStrictEqual(requests, [inputs]);
+  });
+
+  it('plans project diagnostics independently of baseline XML output', async () => {
+    const project = vscode.Uri.file('/workspace') as any;
+    const config = { getAnalysisSettings: () => ({ effort: 'default' }) };
+    const sourceRoot = vscode.Uri.file('/workspace/src');
+    const target = analysisTarget(project.fsPath, project, { sourcepaths: [sourceRoot.fsPath] });
+    resolverModule.resolveProjectAnalysisTargetDetailed = async () => ({
+      resolution: { status: 'ok', target },
+      issues: [],
+    });
+    const calls: unknown[][] = [];
+    vscode.commands.executeCommand = async (...args) => {
+      calls.push(args);
+      return [project.toString()];
+    };
+
+    for (const includeBaselineXml of [false, true]) {
+      const options = { includeBaselineXml };
+      const single = await planAnalysis(config, { kind: 'project', resource: project, options });
+      assert.deepStrictEqual(calls, [
+        [
+          JavaLanguageServerCommands.EXECUTE_WORKSPACE_COMMAND,
+          JavaLanguageServerCommands.GET_ALL_JAVA_PROJECTS,
+        ],
+      ]);
+      assert.deepStrictEqual(single.units[0].diagnosticScope, {
+        kind: 'source-roots',
+        projectUri: project,
+        uris: [sourceRoot],
+        externalRoots: [],
+        excludedUris: [],
+      });
+
+      calls.length = 0;
+      const workspace = await planAnalysis(config, {
+        kind: 'workspace',
+        workspaceFolder: project,
+        projects: [project],
+        options,
+      });
+      assert.deepStrictEqual(calls, []);
+      assert.strictEqual(workspace.units[0].diagnosticScope, undefined);
+      for (const unit of [single.units[0], workspace.units[0]]) {
+        const payload = buildAnalysisRequestPayload(unit.settings, unit);
+        assert.deepStrictEqual(payload.inputs, [{ kind: 'source', path: project.fsPath }]);
+        assert.strictEqual(payload.includeBaselineXml, includeBaselineXml ? true : undefined);
+      }
+    }
   });
 
   it('limits project diagnostic replacement to the selected source roots', async () => {

@@ -1,8 +1,13 @@
 import { Uri, type CancellationToken } from 'vscode';
 import type { Config } from '../core/config';
 import type { AnalysisExecutionUnit } from '../model/analysisExecutionUnit';
-import type { AnalysisPlan, AnalysisSelection, PlannedAnalysisUnit } from '../model/analysisPlan';
-import type { DiagnosticUpdateScope, ProjectDiagnosticScope } from '../model/diagnosticScope';
+import type {
+  AnalysisPlan,
+  AnalysisRun,
+  AnalysisSelection,
+  PlannedAnalysisUnit,
+} from '../model/analysisPlan';
+import type { ProjectDiagnosticScope } from '../model/diagnosticScope';
 import { createAnalysisFailureOutcome } from './analysisExecution';
 import { getProjectRootPaths } from '../workspace/projectDiscovery';
 import { isPathInsideOrEqual, samePath } from '../workspace/pathIdentity';
@@ -13,10 +18,16 @@ import {
 
 /** Resolve selections once; settings and result scopes travel with the plan. */
 export async function planAnalysis(
-  config: Config,
-  selections: readonly AnalysisSelection[],
+  config: Pick<Config, 'getAnalysisSettings'>,
+  run: AnalysisRun,
   token?: CancellationToken,
 ): Promise<AnalysisPlan> {
+  const selections: readonly AnalysisSelection[] =
+    run.kind === 'workspace'
+      ? run.projects.map((resource) => ({ kind: 'project', resource }))
+      : [run];
+  const workspaceFolder = run.kind === 'workspace' ? run.workspaceFolder : undefined;
+  const includeBaselineXml = run.options?.includeBaselineXml === true;
   const settings = selections.map(({ resource }) =>
     structuredClone(config.getAnalysisSettings(resource)),
   );
@@ -27,18 +38,7 @@ export async function planAnalysis(
     if (token?.isCancellationRequested) break;
     const { resource } = selection;
     try {
-      const result =
-        selection.kind === 'project'
-          ? await resolveProjectAnalysisTargetDetailed(
-              resource,
-              selection.workspaceFolder ?? resource,
-              token,
-            )
-          : await resolveFileAnalysisTargetDetailed(
-              resource,
-              token,
-              selection.kind === 'artifact' ? 'artifact' : undefined,
-            );
+      const result = await resolveSelection(selection, workspaceFolder, token);
       resolutionIssues.push(...result.issues);
       if (token?.isCancellationRequested) {
         problems.push({
@@ -69,36 +69,19 @@ export async function planAnalysis(
         });
         continue;
       }
-      const { unit, diagnosticScope } = result.resolution.target;
-      let scope: DiagnosticUpdateScope | undefined = diagnosticScope;
-      if (selection.kind === 'project' && !selection.includeBaselineXml) {
-        const projects = await getProjectRootPaths({ includeWorkspaceFallback: false, token });
-        const knownOwner = projects.some((root) => samePath(root, resource.fsPath));
-        const targetRoots = knownOwner ? (unit.targetSourceRoots ?? []) : [];
-        scope = {
-          kind: 'source-roots',
-          projectUri: resource,
-          externalRoots: getExternalDiagnosticRoots(resource.fsPath, targetRoots, unit.inputs),
-          uris: targetRoots
-            .filter((root) => isPathInsideOrEqual(resource.fsPath, root))
-            .map((root) => Uri.file(root)),
-          excludedUris: projects
-            .filter(
-              (root) =>
-                !samePath(root, resource.fsPath) && isPathInsideOrEqual(resource.fsPath, root),
-            )
-            .map((root) => Uri.file(root)),
-        };
-        if (token?.isCancellationRequested) throw new Error('Analysis cancelled');
-      }
+      const { unit, diagnosticScope: targetScope } = result.resolution.target;
+      const diagnosticScope =
+        run.kind === 'project'
+          ? await resolveProjectDiagnosticScope(resource, unit, token)
+          : targetScope;
       units.push({
         ...unit,
         selectionIndex,
         resource,
         settings: settings[selectionIndex],
         inputs: unit.inputs.map((input) => ({ ...input })),
-        diagnosticScope: scope,
-        options: { ...unit.options, includeBaselineXml: selection.includeBaselineXml === true },
+        diagnosticScope,
+        options: { ...unit.options, includeBaselineXml },
       });
     } catch (error) {
       if (token?.isCancellationRequested) {
@@ -125,7 +108,6 @@ export async function planAnalysis(
     }
   }
   return {
-    selections: [...selections],
     units,
     problems,
     resolutionIssues,
@@ -133,16 +115,55 @@ export async function planAnalysis(
   };
 }
 
+function resolveSelection(
+  { kind, resource }: AnalysisSelection,
+  workspaceFolder: Uri | undefined,
+  token?: CancellationToken,
+) {
+  if (kind === 'project') {
+    return resolveProjectAnalysisTargetDetailed(resource, workspaceFolder ?? resource, token);
+  }
+  return resolveFileAnalysisTargetDetailed(
+    resource,
+    token,
+    kind === 'artifact' ? 'artifact' : undefined,
+  );
+}
+
+async function resolveProjectDiagnosticScope(
+  projectUri: Uri,
+  unit: AnalysisExecutionUnit,
+  token?: CancellationToken,
+): Promise<ProjectDiagnosticScope> {
+  const projectRoots = await getProjectRootPaths({ includeWorkspaceFallback: false, token });
+  if (token?.isCancellationRequested) throw new Error('Analysis cancelled');
+
+  const projectPath = projectUri.fsPath;
+  const isKnownProject = projectRoots.some((root) => samePath(root, projectPath));
+  const targetSourceRoots = isKnownProject ? (unit.targetSourceRoots ?? []) : [];
+  return {
+    kind: 'source-roots',
+    projectUri,
+    externalRoots: getExternalDiagnosticRoots(projectPath, targetSourceRoots, unit.inputs),
+    uris: targetSourceRoots
+      .filter((root) => isPathInsideOrEqual(projectPath, root))
+      .map((root) => Uri.file(root)),
+    excludedUris: projectRoots
+      .filter((root) => !samePath(root, projectPath) && isPathInsideOrEqual(projectPath, root))
+      .map((root) => Uri.file(root)),
+  };
+}
+
 function getExternalDiagnosticRoots(
   projectPath: string,
-  targetRoots: readonly string[],
+  targetSourceRoots: readonly string[],
   inputs: AnalysisExecutionUnit['inputs'],
 ): ProjectDiagnosticScope['externalRoots'] {
   const sourceInputs = inputs.filter((input) => input.kind === 'source');
-  if (!targetRoots.length || !sourceInputs.length) return undefined;
+  if (!targetSourceRoots.length || !sourceInputs.length) return undefined;
 
   return [
-    ...targetRoots.map((path) => ({ path })),
+    ...targetSourceRoots.map((path) => ({ path })),
     ...sourceInputs.map(({ path, nestedSourceRoots }) => ({ path, nestedSourceRoots })),
   ].filter((root) => !isPathInsideOrEqual(projectPath, root.path));
 }

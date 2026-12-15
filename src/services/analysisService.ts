@@ -121,7 +121,7 @@ export async function analyzeFileDetailed(
   token?: CancellationToken,
   kind: AnalysisSelection['kind'] = 'source',
 ): Promise<AnalysisExecutionResult> {
-  const plan = await planAnalysis(config, [{ kind, resource: uri }], token);
+  const plan = await planAnalysis(config, { kind, resource: uri }, token);
   const result = await executeAnalysisPlan(plan, undefined, token);
   return summarizeResourceResults(uri, result);
 }
@@ -168,12 +168,12 @@ export async function analyzeWorkspaceFromProjectsDetailed(
 ): Promise<WorkspaceExecutionResult> {
   const plan = await planAnalysis(
     config,
-    projectUris.map((uri) => ({
-      kind: 'project',
-      resource: Uri.parse(uri),
+    {
+      kind: 'workspace',
       workspaceFolder,
-      includeBaselineXml: true,
-    })),
+      projects: projectUris.map((uri) => Uri.parse(uri)),
+      options: { includeBaselineXml: true },
+    },
     token,
   );
   return executeAnalysisPlan(plan, notify, token);

@@ -54,10 +54,6 @@ describe('analysis plan execution', () => {
       sourceLookup: {},
     });
     const plan: AnalysisPlan = {
-      selections: [
-        { kind: 'source', resource },
-        { kind: 'source', resource: other },
-      ],
       units: [unit('/out/main/A.class'), unit('/out/test/A.class')],
       problems: [
         {
