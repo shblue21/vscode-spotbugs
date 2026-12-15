@@ -126,6 +126,12 @@ export class Config {
   }
 
   private getResolutionBasePath(resource?: Uri): string | undefined {
+    const folders = workspace.workspaceFolders;
+    // Workspace-relative settings also apply to external analysis targets.
+    if (folders?.length === 1) {
+      return folders[0].uri.fsPath;
+    }
+
     const folder = resource ? workspace.getWorkspaceFolder(resource) : undefined;
     if (folder) {
       return folder.uri.fsPath;
@@ -138,7 +144,7 @@ export class Config {
       }
     }
 
-    return workspace.workspaceFolders?.[0]?.uri.fsPath;
+    return folders?.[0]?.uri.fsPath;
   }
 
   private resolvePathsToAbsolute(
