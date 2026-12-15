@@ -39,30 +39,31 @@ export async function getWorkspaceProjectDiscovery(
   };
 }
 
+/** An unavailable project list is distinct from a successful search with no projects. */
+export async function getJavaProjectRoots(
+  token?: CancellationToken,
+): Promise<string[] | undefined> {
+  const outcome = await JavaLsClient.getAllProjectsOutcome(token);
+  if (outcome.status === 'unavailable') return undefined;
+
+  const roots: string[] = [];
+  for (const uri of outcome.projectUris) {
+    try {
+      roots.push(Uri.parse(uri).fsPath);
+    } catch {
+      // Ignore malformed project URIs.
+    }
+  }
+  return roots;
+}
+
 export async function getProjectRootPaths(
   options: {
     includeWorkspaceFallback?: boolean;
     token?: CancellationToken;
   } = {},
 ): Promise<string[]> {
-  const rootCandidates: string[] = [];
-
-  try {
-    const uris = await JavaLsClient.getAllProjects(options.token);
-    for (const u of uris) {
-      try {
-        rootCandidates.push(Uri.parse(u).fsPath);
-      } catch {
-        // ignore parse error
-      }
-    }
-  } catch (error) {
-    if (options.token?.isCancellationRequested) {
-      throw error;
-    }
-    // ignore
-  }
-
+  const rootCandidates = (await getJavaProjectRoots(options.token)) ?? [];
   if (rootCandidates.length === 0 && options.includeWorkspaceFallback !== false) {
     const folders = workspace.workspaceFolders ?? [];
     for (const f of folders) {

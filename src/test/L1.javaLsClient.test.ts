@@ -35,8 +35,7 @@ describe('javaLsClient', () => {
         },
       ],
     });
-    assert.deepStrictEqual(await client.JavaLsClient.getAllProjects(), []);
-    assert.deepStrictEqual(calls, [projectRequest, projectRequest]);
+    assert.deepStrictEqual(calls, [projectRequest]);
   });
 
   it('treats undefined responses as unavailable with JAVA_LS_NO_RESULT', async () => {
@@ -116,10 +115,6 @@ describe('javaLsClient', () => {
       projectUris: ['file:///workspace/project-a', 'file:///workspace/project-b'],
       issues: [],
     });
-    assert.deepStrictEqual(await client.JavaLsClient.getAllProjects(), [
-      'file:///workspace/project-a',
-      'file:///workspace/project-b',
-    ]);
-    assert.deepStrictEqual(calls, [projectRequest, projectRequest]);
+    assert.deepStrictEqual(calls, [projectRequest]);
   });
 });

@@ -73,9 +73,4 @@ export class JavaLsClient {
       };
     }
   }
-
-  static async getAllProjects(token?: CancellationToken): Promise<string[]> {
-    const outcome = await JavaLsClient.getAllProjectsOutcome(token);
-    return outcome.projectUris;
-  }
 }

@@ -827,25 +827,72 @@ describe('analysisTargetResolver', () => {
     assert.deepStrictEqual(analysisResources, ['file:///workspace/project-a/module/src/test/java']);
   });
 
-  it('queries the owning project for an archive inside its output', async () => {
+  it('scopes only explicit archive files to the owning project for source lookup', async () => {
     const vscode = installVscodeMock();
     const requested: string[] = [];
-    const resolver = createResolver(vscode, {
+    const options = {
       outputPath: '/workspace/project/target/classes',
       hasClassTargets: async () => true,
-      isDirectoryTarget: false,
-      projectRootPaths: ['/workspace/project'],
+      projectRootPaths: ['/workspace', '/workspace/project'],
       metadataProjectRoot: 'file:///workspace/project',
-      onClasspathProject: (project) =>
-        requested.push(typeof project === 'string' ? project : (project?.toString() ?? '')),
+    };
+    const lookup = async (file: string, isDirectoryTarget = false) => {
+      const resolver = createResolver(vscode, {
+        ...options,
+        isDirectoryTarget,
+        onClasspathProject: (project) => requested.push(project?.toString() ?? ''),
+      });
+      const { resolution } = await resolver.resolveFileAnalysisTargetDetailed(
+        vscode.Uri.file(file) as never,
+        undefined,
+        'artifact',
+      );
+      assert.strictEqual(resolution.status, 'ok');
+      return resolution.target.unit.sourceLookup.archiveProject?.toString();
+    };
+
+    const project = 'file:///workspace/project';
+    assert.strictEqual(await lookup('/workspace/project/target/app.jar'), project);
+    assert.strictEqual(await lookup('/workspace/project/target/classes/copy.ZIP'), project);
+    assert.deepStrictEqual(requested, [project, project]);
+    assert.strictEqual(await lookup('/other/app.jar'), undefined);
+    assert.strictEqual(await lookup('/workspace/project/target/Foo.class'), undefined);
+    assert.strictEqual(await lookup('/workspace/project/target/folder.jar', true), undefined);
+  });
+
+  it('distinguishes failed archive discovery from an empty project list', async () => {
+    const vscode = installVscodeMock();
+    const { createTargetResolver } = await import('../workspace/analysisTargetResolver');
+    const { addFullPaths } = await import('../workspace/pathResolver');
+    const resolver = createTargetResolver({
+      isDirectory: async () => false,
+      hasClassTargets: async () => true,
     });
-
-    const result = await resolver.resolveFileAnalysisTargetDetailed(
-      vscode.Uri.file('/workspace/project/target/app.jar') as any,
+    const archive = vscode.Uri.file('/b/target/app.jar') as never;
+    const calls: unknown[] = [];
+    vscode.commands.executeCommand = async (_, command) => {
+      calls.push(command);
+      if (calls.length === 1) throw new Error('Java LS unavailable');
+      return [];
+    };
+    const failed = await resolver.resolveFileAnalysisTargetDetailed(archive, undefined, 'artifact');
+    assert.strictEqual(failed.resolution.status, 'ok');
+    const [finding] = await addFullPaths(
+      [
+        {
+          patternId: 'NP',
+          message: 'Null pointer',
+          location: { realSourcePath: 'demo/Broken.java' },
+        },
+      ],
+      failed.resolution.target.unit.sourceLookup,
     );
+    assert.strictEqual(finding.location.sourceResolution, 'unresolved');
+    assert.deepStrictEqual(calls, ['java.project.getAll']);
 
-    assert.strictEqual(result.resolution.status, 'ok');
-    assert.deepStrictEqual(requested, ['file:///workspace/project']);
+    const empty = await resolver.resolveFileAnalysisTargetDetailed(archive, undefined, 'artifact');
+    assert.strictEqual(empty.resolution.status, 'ok');
+    assert.strictEqual(empty.resolution.target.unit.sourceLookup.archiveProject, undefined);
   });
 
   it('rejects a folder spanning multiple projects before metadata lookup', async () => {
@@ -969,7 +1016,7 @@ function createResolverDeps(
     hasClassTargets,
     hasLooseClassTargets: options.hasLooseClassTargets ?? hasClassTargets,
     containsJavaSources: options.containsJavaSources ?? (async () => false),
-    getProjectRootPaths: async () => options.projectRootPaths ?? [],
+    getJavaProjectRoots: async () => options.projectRootPaths ?? [],
     isDirectory: async () => options.isDirectoryTarget === true,
     isBytecodeTarget: (targetPath: string) =>
       ['.class', '.jar', '.zip'].includes(path.extname(targetPath).toLowerCase()),

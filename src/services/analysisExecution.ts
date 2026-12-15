@@ -78,7 +78,7 @@ export function createAnalysisExecutor(overrides: Partial<AnalysisExecutorDeps> 
       { targetPath: analysisContext.inputs[0].path, payload },
       token,
     );
-    return analysisOutcomeFromRawResponse(raw, analysisContext);
+    return analysisOutcomeFromRawResponse(raw, analysisContext, token);
   }
 
   function settingsConfigurationFailure(
@@ -107,6 +107,7 @@ export function createAnalysisExecutor(overrides: Partial<AnalysisExecutorDeps> 
   async function analysisOutcomeFromRawResponse(
     raw: string | undefined,
     context: AnalysisExecutionUnit,
+    token?: CancellationToken,
   ): Promise<AnalysisOutcome> {
     const targetPath = context.inputs[0].path;
     if (!raw) {
@@ -122,7 +123,7 @@ export function createAnalysisExecutor(overrides: Partial<AnalysisExecutorDeps> 
       return analysisOutcomeFromParseError(parsed, targetPath);
     }
 
-    return analysisOutcomeFromParsedResponse(parsed.value, context);
+    return analysisOutcomeFromParsedResponse(parsed.value, context, token);
   }
 
   function analysisOutcomeFromParseError(
@@ -147,6 +148,7 @@ export function createAnalysisExecutor(overrides: Partial<AnalysisExecutorDeps> 
   async function analysisOutcomeFromParsedResponse(
     parsed: ParsedAnalysis,
     context: AnalysisExecutionUnit,
+    token?: CancellationToken,
   ): Promise<AnalysisOutcome> {
     const targetPath = context.inputs[0].path;
     const { bugs, errors, warnings, ignoredMalformedWarnings, stats, reportSummary, nativeSarif } =
@@ -189,11 +191,7 @@ export function createAnalysisExecutor(overrides: Partial<AnalysisExecutorDeps> 
     }
 
     const findings = deps.mapBugsToFindings(bugs);
-    const withFullPaths = await deps.addFullPaths(
-      findings,
-      context.sourceLookup.preferredResource,
-      context.sourceLookup.roots,
-    );
+    const withFullPaths = await deps.addFullPaths(findings, context.sourceLookup, token);
     logSuccessfulAnalysis(withFullPaths.length, stats);
     const outcome: AnalysisOutcome = {
       findings: withFullPaths,

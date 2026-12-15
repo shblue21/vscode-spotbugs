@@ -1,6 +1,7 @@
 import * as assert from 'assert';
-import type { Uri } from 'vscode';
+import type { CancellationToken, Uri } from 'vscode';
 import type { AnalysisSettings } from '../core/config';
+import { buildAnalysisRequestPayload } from '../lsp/analysisRequestBuilder';
 import type { AnalysisExecutionUnit } from '../model/analysisExecutionUnit';
 import type { AnalysisExecutorDeps } from '../services/analysisExecution';
 import type { Finding } from '../model/finding';
@@ -316,10 +317,10 @@ describe('analysisExecution', () => {
           },
         }),
         mapBugsToFindings: () => [mappedFinding],
-        addFullPaths: async (findings, preferredProject, sourcepaths) => {
+        addFullPaths: async (findings, lookup) => {
           assert.deepStrictEqual(findings, [mappedFinding]);
-          addFullPathsProject = preferredProject;
-          addFullPathsSourcepaths = sourcepaths;
+          addFullPathsProject = lookup?.preferredResource;
+          addFullPathsSourcepaths = lookup?.roots;
           return [enrichedFinding];
         },
       }),
@@ -367,8 +368,8 @@ describe('analysisExecution', () => {
           },
         }),
         mapBugsToFindings: () => [makeFinding()],
-        addFullPaths: async (findings, _preferredProject, sourcepaths) => {
-          enrichmentSourcepaths = sourcepaths;
+        addFullPaths: async (findings, lookup) => {
+          enrichmentSourcepaths = lookup?.roots;
           return findings;
         },
       }),
@@ -379,5 +380,42 @@ describe('analysisExecution', () => {
     assert.deepStrictEqual(requestTargetRoots, ['/workspace/src/main/java']);
     assert.deepStrictEqual(requestLookupPaths, ['/workspace/source-lookup']);
     assert.deepStrictEqual(enrichmentSourcepaths, ['/workspace/source-lookup']);
+  });
+
+  it('keeps the archive project out of the analysis payload and forwards cancellation to source lookup', async () => {
+    const vscode = installVscodeMock();
+    const { createAnalysisExecutor } = loadAnalysisExecution();
+    const target = makeTarget(vscode);
+    target.inputs = [{ kind: 'artifact', path: '/b/target/app.jar' }];
+    const settings = { effort: 'default' };
+    const expectedPayload = buildAnalysisRequestPayload(settings, target);
+    const projectUri = vscode.Uri.file('/b') as unknown as Uri;
+    target.sourceLookup.archiveProject = projectUri;
+    const token = { isCancellationRequested: false } as CancellationToken;
+    const calls: unknown[][] = [];
+    vscode.commands.executeCommand = async (...args) => {
+      calls.push(args);
+      return JSON.stringify({ results: [{ ['demo/Foo.java']: '/b/src/demo/Foo.java' }] });
+    };
+    const executor = createAnalysisExecutor({
+      runSpotBugsAnalysis: async ({ payload }, analysisToken) => {
+        assert.deepStrictEqual(payload, expectedPayload);
+        assert.strictEqual(analysisToken, token);
+        return JSON.stringify({
+          results: [{ type: 'NP_ALWAYS_NULL', realSourcePath: 'demo/Foo.java' }],
+        });
+      },
+    });
+    const outcome = await executor.run(settings, target, token);
+    assert.strictEqual(outcome.findings[0].location.fullPath, '/b/src/demo/Foo.java');
+    assert.deepStrictEqual(calls, [
+      [
+        'java.execute.workspaceCommand',
+        'java.spotbugs.resolveProjectSources',
+        projectUri.toString(),
+        JSON.stringify(['demo/Foo.java']),
+        token,
+      ],
+    ]);
   });
 });

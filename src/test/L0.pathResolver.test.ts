@@ -1,5 +1,5 @@
 import * as assert from 'assert';
-import type { Uri } from 'vscode';
+import type { CancellationToken, Uri } from 'vscode';
 import type { Finding } from '../model/finding';
 import type { PathResolverDeps } from '../workspace/pathResolver';
 import { installVscodeMock, resetVscodeMock } from './helpers/mockVscode';
@@ -32,11 +32,9 @@ describe('pathResolver', () => {
       }),
     );
 
-    const resolution = resolver.addFullPaths(
-      [makeFinding('com/acme/Foo.java')],
-      undefined,
-      sourcepaths,
-    );
+    const resolution = resolver.addFullPaths([makeFinding('com/acme/Foo.java')], {
+      roots: sourcepaths,
+    });
     sourcepaths[0] = '/workspace/mutated';
     const [result] = await resolution;
 
@@ -69,7 +67,7 @@ describe('pathResolver', () => {
       }),
     );
 
-    const [result] = await resolver.addFullPaths([makeFinding('com/acme/Foo.java')], undefined, []);
+    const [result] = await resolver.addFullPaths([makeFinding('com/acme/Foo.java')], { roots: [] });
 
     assert.strictEqual(
       result.location.fullPath,
@@ -80,6 +78,77 @@ describe('pathResolver', () => {
       '/workspace/project/src/test/java/com/acme/Foo.java',
     ]);
     assert.strictEqual(classpathCalls, 0);
+  });
+
+  it('rechecks archive paths once with JDT, including paths already filled by the runner', async () => {
+    const vscode = installVscodeMock();
+    const { createPathResolver } = await import('../workspace/pathResolver');
+    const { getBestEffortFileUri, resolveFindingFilePath } = await import(
+      '../workspace/findingLocator'
+    );
+    const projectUri = vscode.Uri.file('/b') as unknown as Uri;
+    const token = { isCancellationRequested: false } as CancellationToken;
+    const calls: unknown[][] = [];
+    const resolver = createPathResolver(
+      makeDeps({
+        requestProjectSourcePaths: async (...args) => {
+          calls.push(args);
+          return new Map([['demo/Broken.java', '/b/src/demo/Broken.java']]);
+        },
+      }),
+    );
+    const broken = makeFinding('demo/Broken.java');
+    broken.location.fullPath = '/a/src/demo/Broken.java';
+    const excluded = makeFinding('demo/Example.java');
+    excluded.location.fullPath = '/b/resources/demo/Example.java';
+    const results = await resolver.addFullPaths(
+      [broken, excluded, broken],
+      { archiveProject: projectUri },
+      token,
+    );
+
+    assert.deepStrictEqual(calls, [
+      [projectUri.toString(), ['demo/Broken.java', 'demo/Example.java'], token],
+    ]);
+    assert.deepStrictEqual(
+      results.map((f) => f.location.fullPath),
+      ['/b/src/demo/Broken.java', undefined, '/b/src/demo/Broken.java'],
+    );
+    assert.strictEqual(results[1].location.realSourcePath, 'demo/Example.java');
+    assert.strictEqual(results[1].location.sourceResolution, 'unresolved');
+    vscode.workspace.workspaceFolders = [{ name: 'a', uri: vscode.Uri.file('/a') }];
+    assert.strictEqual(getBestEffortFileUri(results[1]), undefined);
+    assert.strictEqual(await resolveFindingFilePath(results[1]), undefined);
+  });
+
+  it('preserves findings without retrying globally when project lookup fails or is cancelled', async () => {
+    const vscode = installVscodeMock();
+    const { createPathResolver } = await import('../workspace/pathResolver');
+    const projectUri = vscode.Uri.file('/b') as unknown as Uri;
+    const calls: string[] = [];
+    const resolver = createPathResolver(
+      makeDeps({
+        requestProjectSourcePaths: async () => {
+          calls.push('project');
+          throw new Error('Unknown command');
+        },
+        getProjectRootPaths: async () => {
+          calls.push('global');
+          return ['/a'];
+        },
+      }),
+    );
+    const finding = makeFinding('demo/Broken.java');
+    finding.location.fullPath = '/a/demo/Broken.java';
+    for (const isCancellationRequested of [true, false]) {
+      const [result] = await resolver.addFullPaths([finding], { archiveProject: projectUri }, {
+        isCancellationRequested,
+      } as CancellationToken);
+      assert.strictEqual(result.type, finding.type);
+      assert.strictEqual(result.location.fullPath, undefined);
+      assert.strictEqual(result.location.sourceResolution, 'unresolved');
+    }
+    assert.deepStrictEqual(calls, ['project']);
   });
 
   it('looks up unavailable sourcepaths once per finding batch', async () => {
@@ -104,7 +173,7 @@ describe('pathResolver', () => {
 
     const results = await resolver.addFullPaths(
       [makeFinding('com/acme/Foo.java'), makeFinding('com/acme/Bar.java')],
-      preferredProject,
+      { preferredResource: preferredProject },
     );
 
     assert.deepStrictEqual(
@@ -134,8 +203,12 @@ describe('pathResolver', () => {
       }),
     );
 
-    const [findingA] = await resolver.addFullPaths([makeFinding('com/acme/Foo.java')], projectA);
-    const [findingB] = await resolver.addFullPaths([makeFinding('com/acme/Foo.java')], projectB);
+    const [findingA] = await resolver.addFullPaths([makeFinding('com/acme/Foo.java')], {
+      preferredResource: projectA,
+    });
+    const [findingB] = await resolver.addFullPaths([makeFinding('com/acme/Foo.java')], {
+      preferredResource: projectB,
+    });
 
     assert.strictEqual(findingA.location.fullPath, '/workspace/project-a/source/com/acme/Foo.java');
     assert.strictEqual(findingB.location.fullPath, '/workspace/project-b/source/com/acme/Foo.java');
@@ -145,6 +218,7 @@ describe('pathResolver', () => {
 
 function makeDeps(overrides: Partial<PathResolverDeps> = {}): PathResolverDeps {
   return {
+    requestProjectSourcePaths: async () => new Map(),
     getClasspaths: async () => undefined,
     getProjectRootPaths: async () => [],
     getPrimaryWorkspaceFolder: () => undefined,

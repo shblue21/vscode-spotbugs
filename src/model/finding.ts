@@ -7,6 +7,8 @@ export type SourceLocationOrigin =
 
 export interface FindingLocation {
   fullPath?: string;
+  /** A scoped lookup found no unique file. Keep the reported path for display only. */
+  sourceResolution?: 'unresolved';
   realSourcePath?: string;
   sourceFile?: string;
   startLine?: number;

@@ -1,7 +1,9 @@
-import { Uri, workspace } from 'vscode';
+import { Uri, workspace, type CancellationToken } from 'vscode';
 import * as path from 'path';
 import { Logger } from '../core/logger';
-import { Finding } from '../model/finding';
+import { requestProjectSourcePaths } from '../lsp/javaLsGateway';
+import type { ArchiveProject, SourceLookupContext } from '../model/analysisExecutionUnit';
+import type { Finding } from '../model/finding';
 import { getClasspaths } from './classpathService';
 import { getProjectRootPaths } from './projectDiscovery';
 import { getPrimaryWorkspaceFolder } from './workspaceRoots';
@@ -11,6 +13,7 @@ const SOURCE_ROOTS = [['src', 'main', 'java'], ['src', 'test', 'java'], ['src'],
 type LoggerLike = Pick<typeof Logger, 'log'>;
 
 export interface PathResolverDeps {
+  requestProjectSourcePaths: typeof requestProjectSourcePaths;
   getClasspaths: typeof getClasspaths;
   getProjectRootPaths: typeof getProjectRootPaths;
   getPrimaryWorkspaceFolder: typeof getPrimaryWorkspaceFolder;
@@ -19,6 +22,7 @@ export interface PathResolverDeps {
 }
 
 const defaultDeps: PathResolverDeps = {
+  requestProjectSourcePaths,
   getClasspaths,
   getProjectRootPaths,
   getPrimaryWorkspaceFolder,
@@ -97,15 +101,53 @@ export function createPathResolver(overrides: Partial<PathResolverDeps> = {}) {
     return resolveWithSourcepaths(realSourcePath, sourcepaths, deps.getProjectRootPaths);
   }
 
+  async function resolveProjectFindings(
+    findings: Finding[],
+    project: ArchiveProject,
+    token?: CancellationToken,
+  ): Promise<Finding[]> {
+    const paths = new Set<string>();
+    for (const { location } of findings) {
+      if (location.realSourcePath) paths.add(location.realSourcePath);
+    }
+    let resolved: ReadonlyMap<string, string> = new Map();
+    if (project !== 'unavailable' && paths.size > 0 && !token?.isCancellationRequested) {
+      try {
+        resolved = await deps.requestProjectSourcePaths(project.toString(), [...paths], token);
+      } catch (error) {
+        if (!token?.isCancellationRequested) {
+          deps.logger.log(`Project source lookup failed for ${project}: ${String(error)}`);
+        }
+      }
+    }
+
+    // The runner's first filesystem match may be excluded or ambiguous in JDT.
+    return findings.map((finding) => {
+      const { location } = finding;
+      const fullPath = location.realSourcePath ? resolved.get(location.realSourcePath) : undefined;
+      return {
+        ...finding,
+        location: fullPath
+          ? { ...location, fullPath }
+          : { ...location, fullPath: undefined, sourceResolution: 'unresolved' },
+      };
+    });
+  }
+
   async function addFullPaths(
     findings: Finding[],
-    preferredProject?: Uri,
-    sourcepaths?: readonly string[] | null,
+    lookup: SourceLookupContext = {},
+    token?: CancellationToken,
   ): Promise<Finding[]> {
     if (!findings.length) {
       return [];
     }
 
+    if (lookup.archiveProject !== undefined) {
+      return resolveProjectFindings(findings, lookup.archiveProject, token);
+    }
+
+    const { preferredResource, roots: sourcepaths } = lookup;
     const hasSnapshot = Array.isArray(sourcepaths);
     const capturedSourcepaths = hasSnapshot ? sourcepaths.slice() : undefined;
     let recoveredSourcepaths: Promise<readonly string[] | undefined> | undefined;
@@ -116,7 +158,7 @@ export function createPathResolver(overrides: Partial<PathResolverDeps> = {}) {
         return Promise.resolve(capturedSourcepaths);
       }
       if (!recoveredSourcepaths) {
-        recoveredSourcepaths = loadSourcepaths(preferredProject);
+        recoveredSourcepaths = loadSourcepaths(preferredResource);
       }
       return recoveredSourcepaths;
     }
@@ -185,10 +227,4 @@ export function resolveSourceFullPath(
  * Resolve SpotBugs findings to absolute file paths when possible.
  * A provided sourcepath array is an immutable snapshot for this call, including [].
  */
-export function addFullPaths(
-  findings: Finding[],
-  preferredProject?: Uri,
-  sourcepaths?: readonly string[] | null,
-): Promise<Finding[]> {
-  return defaultResolver.addFullPaths(findings, preferredProject, sourcepaths);
-}
+export const addFullPaths = defaultResolver.addFullPaths;

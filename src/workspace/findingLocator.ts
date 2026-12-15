@@ -5,6 +5,7 @@ import { resolveSourceFullPath } from './pathResolver';
 import { getWorkspaceRootPath } from './workspaceRoots';
 
 function getBestEffortFilePath(finding: Finding, workspaceRootPath?: string): string | undefined {
+  if (finding.location.sourceResolution === 'unresolved') return undefined;
   const filePath =
     finding.location.fullPath || finding.location.realSourcePath || finding.location.sourceFile;
   if (!filePath) {
@@ -38,6 +39,7 @@ export async function resolveFindingFilePath(
   finding: Finding,
   preferredProject?: Uri,
 ): Promise<string | undefined> {
+  if (finding.location.sourceResolution === 'unresolved') return undefined;
   const root = getWorkspaceRootPath();
 
   if (finding.location.fullPath) {

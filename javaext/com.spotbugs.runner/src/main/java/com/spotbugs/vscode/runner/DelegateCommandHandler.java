@@ -14,6 +14,7 @@ import com.spotbugs.vscode.runner.internal.command.AbstractCommandAction;
 import com.spotbugs.vscode.runner.internal.command.PluginInventoryAction;
 import com.spotbugs.vscode.runner.internal.command.RunAnalysisAction;
 import com.spotbugs.vscode.runner.internal.command.ProjectSettingsAction;
+import com.spotbugs.vscode.runner.internal.command.ResolveProjectSourcesAction;
 
 public class DelegateCommandHandler implements IDelegateCommandHandler {
 
@@ -44,6 +45,7 @@ public class DelegateCommandHandler implements IDelegateCommandHandler {
         register(map, new RunAnalysisAction(com.spotbugs.vscode.runner.internal.AnalysisInput.Kind.ARTIFACT));
         register(map, new PluginInventoryAction());
         register(map, new ProjectSettingsAction());
+        register(map, new ResolveProjectSourcesAction());
         return Collections.unmodifiableMap(map);
     }
 
