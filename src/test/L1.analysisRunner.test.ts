@@ -36,6 +36,7 @@ function createNoopDiagnostics() {
   return {
     replaceForScope: () => undefined,
     replaceAll: () => undefined,
+    replaceProjects: () => undefined,
   } as any;
 }
 

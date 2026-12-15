@@ -36,6 +36,8 @@ type FindingBucket = {
   entries: FindingRange[];
 };
 
+type ProjectFindings = Pick<ProjectResult, 'projectUri' | 'findings'>;
+
 export class SpotBugsDiagnosticsManager {
   private readonly collection: DiagnosticCollection;
   private readonly documentOpenSubscription: Disposable;
@@ -80,16 +82,17 @@ export class SpotBugsDiagnosticsManager {
     this.filesByReturnedScope.clear();
   }
 
-  replaceAll(projects: Pick<ProjectResult, 'projectUri' | 'findings'>[]): void {
-    const grouped = new Map<string, FindingBucket>();
-    for (const { projectUri, findings } of projects) {
-      const projectKey = pathComparisonKey(Uri.parse(projectUri).fsPath);
-      for (const finding of findings) {
-        const uri = this.resolveFileUri(finding);
-        if (uri) this.appendFinding(grouped, uri, finding, projectKey);
-      }
-    }
+  replaceAll(projects: readonly ProjectFindings[]): void {
+    const { grouped } = this.groupProjectFindings(projects);
     this.clearAll();
+    this.publishGrouped(grouped);
+  }
+
+  replaceProjects(projects: readonly ProjectFindings[]): void {
+    const { grouped, projectKeys } = this.groupProjectFindings(projects);
+    for (const [key, entries] of this.findingsByFile) {
+      this.mergeProjectFindings(key, entries, grouped, projectKeys);
+    }
     this.publishGrouped(grouped);
   }
 
@@ -148,8 +151,24 @@ export class SpotBugsDiagnosticsManager {
     return entries.filter(({ range }) => range.contains(position)).map(({ finding }) => finding);
   }
 
+  private groupProjectFindings(projects: readonly ProjectFindings[]) {
+    const grouped = new Map<string, FindingBucket>();
+    const projectKeys = new Set<string>();
+    for (const { projectUri, findings } of projects) {
+      const projectKey = pathComparisonKey(Uri.parse(projectUri).fsPath);
+      // A successful project with no findings still replaces its previous diagnostics.
+      projectKeys.add(projectKey);
+      for (const finding of findings) {
+        const uri = this.resolveFileUri(finding);
+        if (uri) this.appendFinding(grouped, uri, finding, projectKey);
+      }
+    }
+    return { grouped, projectKeys };
+  }
+
   private replaceProjectFindings(scope: ProjectDiagnosticScope, findings: Finding[]): void {
     const projectKey = pathComparisonKey(scope.projectUri.fsPath);
+    const projectKeys = new Set([projectKey]);
     const isSelectedInternal = (file: Uri) =>
       scope.uris.some((uri) => isUriInsideOrEqual(uri, file)) &&
       !scope.excludedUris?.some((uri) => isUriInsideOrEqual(uri, file));
@@ -180,28 +199,38 @@ export class SpotBugsDiagnosticsManager {
       // A project still owns its old diagnostics after a source root moves or is removed.
       if (externalRoots === undefined || isUriInsideOrEqual(scope.projectUri, uri)) continue;
 
-      // Shared files can contain results from several workspace projects.
-      const incoming = grouped.get(key);
-      if (incoming?.entries.length) {
-        const otherProjectEntries = entries.filter(
-          (entry) => entry.projectKey !== undefined && entry.projectKey !== projectKey,
-        );
-        // Only a publishable result supersedes standalone diagnostics, including Artifacts.
-        this.revokeReturnedOwnership(key);
-        incoming.entries.push(...otherProjectEntries);
-        continue;
-      }
-
-      grouped.delete(key);
-      const remainingEntries = entries.filter((entry) => entry.projectKey !== projectKey);
-      if (remainingEntries.length === entries.length) continue;
-      if (remainingEntries.length === 0) {
-        this.deletePublishedFile(key);
-      } else {
-        grouped.set(key, { uri, entries: remainingEntries });
-      }
+      this.mergeProjectFindings(key, entries, grouped, projectKeys);
     }
     this.publishGrouped(grouped);
+  }
+
+  private mergeProjectFindings(
+    key: string,
+    entries: FindingRange[],
+    grouped: Map<string, FindingBucket>,
+    projectKeys: ReadonlySet<string>,
+  ): void {
+    const incoming = grouped.get(key);
+    if (incoming?.entries.length) {
+      const otherProjectEntries = entries.filter(
+        (entry) => entry.projectKey !== undefined && !projectKeys.has(entry.projectKey),
+      );
+      // Only a publishable result supersedes standalone diagnostics, including Artifacts.
+      this.revokeReturnedOwnership(key);
+      incoming.entries.push(...otherProjectEntries);
+      return;
+    }
+
+    grouped.delete(key);
+    const remainingEntries = entries.filter(
+      (entry) => entry.projectKey === undefined || !projectKeys.has(entry.projectKey),
+    );
+    if (remainingEntries.length === entries.length) return;
+    if (remainingEntries.length === 0) {
+      this.deletePublishedFile(key);
+    } else {
+      grouped.set(key, { uri: Uri.parse(key), entries: remainingEntries });
+    }
   }
 
   private appendFinding(

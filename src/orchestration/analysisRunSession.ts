@@ -2,13 +2,14 @@ import { l10n, type CancellationToken, type Uri, type WorkspaceFolder } from 'vs
 import type { Config } from '../core/config';
 import type { AnalysisResolutionIssue } from '../lsp/javaLsOutcome';
 import type { Notifier } from '../core/notifier';
+import { isIncompleteAnalysisWarning } from '../model/analysisErrors';
 import type { AnalysisNotice } from '../model/analysisOutcome';
 import type { DiagnosticUpdateScope } from '../model/diagnosticScope';
 import type { Finding } from '../model/finding';
 import type { AnalysisReportRun } from '../model/analysisReport';
 import type {
   AnalysisExecutionResult,
-  ProjectCleanupWarning,
+  ProjectAnalysisWarning,
   WorkspaceExecutionResult,
 } from '../services/analysisService';
 import type { ProjectResult } from '../services/projectResult';
@@ -54,6 +55,7 @@ interface WorkspaceAnalysisSessionTree {
 interface AnalysisSessionDiagnostics {
   replaceForScope(scope: DiagnosticUpdateScope, findings: Finding[]): void;
   replaceAll(projects: ProjectResult[]): void;
+  replaceProjects(projects: ProjectResult[]): void;
 }
 
 interface WorkspaceProgressCallbacks {
@@ -148,10 +150,14 @@ async function runFileBody(args: RunFileAnalysisSessionArgs): Promise<void> {
     );
   } else {
     args.tree.showResults(findings, args.uri, result.reportRuns);
-    args.diagnostics.replaceForScope(
-      result.context.diagnosticScope ?? { kind: 'file', uri: args.uri },
-      findings,
-    );
+    const isIncompleteProject =
+      args.analysisKind === 'project' && outcome.warnings?.some(isIncompleteAnalysisWarning);
+    if (!isIncompleteProject) {
+      args.diagnostics.replaceForScope(
+        result.context.diagnosticScope ?? { kind: 'file', uri: args.uri },
+        findings,
+      );
+    }
   }
 
   emitNotices(
@@ -175,7 +181,7 @@ async function runWorkspaceBody(args: RunWorkspaceAnalysisSessionArgs): Promise<
 
   let projectResults: ProjectResult[] = [];
   let resolutionIssues: AnalysisResolutionIssue[] = [];
-  let cleanupWarnings: ProjectCleanupWarning[] = [];
+  let projectWarnings: ProjectAnalysisWarning[] = [];
   let workspaceFolderUri: Uri | undefined;
   let cancelled = false;
 
@@ -257,7 +263,7 @@ async function runWorkspaceBody(args: RunWorkspaceAnalysisSessionArgs): Promise<
     }
     projectResults = res.results;
     resolutionIssues = [...discovery.issues, ...res.context.resolutionIssues];
-    cleanupWarnings = res.context.cleanupWarnings ?? [];
+    projectWarnings = res.context.projectWarnings ?? [];
     cancelled =
       res.cancelled === true ||
       token.isCancellationRequested ||
@@ -276,8 +282,20 @@ async function runWorkspaceBody(args: RunWorkspaceAnalysisSessionArgs): Promise<
   }
 
   args.tree.showWorkspaceResults(projectResults, workspaceFolderUri);
-  if (projectResults.every((result) => !result.error)) {
-    args.diagnostics.replaceAll(projectResults);
+  const incompleteProjectUris = new Set(
+    projectWarnings
+      .filter(({ warning }) => isIncompleteAnalysisWarning(warning))
+      .map(({ projectUri }) => projectUri),
+  );
+  const completeProjects = projectResults.filter(
+    (result) => !result.error && !incompleteProjectUris.has(result.projectUri),
+  );
+  if (completeProjects.length > 0) {
+    if (completeProjects.length === projectResults.length) {
+      args.diagnostics.replaceAll(projectResults);
+    } else {
+      args.diagnostics.replaceProjects(completeProjects);
+    }
   }
 
   emitNotices(
@@ -286,7 +304,7 @@ async function runWorkspaceBody(args: RunWorkspaceAnalysisSessionArgs): Promise<
       projectResults,
       projectResults.reduce((total, project) => total + project.findings.length, 0),
       resolutionIssues,
-      cleanupWarnings,
+      projectWarnings,
     ),
   );
 }

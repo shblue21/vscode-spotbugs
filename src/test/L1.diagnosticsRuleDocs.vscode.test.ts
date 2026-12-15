@@ -271,6 +271,44 @@ describe('SpotBugs scoped diagnostics', () => {
     }
   });
 
+  it('refreshes successful workspace projects together on a file shared with a failed project', async () => {
+    const manager = new SpotBugsDiagnosticsManager();
+    try {
+      const { rootUri, fileUri } = await createTempJavaFile('a/src/Common.java');
+      const a = vscode.Uri.joinPath(rootUri, 'a').toString();
+      const b = vscode.Uri.joinPath(rootUri, 'b').toString();
+      const c = vscode.Uri.joinPath(rootUri, 'c').toString();
+      const retained = createFinding(fileUri, { type: 'C', patternId: 'C' });
+      const moved = createFinding(fileUri, {
+        location: { fullPath: fileUri.fsPath, startLine: 2 },
+      });
+      manager.replaceAll([
+        { projectUri: a + '/', findings: [createFinding(fileUri)] },
+        { projectUri: b, findings: [createFinding(fileUri, { type: 'B', patternId: 'B' })] },
+        { projectUri: c, findings: [retained] },
+      ]);
+
+      manager.replaceProjects([
+        { projectUri: a, findings: [moved] },
+        { projectUri: b, findings: [] },
+      ]);
+
+      assert.deepStrictEqual(spotbugsDiagnostics(fileUri).map(diagnosticCodeValue), [
+        'NP_ALWAYS_NULL',
+        'C',
+      ]);
+      assert.deepStrictEqual(manager.getFindingsAt(fileUri, new vscode.Position(0, 0)), [retained]);
+      assert.deepStrictEqual(manager.getFindingsAt(fileUri, new vscode.Position(1, 0)), [moved]);
+
+      manager.replaceProjects([{ projectUri: a, findings: [] }]);
+      assertPublishedFinding(manager, fileUri, 'C');
+      manager.replaceProjects([{ projectUri: c, findings: [] }]);
+      assert.deepStrictEqual(spotbugsDiagnostics(fileUri), []);
+    } finally {
+      manager.dispose();
+    }
+  });
+
   it('keeps newer standalone results and releases older artifact ownership on project publication', async () => {
     const manager = new SpotBugsDiagnosticsManager();
     try {
@@ -287,6 +325,7 @@ describe('SpotBugs scoped diagnostics', () => {
         uri: vscode.Uri.joinPath(rootUri, 'a.jar'),
       };
       const standalone = createFinding(fileUri, { patternId: 'NEW', type: 'NEW' });
+      const projectUri = project.projectUri.toString();
       for (const scope of [
         { kind: 'file', uri: fileUri },
         { kind: 'folder', uri: folder },
@@ -299,12 +338,24 @@ describe('SpotBugs scoped diagnostics', () => {
         assertPublishedFinding(manager, fileUri, 'NEW');
         manager.replaceForScope({ ...project, externalRoots: [] }, []);
         assertPublishedFinding(manager, fileUri, 'NEW');
+        manager.replaceProjects([{ projectUri, findings: [] }]);
+        assertPublishedFinding(manager, fileUri, 'NEW');
       }
 
       manager.replaceForScope(artifact, [standalone]);
       const withoutLine = createFinding(fileUri, { location: { fullPath: fileUri.fsPath } });
       manager.replaceForScope(project, [withoutLine]);
+      manager.replaceProjects([{ projectUri, findings: [withoutLine] }]);
       assertPublishedFinding(manager, fileUri, 'NEW');
+      manager.replaceForScope(artifact, []);
+      assert.deepStrictEqual(spotbugsDiagnostics(fileUri), []);
+
+      manager.replaceForScope(artifact, [standalone]);
+      manager.replaceProjects([{ projectUri, findings: [createFinding(fileUri)] }]);
+      manager.replaceForScope(artifact, []);
+      assertPublishedFinding(manager, fileUri, 'NP_ALWAYS_NULL');
+
+      manager.replaceForScope(artifact, [standalone]);
       manager.replaceForScope(project, [createFinding(fileUri)]);
       manager.replaceForScope(artifact, []);
       assertPublishedFinding(manager, fileUri, 'NP_ALWAYS_NULL');

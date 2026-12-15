@@ -121,6 +121,7 @@ function createFileHarness() {
           calls.push(`diagnostics:${args[1].length}`);
         },
         replaceAll: () => calls.push('replaceAll'),
+        replaceProjects: () => calls.push('replaceProjects'),
       },
       notifier: {
         info: (message) => infos.push(message),
@@ -258,6 +259,24 @@ describe('analysisRunSession file analysis', () => {
     assert.deepStrictEqual(errors, []);
   });
 
+  it('shows incomplete project findings without replacing existing diagnostics', async () => {
+    const { args, calls, shownResults } = createFileHarness();
+    const finding = createFinding();
+    args.dependencies.analyzeFileDetailed = async () => ({
+      outcome: {
+        findings: [finding],
+        warnings: [{ code: 'ANALYSIS_INCOMPLETE', message: 'Missing class' }],
+      },
+      reportRuns: [],
+      context: { resolutionIssues: [] },
+    });
+
+    await runFileAnalysisSession({ ...args, analysisKind: 'project' });
+
+    assert.deepStrictEqual(calls, ['loading', 'results:1']);
+    assert.deepStrictEqual(shownResults[0][0], [finding]);
+  });
+
   it('renders file analysis failures without updating diagnostics', async () => {
     const { args, calls, errors } = createFileHarness();
     const uri = args.uri;
@@ -378,6 +397,7 @@ function createWorkspaceHarness(overrides: Partial<AnalysisSessionDependencies> 
   const errors: string[] = [];
   const progressMessages: string[] = [];
   const workspaceResults: ProjectResult[][] = [];
+  const partialUpdates: ProjectResult[][] = [];
   const workspaceResultUris: string[] = [];
   const token = { isCancellationRequested: false } as any;
   const dependencies = {
@@ -400,6 +420,7 @@ function createWorkspaceHarness(overrides: Partial<AnalysisSessionDependencies> 
     errors,
     progressMessages,
     workspaceResults,
+    partialUpdates,
     workspaceResultUris,
     token,
     args: {
@@ -430,6 +451,10 @@ function createWorkspaceHarness(overrides: Partial<AnalysisSessionDependencies> 
         replaceAll: (projects) => {
           assert.deepStrictEqual(projects, workspaceResults.at(-1));
           calls.push(`replaceAll:${projects.flatMap((project) => project.findings).length}`);
+        },
+        replaceProjects: (projects) => {
+          partialUpdates.push(projects);
+          calls.push('replaceProjects');
         },
       },
       notifier: {
@@ -557,7 +582,7 @@ describe('analysisRunSession workspace analysis', () => {
           results: [projectResult],
           context: {
             resolutionIssues: [],
-            cleanupWarnings: [
+            projectWarnings: [
               {
                 projectUri: projectUris[0],
                 warning: {
@@ -781,10 +806,11 @@ describe('analysisRunSession workspace analysis', () => {
     ]);
   });
 
-  it('preserves diagnostics when workspace analysis partially fails', async () => {
+  it('refreshes only successful projects, including those with no findings, after a partial failure', async () => {
+    const complete = { projectUri: 'file:///workspace/project-b', findings: [] };
     const harness = createWorkspaceHarness({
       getWorkspaceProjectDiscovery: async () => ({
-        projectUris: ['file:///workspace/project-a', 'file:///workspace/project-b'],
+        projectUris: ['file:///workspace/project-a', complete.projectUri],
         issues: [],
       }),
       analyzeWorkspaceFromProjectsDetailed: async (_config, _workspace, projectUris, notify) => {
@@ -800,10 +826,7 @@ describe('analysisRunSession workspace analysis', () => {
               error: 'SpotBugs analysis failed: [ANALYSIS_FAILED] boom',
               errorCode: 'ANALYSIS_FAILED',
             },
-            {
-              projectUri: 'file:///workspace/project-b',
-              findings: [],
-            },
+            complete,
           ],
           context: {
             resolutionIssues: [],
@@ -814,6 +837,7 @@ describe('analysisRunSession workspace analysis', () => {
 
     await runWorkspaceAnalysisSession(harness.args);
 
+    assert.deepStrictEqual(harness.partialUpdates, [[complete]]);
     assert.deepStrictEqual(harness.calls, [
       'progress:2',
       'status:file:///workspace/project-a:running::',
@@ -821,10 +845,83 @@ describe('analysisRunSession workspace analysis', () => {
       'status:file:///workspace/project-b:running::',
       'status:file:///workspace/project-b:done:0:',
       'workspaceResults:2',
+      'replaceProjects',
     ]);
     assert.deepStrictEqual(harness.warnings, [
       'SpotBugs: Analysis completed. Failed projects: 1. Successful projects produced no findings.',
     ]);
+  });
+
+  it('publishes successful findings when another project has no class targets', async () => {
+    const project = { projectUri: 'file:///workspace/a', findings: [createFinding()] };
+    const skipped = {
+      projectUri: 'file:///workspace/b',
+      findings: [],
+      error: 'No classes',
+      errorCode: 'no-class-targets',
+    };
+    const harness = createWorkspaceHarness({
+      getWorkspaceProjectDiscovery: async () => ({
+        projectUris: [project.projectUri, skipped.projectUri],
+        issues: [],
+      }),
+      analyzeWorkspaceFromProjectsDetailed: async () => ({
+        results: [project, skipped],
+        context: { resolutionIssues: [] },
+      }),
+    });
+
+    await runWorkspaceAnalysisSession(harness.args);
+
+    assert.deepStrictEqual(harness.workspaceResults, [[project, skipped]]);
+    assert.deepStrictEqual(harness.partialUpdates, [[project]]);
+    assert.deepStrictEqual(harness.calls, ['progress:2', 'workspaceResults:2', 'replaceProjects']);
+  });
+
+  it('replaces only complete project diagnostics even when no project failed', async () => {
+    const complete = {
+      projectUri: 'file:///workspace/a',
+      findings: [createFinding('/workspace/a/A.java')],
+    };
+    const incomplete = {
+      projectUri: 'file:///workspace/b',
+      findings: [createFinding('/workspace/b/B.java')],
+    };
+    const empty = { projectUri: 'file:///workspace/c', findings: [] };
+    const projectWarnings = [incomplete, empty].map(({ projectUri }) => ({
+      projectUri,
+      warning: { code: 'ANALYSIS_INCOMPLETE', message: 'Missing class' },
+    }));
+
+    for (const { results, expectedUpdates, expectedCalls } of [
+      {
+        results: [complete, incomplete, empty],
+        expectedUpdates: [[complete]],
+        expectedCalls: ['progress:3', 'workspaceResults:3', 'replaceProjects'],
+      },
+      {
+        results: [incomplete, empty],
+        expectedUpdates: [],
+        expectedCalls: ['progress:2', 'workspaceResults:2'],
+      },
+    ]) {
+      const harness = createWorkspaceHarness({
+        getWorkspaceProjectDiscovery: async () => ({
+          projectUris: results.map((project) => project.projectUri),
+          issues: [],
+        }),
+        analyzeWorkspaceFromProjectsDetailed: async () => ({
+          results,
+          context: { resolutionIssues: [], projectWarnings },
+        }),
+      });
+
+      await runWorkspaceAnalysisSession(harness.args);
+
+      assert.deepStrictEqual(harness.workspaceResults, [results]);
+      assert.deepStrictEqual(harness.partialUpdates, expectedUpdates);
+      assert.deepStrictEqual(harness.calls, expectedCalls);
+    }
   });
 
   for (const scenario of [
