@@ -55,6 +55,9 @@ describe('findingInspectorController', () => {
     assert.strictEqual(previews[0].preserveFocus, true);
     assert.strictEqual(previews[0].preview, true);
     assert.strictEqual(previews[0].isCurrentRequest(), true);
+
+    state.clear();
+    assert.strictEqual(previews[0].isCurrentRequest(), false);
   });
 
   it('marks older finding source previews stale after a newer finding selection', async () => {
@@ -62,9 +65,11 @@ describe('findingInspectorController', () => {
       await createInspectorHarness();
     const firstFinding = makeFinding({ patternId: 'FIRST' });
     const secondFinding = makeFinding({ patternId: 'SECOND' });
+    let visibleFinding = firstFinding;
     const previews: Array<{ finding: Finding; isCurrentRequest: () => boolean }> = [];
 
     bindFindingInspectorToTree(tree.view, state, {
+      isVisibleFinding: (finding) => finding === visibleFinding,
       revealSourceOnSelection: () => true,
       revealFindingSource: async (nextFinding, options) => {
         previews.push({
@@ -75,14 +80,21 @@ describe('findingInspectorController', () => {
     });
 
     const firstSelection = tree.fireSelection(new findingTreeItem.FindingItem(firstFinding));
+    visibleFinding = secondFinding;
     const secondSelection = tree.fireSelection(new findingTreeItem.FindingItem(secondFinding));
     await Promise.all([firstSelection, secondSelection]);
+    await tree.fireSelection(new findingTreeItem.FindingItem(firstFinding));
 
+    assert.strictEqual(state.current.finding, secondFinding);
     assert.strictEqual(previews.length, 2);
     assert.strictEqual(previews[0].finding, firstFinding);
     assert.strictEqual(previews[0].isCurrentRequest(), false);
     assert.strictEqual(previews[1].finding, secondFinding);
     assert.strictEqual(previews[1].isCurrentRequest(), true);
+
+    await tree.fireSelection();
+    assertInspectorFinding(state.current, 'selected', secondFinding);
+    assert.strictEqual(previews[1].isCurrentRequest(), false);
   });
 
   it('marks pending finding source previews stale after group selection', async () => {
@@ -201,7 +213,7 @@ function assertInspectorFinding(
 
 function createTreeHarness(): {
   view: never;
-  fireSelection: (selection: unknown) => Promise<unknown>;
+  fireSelection: (...selection: unknown[]) => Promise<unknown>;
 } {
   let listener: ((event: { selection: unknown[] }) => unknown) | undefined;
   return {
@@ -211,9 +223,7 @@ function createTreeHarness(): {
         return { dispose: () => undefined };
       },
     } as never,
-    fireSelection: (selection: unknown) => {
-      return Promise.resolve(listener?.({ selection: [selection] }));
-    },
+    fireSelection: (...selection) => Promise.resolve(listener?.({ selection })),
   };
 }
 

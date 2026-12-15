@@ -74,7 +74,7 @@ export class SpotBugsTreeDataProvider implements TreeDataProvider<TreeItem> {
   private groupBy: FindingGroupKind = 'category';
   private sortBy: FindingSortKind = 'severityRank';
 
-  constructor() {
+  constructor(private readonly onResultsDiscarded?: () => void) {
     this.showInitialMessage();
   }
 
@@ -176,6 +176,10 @@ export class SpotBugsTreeDataProvider implements TreeDataProvider<TreeItem> {
 
   public getAllFindings(): Finding[] {
     return this.rendered.visibleFindings.slice();
+  }
+
+  public hasVisibleFinding(finding: Finding): boolean {
+    return this.rendered.visibleFindings.includes(finding);
   }
 
   public getReportRuns(): AnalysisReportRun[] {
@@ -306,6 +310,7 @@ export class SpotBugsTreeDataProvider implements TreeDataProvider<TreeItem> {
   }
 
   private transitionTo(content: TreeContent): void {
+    const hadResults = this.content.kind === 'results';
     this.content = content;
     if (content.kind === 'initial') {
       this.resetExplorationState();
@@ -313,6 +318,9 @@ export class SpotBugsTreeDataProvider implements TreeDataProvider<TreeItem> {
       this.clearTransientViewState();
     }
     this.materializeContent();
+    if (hadResults) {
+      this.onResultsDiscarded?.();
+    }
     this._onDidChangeTreeData.fire(undefined);
   }
 

@@ -184,20 +184,22 @@ describe('resultsExplorerCommands', () => {
       'No cached SpotBugs findings available to sort.',
     ]);
   });
+});
 
-  it('preserves the inspector on invalid analysis and reconciles it after exploration commands', async () => {
-    let informationCount = 0;
+describe('results explorer inspector', () => {
+  const subscriptions: Array<{ dispose(): void }> = [];
+
+  afterEach(() => {
+    for (const subscription of subscriptions.splice(0).reverse()) subscription.dispose();
+  });
+
+  async function activateResultsView() {
     const registeredCommands = new Map<string, (...args: unknown[]) => unknown>();
-    const subscriptions: Array<{ dispose(): void }> = [];
     let tree!: import('../ui/spotbugsTreeDataProvider').SpotBugsTreeDataProvider;
     let select!: (event: { selection: unknown[] }) => unknown;
     const webview = { html: '', onDidReceiveMessage: () => ({ dispose() {} }) };
     resetVscodeMock({
       window: {
-        showInformationMessage: async () => {
-          informationCount++;
-          return undefined;
-        },
         createTreeView: (id: string, options: { treeDataProvider: typeof tree }) => {
           if (id === 'spotbugs-view') tree = options.treeDataProvider;
           return {
@@ -225,45 +227,69 @@ describe('resultsExplorerCommands', () => {
     });
     const { activate } = await import('../extension');
     const findingTreeItem = await import('../ui/findingTreeItem');
-    try {
-      await activate({
-        asAbsolutePath: (relativePath: string) => `/extension/${relativePath}`,
-        subscriptions,
-      } as never);
-      const finding = makeFinding();
+    await activate({
+      asAbsolutePath: (relativePath: string) => `/extension/${relativePath}`,
+      subscriptions,
+    } as never);
+    return { tree, select, webview, registeredCommands, findingTreeItem };
+  }
+
+  it('clears the old selection when workspace progress replaces results and ignores late selections', async () => {
+    const { tree, select, webview, findingTreeItem } = await activateResultsView();
+    const finding = makeFinding();
+    const oldItem = new findingTreeItem.FindingItem(finding);
+    const projectUri = resultResource.toString();
+    tree.showWorkspaceResults([{ projectUri, findings: [finding] }], resultResource);
+    await select({ selection: [oldItem] });
+    assert.ok(webview.html.includes('NP_ALWAYS_NULL'));
+
+    tree.showWorkspaceProgress([projectUri]);
+    assert.ok(!webview.html.includes('NP_ALWAYS_NULL'));
+    tree.showWorkspaceResults([{ projectUri, findings: [] }], resultResource);
+    await select({ selection: [oldItem] });
+    assert.ok(!webview.html.includes('NP_ALWAYS_NULL'));
+
+    const updated = { ...finding, message: 'Updated warning' };
+    tree.showWorkspaceResults([{ projectUri, findings: [updated] }], resultResource);
+    await select({ selection: [new findingTreeItem.FindingItem(updated)] });
+    await select({ selection: [oldItem] });
+    assert.ok(webview.html.includes('Updated warning'));
+  });
+
+  it('preserves the inspector on invalid analysis and reconciles it after exploration commands', async () => {
+    const { tree, select, webview, registeredCommands, findingTreeItem } =
+      await activateResultsView();
+    const finding = makeFinding();
+    tree.showResults([finding], resultResource, []);
+    await select({ selection: [new findingTreeItem.FindingItem(finding)] });
+    assert.ok(webview.html.includes('NP_ALWAYS_NULL'));
+    vscode.workspace.fs.stat = async () => ({ type: vscode.FileType.File });
+    vscode.window.activeTextEditor = {
+      document: { uri: vscode.Uri.file('/workspace/README.md') },
+    };
+    for (const commandId of ['spotbugs.analyzeSource', 'spotbugs.analyzeArtifacts']) {
+      const command = registeredCommands.get(commandId);
+      assert.ok(command, commandId);
+      await command();
+      assert.ok(webview.html.includes('NP_ALWAYS_NULL'), commandId);
+    }
+
+    for (const commandId of [
+      'spotbugs.searchResults',
+      'spotbugs.clearSearch',
+      'spotbugs.groupResultsBy',
+      'spotbugs.sortResultsBy',
+    ]) {
       tree.showResults([finding], resultResource, []);
       await select({ selection: [new findingTreeItem.FindingItem(finding)] });
-      assert.ok(webview.html.includes('NP_ALWAYS_NULL'));
-      vscode.workspace.fs.stat = async () => ({ type: vscode.FileType.File });
-      vscode.window.activeTextEditor = {
-        document: { uri: vscode.Uri.file('/workspace/README.md') },
-      };
-      for (const commandId of ['spotbugs.analyzeSource', 'spotbugs.analyzeArtifacts']) {
-        const command = registeredCommands.get(commandId);
-        assert.ok(command, commandId);
-        await command();
-        assert.ok(webview.html.includes('NP_ALWAYS_NULL'), commandId);
-      }
-
-      for (const commandId of [
-        'spotbugs.searchResults',
-        'spotbugs.clearSearch',
-        'spotbugs.groupResultsBy',
-        'spotbugs.sortResultsBy',
-      ]) {
-        tree.showResults([finding], resultResource, []);
-        await select({ selection: [new findingTreeItem.FindingItem(finding)] });
-        assert.ok(webview.html.includes('NP_ALWAYS_NULL'), commandId);
-        tree.showResults([], resultResource, []);
-        const command = registeredCommands.get(commandId);
-        assert.ok(command, commandId);
-        const previousInformationCount = informationCount;
-        await command();
-        assert.strictEqual(informationCount, previousInformationCount + 1, commandId);
-        assert.ok(!webview.html.includes('NP_ALWAYS_NULL'), commandId);
-      }
-    } finally {
-      for (const subscription of subscriptions.reverse()) subscription.dispose();
+      assert.ok(webview.html.includes('NP_ALWAYS_NULL'), commandId);
+      tree.setFilter('rule', 'OTHER_RULE');
+      assert.deepStrictEqual(tree.getAllFindings(), []);
+      assert.ok(webview.html.includes('NP_ALWAYS_NULL'), commandId);
+      const command = registeredCommands.get(commandId);
+      assert.ok(command, commandId);
+      await command();
+      assert.ok(!webview.html.includes('NP_ALWAYS_NULL'), commandId);
     }
   });
 });

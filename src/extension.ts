@@ -83,13 +83,15 @@ async function doActivate(_operationId: string, context: ExtensionContext): Prom
 
     const config = new Config(context);
 
-    const spotbugsTreeDataProvider = new SpotBugsTreeDataProvider();
+    const findingInspectorState = new FindingInspectorState();
+    const spotbugsTreeDataProvider = new SpotBugsTreeDataProvider(() =>
+      findingInspectorState.clear(),
+    );
     const filterTreeDataProvider = new FilterTreeDataProvider(filterPaths(config));
     const pluginInventoryTreeDataProvider = new PluginInventoryTreeDataProvider();
     const diagnosticsManager = new SpotBugsDiagnosticsManager();
     const analysisRunCoordinator = new AnalysisRunCoordinator(() => new CancellationTokenSource());
     const findingDescriptionPanel = new FindingDescriptionPanel();
-    const findingInspectorState = new FindingInspectorState();
     const findingInspectorViewProvider = new FindingInspectorViewProvider(findingInspectorState);
     const diagnosticCodeActionProvider = new SpotBugsDiagnosticCodeActionProvider(
       diagnosticsManager,
@@ -141,6 +143,7 @@ async function doActivate(_operationId: string, context: ExtensionContext): Prom
       findingInspectorViewProvider,
       window.registerWebviewViewProvider(FINDING_INSPECTOR_VIEW_ID, findingInspectorViewProvider),
       bindFindingInspectorToTree(spotbugsTreeView, findingInspectorState, {
+        isVisibleFinding: (finding) => spotbugsTreeDataProvider.hasVisibleFinding(finding),
         revealSourceOnSelection: () => config.revealSourceOnSelection,
         revealFindingSource,
       }),

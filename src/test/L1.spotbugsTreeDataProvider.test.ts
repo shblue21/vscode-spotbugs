@@ -281,15 +281,18 @@ describe('spotbugsTreeDataProvider', () => {
   });
 
   it('preserves group and sort on new results and resets them on reset', async () => {
-    const provider = await createProvider();
+    let discardCount = 0;
+    const provider = await createProvider(() => discardCount++);
 
     provider.showResults([makeFinding()], resultResource, []);
     provider.setGroupBy('path');
     provider.setSortBy('rule');
     provider.setSearchQuery('NP');
     provider.setFilter('category', 'Correctness');
+    assert.strictEqual(discardCount, 0);
     provider.showResults([makeFinding({ patternId: 'SQL' })], resultResource, []);
 
+    assert.strictEqual(discardCount, 1);
     assert.strictEqual(provider.getGroupBy(), 'path');
     assert.strictEqual(provider.getSortBy(), 'rule');
     assert.strictEqual(provider.getSearchQuery(), '');
@@ -397,7 +400,8 @@ describe('spotbugsTreeDataProvider', () => {
   });
 
   it('clears result data in every non-result content state', async () => {
-    const provider = await createProvider();
+    let discardCount = 0;
+    const provider = await createProvider(() => discardCount++);
     const finding = makeFinding();
     const transitions = [
       () => provider.showInitialMessage(),
@@ -408,14 +412,17 @@ describe('spotbugsTreeDataProvider', () => {
     ];
 
     for (const transition of transitions) {
+      discardCount = 0;
       provider.showResults([finding], resultResource, [
         {
           projectUri: 'file:///workspace/project-a',
           findings: [finding],
         },
       ]);
+      assert.strictEqual(discardCount, 0);
       transition();
 
+      assert.strictEqual(discardCount, 1);
       assert.deepStrictEqual(provider.getCachedFindings(), []);
       assert.deepStrictEqual(provider.getAllFindings(), []);
       assert.deepStrictEqual(provider.getReportRuns(), []);
@@ -520,9 +527,9 @@ describe('spotbugsTreeDataProvider', () => {
   });
 });
 
-async function createProvider() {
+async function createProvider(onResultsDiscarded?: () => void) {
   const treeProviderModule = await import('../ui/spotbugsTreeDataProvider');
-  return new treeProviderModule.SpotBugsTreeDataProvider();
+  return new treeProviderModule.SpotBugsTreeDataProvider(onResultsDiscarded);
 }
 
 function makeFinding(overrides: Partial<Finding> = {}): Finding {
