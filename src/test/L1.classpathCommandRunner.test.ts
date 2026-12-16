@@ -48,6 +48,9 @@ describe('Java classpath contract', () => {
       { kind: 3, path: checks, output, attributes: { test: 'true' } },
       { kind: 3, path: differentOutputRoot, output: '/workspace/other-bin' },
       { kind: 3, path: sharedOutputChild, output },
+      // Neither a parent nor a child of the test output is safe for runtime-only recovery.
+      { kind: 3, path: '/workspace/tools', output: '/workspace/app/target' },
+      { kind: 3, path: '/workspace/generated', output: output + '/generated' },
     ];
     gateway.requestJavaProjectSettings = async () =>
       snapshot(
@@ -63,18 +66,22 @@ describe('Java classpath contract', () => {
       classpaths: [output],
       modulepaths: [],
     });
-    for (const includeSharedOutputSources of [false, true]) {
+    for (const projectAnalysis of [false, true]) {
       const result = await service.getClasspathsOutcome(project, {
         scope: 'runtime',
-        includeSharedOutputSources,
+        projectAnalysis,
       });
       assert.strictEqual(result.status, 'resolved');
       assert.deepStrictEqual(result.classpath.targetResolutionRoots, [output]);
       assert.deepStrictEqual(result.classpath.sourcepaths, [local]);
-      if (!includeSharedOutputSources) {
+      if (!projectAnalysis) {
         assert.strictEqual(Object.hasOwn(result.classpath, 'sharedSources'), false);
         continue;
       }
+      assert.deepStrictEqual(result.classpath.projectSourceInfo?.testOnlyOutputs, []);
+      assert.deepStrictEqual(result.classpath.projectSourceInfo?.runtimeOnlyOutputs, [
+        '/workspace/other-bin',
+      ]);
       assert.deepStrictEqual(result.classpath.sharedSources, [
         {
           path: shared,
@@ -235,7 +242,6 @@ describe('Java classpath contract', () => {
         `file:///workspace/project/${source}/demo/A.java`,
       );
       assert.strictEqual(result.status, 'resolved');
-      if (result.status !== 'resolved') throw new Error('Expected resolved metadata');
       assert.deepStrictEqual(result.classpath.sourcepaths, [`/workspace/project/${source}`]);
       assert.deepStrictEqual(result.classpath.sourceOutputs, {
         [`/workspace/project/${source}`]: `/workspace/project/${output}`,
@@ -247,7 +253,7 @@ describe('Java classpath contract', () => {
     }
   });
 
-  it('preserves existing source selection even when JDT test attributes disagree with path conventions', async () => {
+  it('uses JDT test flags over path conventions only for project analysis', async () => {
     const { gateway, service } = loadService();
     gateway.requestJavaProjectSettings = async () =>
       snapshot(
@@ -286,15 +292,26 @@ describe('Java classpath contract', () => {
       scope: 'runtime',
     });
     assert.strictEqual(result.status, 'resolved');
-    if (result.status !== 'resolved') throw new Error('Expected resolved metadata');
-    // Keep the pre-change selection policy; correcting that policy is a separate change.
     assert.deepStrictEqual(result.classpath.sourcepaths, ['/workspace/project/custom-source']);
     assert.deepStrictEqual(result.classpath.sourceOutputs, {
       '/workspace/project/custom-source': '/workspace/project/custom-out',
     });
+
+    const project = await service.getClasspathsOutcome('file:///workspace/project', {
+      scope: 'runtime',
+      projectAnalysis: true,
+    });
+    assert.strictEqual(project.status, 'resolved');
+    assert.deepStrictEqual(project.classpath.sourcepaths, ['/workspace/project/src/test/java']);
+    assert.deepStrictEqual(project.classpath.targetResolutionRoots, [
+      '/workspace/project/test-out',
+    ]);
+    assert.deepStrictEqual(project.classpath.projectSourceInfo?.testOnlyOutputs, [
+      '/workspace/project/custom-out',
+    ]);
   });
 
-  it('retains the existing Gradle project selection while preserving declared outputs', async () => {
+  it('keeps Gradle libraries and integration tests out of project sources without changing direct lookups', async () => {
     const { gateway, service } = loadService();
     gateway.requestJavaProjectSettings = async () =>
       snapshot(
@@ -320,7 +337,6 @@ describe('Java classpath contract', () => {
       scope: 'runtime',
     });
     assert.strictEqual(result.status, 'resolved');
-    if (result.status !== 'resolved') throw new Error('Expected resolved metadata');
     assert.deepStrictEqual(result.classpath.sourcepaths, [
       '/workspace/project/libs/compile-only.jar',
       '/workspace/project/src/main/java',
@@ -339,6 +355,24 @@ describe('Java classpath contract', () => {
       result.classpath.sourceOutputs?.['/workspace/project/src/integrationTest/java'],
       '/workspace/project/bin/integrationTest',
     );
+
+    const project = await service.getClasspathsOutcome('file:///workspace/project', {
+      scope: 'runtime',
+      projectAnalysis: true,
+    });
+    assert.strictEqual(project.status, 'resolved');
+    assert.deepStrictEqual(project.classpath.sourcepaths, [
+      '/workspace/project/src/main/java',
+      '/workspace/project/generated/java',
+    ]);
+    assert.deepStrictEqual(project.classpath.targetResolutionRoots, [
+      '/workspace/project/bin/main',
+    ]);
+    assert.deepStrictEqual(project.classpath.projectSourceInfo, {
+      hasRuntimeSources: true,
+      runtimeOnlyOutputs: ['/workspace/project/bin/main'],
+      testOnlyOutputs: ['/workspace/project/bin/test', '/workspace/project/bin/integrationTest'],
+    });
   });
 
   it('rejects mismatched provenance and preserves aux when settings degrade', async () => {

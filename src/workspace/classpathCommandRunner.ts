@@ -12,6 +12,7 @@ import type {
   ClasspathResult,
   ClasspathScope,
   ProjectRef,
+  ProjectSourceInfo,
   SharedOutputSource,
 } from './classpathTypes';
 import {
@@ -25,6 +26,7 @@ import {
 const SOURCE_PATHS = 'org.eclipse.jdt.ls.core.sourcePaths';
 const OUTPUT_PATH = 'org.eclipse.jdt.ls.core.outputPath';
 const CLASSPATH_ENTRIES = 'org.eclipse.jdt.ls.core.classpathEntries';
+const CPE_LIBRARY = 1;
 const CPE_SOURCE = 3;
 
 type SourceOutput = {
@@ -35,15 +37,14 @@ type SourceOutput = {
 };
 
 type ProjectSettings = {
-  /** Every registered root is a traversal boundary. A null value means it has no eligible output. */
-  registeredSourceOutputs?: Record<string, string | null>;
+  registeredSources?: SourceOutput[];
   defaultOutput?: string;
   sourceOutputs: SourceOutput[];
   sourceInventory: 'unknown' | 'source-less' | 'known';
 };
 
 export interface ClasspathLookupOptions {
-  includeSharedOutputSources?: boolean;
+  projectAnalysis?: boolean;
   logFailures?: boolean;
   scope?: ClasspathScope;
   expectedProjectRoot?: ProjectRef;
@@ -133,16 +134,11 @@ export async function lookupJavaProjectClasspath(
     const sourcepaths = uniquePaths(selectedSources.map((entry) => entry.sourcepath));
     const sourceOutputs = Object.fromEntries(
       selectedSources.flatMap((entry) => {
-        const output = entry.declaredOutput ?? entry.output;
+        const output = sourceOutputPath(entry);
         return output ? [[entry.sourcepath, output]] : [];
       }),
     );
-    const targetResolutionRoots = uniquePaths(
-      selectedSources.flatMap((entry) => {
-        const output = entry.declaredOutput ?? entry.output;
-        return output ? [output] : [];
-      }),
-    );
+    const targetResolutionRoots = uniquePaths(selectedSources.map(sourceOutputPath));
     if (
       targetResolutionRoots.length === 0 &&
       projectSettings.defaultOutput &&
@@ -174,9 +170,12 @@ export async function lookupJavaProjectClasspath(
             : 'empty'
           : projectSettings.sourceInventory,
     };
-    if (projectRoot && projectSettings.registeredSourceOutputs) {
+    if (projectSettings.registeredSources && projectSettings.sourceInventory === 'known') {
+      classpath.projectSourceInfo = getProjectSourceInfo(projectSettings.registeredSources);
+    }
+    if (projectRoot && projectSettings.registeredSources) {
       const sharedSources = selectSharedOutputSources(
-        projectSettings.registeredSourceOutputs,
+        projectSettings.registeredSources,
         selectedSources,
         projectRoot,
       );
@@ -201,28 +200,17 @@ async function loadSettings(
   try {
     const snapshot = await requestJavaProjectSettings(uri, token);
     throwIfCancelled(token);
-    const raw = snapshot?.settings;
-    if (!record(raw)) {
+    if (!snapshot || !record(snapshot.settings)) {
       return {
         settings: { sourceOutputs: [], sourceInventory: 'unknown' },
         issue: settingsIssue('Java project settings returned no usable result.'),
       };
     }
-    const normalized = normalizeSettings(raw, snapshot!.declaredSourceOutputs);
-    const entries = raw[CLASSPATH_ENTRIES];
-    if (options.includeSharedOutputSources && Array.isArray(entries)) {
-      const registeredSourceOutputs: Record<string, string | null> = Object.create(null);
-      for (const entry of entries) {
-        if (!record(entry) || entry.kind !== CPE_SOURCE) continue;
-        const root = text(entry.path);
-        if (!root) continue;
-
-        const output = text(entry.output) ?? normalized.settings.defaultOutput;
-        const isTest = record(entry.attributes) && entry.attributes.test === 'true';
-        registeredSourceOutputs[root] = isTest ? null : (output ?? null);
-      }
-      normalized.settings.registeredSourceOutputs = registeredSourceOutputs;
-    }
+    const normalized = normalizeSettings(
+      snapshot.settings,
+      snapshot.declaredSourceOutputs,
+      options.projectAnalysis,
+    );
     return {
       settings: normalized.settings,
       ...(normalized.complete
@@ -246,6 +234,7 @@ async function loadSettings(
 function normalizeSettings(
   raw: Record<string, unknown>,
   declaredSourceOutputs: Record<string, string>,
+  projectAnalysis = false,
 ): {
   settings: ProjectSettings;
   complete: boolean;
@@ -255,15 +244,29 @@ function normalizeSettings(
   const sourceOutputs: SourceOutput[] = [];
   if (Array.isArray(entries)) {
     for (const entry of entries) {
-      if (!record(entry) || entry.kind !== 1 || !text(entry.path)) continue;
-      const sourcepath = text(entry.path)!;
-      sourceOutputs.push({
-        sourcepath,
-        output: text(entry.output) ?? defaultOutput,
-        test: testEntry(sourcepath, entry.attributes),
-      });
+      if (!record(entry)) continue;
+      const sourcepath = text(entry.path);
+      if (!sourcepath) continue;
+
+      if (projectAnalysis && entry.kind === CPE_SOURCE) {
+        sourceOutputs.push({
+          sourcepath,
+          output: defaultOutput,
+          declaredOutput: text(entry.output),
+          test: record(entry.attributes) && entry.attributes.test === 'true',
+        });
+      } else if (!projectAnalysis && entry.kind === CPE_LIBRARY) {
+        // Preserve the existing candidate and scope rules for direct resource lookups.
+        sourceOutputs.push({
+          sourcepath,
+          output: text(entry.output) ?? defaultOutput,
+          test: testEntry(sourcepath, entry.attributes),
+        });
+      }
     }
   }
+  // Keep JDT registrations separate from candidates added from sourcePaths alone.
+  const registeredSources = projectAnalysis ? sourceOutputs.slice() : undefined;
   for (const sourcepath of strings(raw[SOURCE_PATHS]) ?? []) {
     if (sourceOutputs.some((entry) => samePath(entry.sourcepath, sourcepath))) continue;
     sourceOutputs.push({
@@ -280,69 +283,98 @@ function normalizeSettings(
   return {
     settings: {
       defaultOutput,
+      registeredSources,
       sourceOutputs,
-      sourceInventory:
-        Array.isArray(raw[SOURCE_PATHS]) &&
-        raw[SOURCE_PATHS].length === 0 &&
-        Array.isArray(entries) &&
-        entries.every(
-          (entry) => record(entry) && typeof entry.kind === 'number' && entry.kind !== CPE_SOURCE,
-        ) &&
-        Object.keys(declaredSourceOutputs).length === 0
-          ? 'source-less'
-          : Array.isArray(entries) &&
-              entries.every(
-                (entry) =>
-                  record(entry) &&
-                  typeof entry.kind === 'number' &&
-                  (entry.kind !== CPE_SOURCE || !!text(entry.path)),
-              ) &&
-              sourceOutputs.length > 0 &&
-              sourceOutputs.every((source) =>
-                entries.some(
-                  (entry) =>
-                    record(entry) &&
-                    entry.kind === CPE_SOURCE &&
-                    text(entry.path) &&
-                    samePath(entry.path as string, source.sourcepath),
-                ),
-              )
-            ? 'known'
-            : 'unknown',
+      sourceInventory: resolveSourceInventory(raw, declaredSourceOutputs, sourceOutputs),
     },
     complete: Array.isArray(entries),
   };
 }
 
+function resolveSourceInventory(
+  raw: Record<string, unknown>,
+  declaredSourceOutputs: Record<string, string>,
+  sourceOutputs: readonly SourceOutput[],
+): ProjectSettings['sourceInventory'] {
+  const entries = raw[CLASSPATH_ENTRIES];
+  if (!Array.isArray(entries)) return 'unknown';
+
+  const registeredPaths: string[] = [];
+  for (const entry of entries) {
+    if (!record(entry) || typeof entry.kind !== 'number') return 'unknown';
+    if (entry.kind !== CPE_SOURCE) continue;
+    if (typeof entry.path !== 'string' || !entry.path.trim()) return 'unknown';
+    registeredPaths.push(entry.path);
+  }
+
+  const sourcePaths = raw[SOURCE_PATHS];
+  if (
+    Array.isArray(sourcePaths) &&
+    sourcePaths.length === 0 &&
+    registeredPaths.length === 0 &&
+    Object.keys(declaredSourceOutputs).length === 0
+  ) {
+    return 'source-less';
+  }
+
+  if (sourceOutputs.length === 0) return 'unknown';
+  const allRegistered = sourceOutputs.every((source) =>
+    registeredPaths.some((root) => samePath(root, source.sourcepath)),
+  );
+  return allRegistered ? 'known' : 'unknown';
+}
+
+function sourceOutputPath(source: SourceOutput): string | undefined {
+  return source.declaredOutput ?? source.output;
+}
+
+function getProjectSourceInfo(sources: readonly SourceOutput[]): ProjectSourceInfo {
+  const runtimeSources = sources.filter((source) => !source.test);
+  const runtimeOutputs = uniquePaths(runtimeSources.map(sourceOutputPath));
+  const runtimeOutputKeys = new Set(runtimeOutputs.map(pathComparisonKey));
+  const testOutputs = uniquePaths(sources.filter((source) => source.test).map(sourceOutputPath));
+
+  // An artifact input scans the entire directory, so recovery needs a separate runtime tree.
+  const runtimeOnlyOutputs = runtimeOutputs.filter(
+    (output) => !testOutputs.some((test) => pathsOverlap(output, test)),
+  );
+  const testOnlyOutputs = testOutputs.filter(
+    (output) => !runtimeOutputKeys.has(pathComparisonKey(output)),
+  );
+
+  return { hasRuntimeSources: runtimeSources.length > 0, runtimeOnlyOutputs, testOnlyOutputs };
+}
+
+function pathsOverlap(left: string, right: string): boolean {
+  return isPathInsideOrEqual(left, right) || isPathInsideOrEqual(right, left);
+}
+
 function selectSharedOutputSources(
-  registered: Record<string, string | null>,
-  selected: SourceOutput[],
+  registered: readonly SourceOutput[],
+  selected: readonly SourceOutput[],
   projectRoot: string,
 ) {
-  const registeredEntries = Object.entries(registered);
-  const selectedOutputs = new Map(
-    selected.map((entry) => [
-      pathComparisonKey(entry.sourcepath),
-      entry.declaredOutput ?? entry.output,
-    ]),
-  );
+  const selectedRoots = new Set(selected.map((source) => pathComparisonKey(source.sourcepath)));
   const internalOutputKeys = new Set<string>();
-  for (const [root, output] of registeredEntries) {
-    if (!output || !isPathInsideOrEqual(projectRoot, root)) continue;
-
-    const selectedOutput = selectedOutputs.get(pathComparisonKey(root));
-    if (selectedOutput && samePath(output, selectedOutput)) {
+  for (const source of registered) {
+    if (source.test || !isPathInsideOrEqual(projectRoot, source.sourcepath)) continue;
+    const output = sourceOutputPath(source);
+    if (output && selectedRoots.has(pathComparisonKey(source.sourcepath))) {
       internalOutputKeys.add(pathComparisonKey(output));
     }
   }
-  const roots = Object.keys(registered);
+  // Test and unmapped roots are still traversal boundaries.
+  const roots = registered.map((source) => source.sourcepath);
   const sharedSources: SharedOutputSource[] = [];
-  for (const [root, output] of registeredEntries) {
+  for (const source of registered) {
+    if (source.test) continue;
+    const root = source.sourcepath;
+    const output = sourceOutputPath(source);
     if (
       !output ||
       !internalOutputKeys.has(pathComparisonKey(output)) ||
       isPathInsideOrEqual(projectRoot, root) ||
-      selectedOutputs.has(pathComparisonKey(root))
+      selectedRoots.has(pathComparisonKey(root))
     ) {
       continue;
     }

@@ -18,7 +18,7 @@ import {
 import { containsMatchingFile } from './fileTraversal';
 import { isPathInsideOrEqual, pathComparisonKey, relativePath, uniquePaths } from './pathIdentity';
 import { getJavaProjectRoots } from './projectDiscovery';
-import type { SharedOutputSource, SourceSelection } from './classpathTypes';
+import type { ProjectSourceInfo, SharedOutputSource, SourceSelection } from './classpathTypes';
 
 interface AnalysisTarget {
   unit: AnalysisExecutionUnit;
@@ -83,6 +83,7 @@ export function createTargetResolver(overrides: Partial<TargetResolverDeps> = {}
   type ClasspathInfo = {
     projectRootPath?: string;
     sourceSelection: SourceSelection;
+    projectSourceInfo?: ProjectSourceInfo;
     targetResolutionRoots?: string[];
     runtimeClasspaths?: string[];
     sourcepaths?: string[];
@@ -99,6 +100,7 @@ export function createTargetResolver(overrides: Partial<TargetResolverDeps> = {}
 
   type ResolveOutputPathOptions = OutputFolderSelectionOptions & {
     allowFallbackFromUnusableOutput?: boolean;
+    findFallbackOutput?: () => Promise<string | undefined>;
   };
 
   function noClassTargets(logMessage?: string): TargetResolutionFailure {
@@ -148,7 +150,7 @@ export function createTargetResolver(overrides: Partial<TargetResolverDeps> = {}
   async function readClasspaths(
     project: Uri,
     options: {
-      includeSharedOutputSources?: boolean;
+      projectAnalysis?: boolean;
       logSuccess?: boolean;
       logEmpty?: boolean;
       logFailure?: boolean;
@@ -160,7 +162,7 @@ export function createTargetResolver(overrides: Partial<TargetResolverDeps> = {}
   ): Promise<ClasspathInfo> {
     try {
       const outcome = await deps.getClasspathsOutcome(project, {
-        includeSharedOutputSources: options.includeSharedOutputSources,
+        projectAnalysis: options.projectAnalysis,
         logFailures: options.logFailure,
         expectedProjectRoot: options.expectedProjectRoot,
         scope: options.scope,
@@ -191,6 +193,7 @@ export function createTargetResolver(overrides: Partial<TargetResolverDeps> = {}
       return {
         projectRootPath: Uri.parse(cp.projectRoot).fsPath,
         sourceSelection: cp.sourceSelection,
+        projectSourceInfo: cp.projectSourceInfo,
         targetResolutionRoots:
           cp.targetResolutionRoots.length > 0 ? cp.targetResolutionRoots.slice() : undefined,
         runtimeClasspaths:
@@ -252,7 +255,9 @@ export function createTargetResolver(overrides: Partial<TargetResolverDeps> = {}
       };
     }
 
-    const fallbackOutput = await deps.findOutputFolderFromProject(projectRoot, hasTargets, options);
+    const fallbackOutput = options.findFallbackOutput
+      ? await options.findFallbackOutput()
+      : await deps.findOutputFolderFromProject(projectRoot, hasTargets, options);
     if (fallbackOutput) {
       return {
         outputPath: fallbackOutput,
@@ -501,6 +506,33 @@ export function createTargetResolver(overrides: Partial<TargetResolverDeps> = {}
     };
   }
 
+  async function findProjectFallbackOutput(
+    projectRoot: string,
+    info: ProjectSourceInfo,
+    selection: SourceSelection,
+  ): Promise<string | undefined> {
+    const blockedParents: string[] = [];
+    const fallback = await deps.findOutputFolderFromProject(projectRoot, async (candidate) => {
+      for (const output of info.testOnlyOutputs) {
+        if (isPathInsideOrEqual(output, candidate)) return false;
+        // Scanning the parent would pick up test bytecode again.
+        if (isPathInsideOrEqual(candidate, output) && (await deps.hasClassTargets(output))) {
+          blockedParents.push(candidate);
+          return false;
+        }
+      }
+      return deps.hasClassTargets(candidate);
+    });
+    if (fallback || selection !== 'empty' || !blockedParents.length) return fallback;
+
+    // With no selected source roots, only a single artifact directory can be analyzed.
+    const candidates = info.runtimeOnlyOutputs.filter((output) =>
+      blockedParents.some((parent) => isPathInsideOrEqual(parent, output)),
+    );
+    const usable = await filterTargetResolutionRootsWithTargets(candidates, deps.hasClassTargets);
+    return usable.length === 1 ? usable[0] : undefined;
+  }
+
   async function resolveProjectAnalysisTargetDetailed(
     projectUri: Uri,
     workspaceFolder: Uri,
@@ -513,17 +545,26 @@ export function createTargetResolver(overrides: Partial<TargetResolverDeps> = {}
       sourcepaths,
       sourceOutputs,
       sourceSelection,
+      projectSourceInfo,
       sharedSources,
       issues,
     } = await readClasspaths(projectUri, {
       logEmpty: true,
       logFailure: true,
       expectedProjectRoot: projectUri,
-      includeSharedOutputSources: true,
+      projectAnalysis: true,
       scope: 'runtime',
       analysisResource: projectUri,
       token,
     });
+    if (projectSourceInfo && !projectSourceInfo.hasRuntimeSources) {
+      return {
+        resolution: noClassTargets(
+          `Skipping SpotBugs analysis for ${projectUriString}: only test sources registered.`,
+        ),
+        issues,
+      };
+    }
     const resolutionIssues = [...issues];
     const projectRoot = projectUri.scheme === 'file' ? projectUri.fsPath : workspaceFolder.fsPath;
     const outputResolution = await resolveOutputPath(
@@ -532,6 +573,9 @@ export function createTargetResolver(overrides: Partial<TargetResolverDeps> = {}
       deps.hasClassTargets,
       {
         allowFallbackFromUnusableOutput: true,
+        findFallbackOutput: projectSourceInfo?.testOnlyOutputs.length
+          ? () => findProjectFallbackOutput(projectRoot, projectSourceInfo, sourceSelection)
+          : undefined,
       },
     );
     if (!outputResolution.outputPath) {
