@@ -255,7 +255,7 @@ describe('analysisTargetResolver', () => {
     assert.strictEqual(result.resolution.status, 'no-class-targets');
   });
 
-  it('restricts project source lookup to runtime sources only for artifact inputs', async () => {
+  it('uses runtime source lookup for managed project artifacts but not ordinary source inputs', async () => {
     const vscode = installVscodeMock();
     const project = vscode.Uri.file('/workspace/project') as unknown as Uri;
     const workspace = vscode.Uri.file('/workspace') as unknown as Uri;
@@ -283,6 +283,57 @@ describe('analysisTargetResolver', () => {
         hasLooseClasses ? undefined : { uri: project, scope: 'runtime' },
       );
     }
+  });
+
+  it('verifies linked project sources and uses artifacts only for a filesystem fallback', async () => {
+    const vscode = installVscodeMock();
+    const { createTargetResolver } =
+      require('../workspace/analysisTargetResolver') as typeof import('../workspace/analysisTargetResolver');
+    const project = vscode.Uri.file('/workspace/app') as unknown as Uri;
+    const src = '/workspace/app/src';
+    const bin = '/workspace/app/bin';
+    const jdt = '/jdt/app/bin';
+    const empty = '/jdt/empty';
+    const resolve = async (outputs: string[], mappedOutput: string) => {
+      const resolver = createTargetResolver({
+        getClasspathsOutcome: async () => ({
+          status: 'resolved',
+          classpath: {
+            projectRoot: project.toString(),
+            hasVerifiedProjectLink: true,
+            sourceSelection: 'selected',
+            runtimeClasspaths: [jdt],
+            sourcepaths: [src],
+            sourceOutputs: { [src]: mappedOutput },
+            targetResolutionRoots: outputs,
+          },
+          issues: [],
+        }),
+        hasClassTargets: async (candidate) => candidate === bin || candidate === jdt,
+        hasLooseClassTargets: async () => true,
+        findOutputFolderFromProject: async () => bin,
+      });
+      const { resolution } = await resolver.resolveProjectAnalysisTargetDetailed(project, project);
+      assert.strictEqual(resolution.status, 'ok');
+      const unit = resolution.target.unit;
+      assert.deepStrictEqual(unit.sourceLookup.project, { uri: project, scope: 'runtime' });
+      assert.deepStrictEqual(unit.targetSourceRoots, [src]);
+      return unit.inputs[0];
+    };
+
+    const preferred = await resolve([jdt], jdt);
+    assert.strictEqual(preferred.kind, 'source');
+    assert.strictEqual(preferred.path, project.fsPath);
+
+    const alternate = await resolve([empty, jdt], jdt);
+    assert.strictEqual(alternate.kind, 'source');
+    assert.deepStrictEqual(alternate.sourceOutputs, { [src]: jdt });
+
+    const fallback = await resolve([empty], empty);
+    assert.strictEqual(fallback.kind, 'artifact');
+    assert.strictEqual(fallback.path, bin);
+    assert.deepStrictEqual(fallback.resolutionRoots, [bin]);
+    assert.strictEqual(fallback.sourceOutputs, undefined);
   });
 
   it('keeps test bytecode out of project fallbacks without blocking an empty test subtree', async () => {

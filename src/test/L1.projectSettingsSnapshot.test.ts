@@ -65,19 +65,22 @@ describe('Java project settings snapshot transport', () => {
     const calls: unknown[][] = [];
     const token = { isCancellationRequested: false } as any;
     const snapshot = { settings: {}, declaredSourceOutputs: { '/p/src': '/p/out' } };
+    const linked = { ...snapshot, linkedProjectUri: 'file:///jdt/p' };
     resetVscodeMock({
       commands: {
         executeCommand: async (...args: unknown[]) => {
           calls.push(args);
-          return JSON.stringify({ results: [snapshot], errors: [] });
+          return JSON.stringify({ results: [args[3] === true ? linked : snapshot], errors: [] });
         },
       } as any,
     });
     const { requestJavaProjectSettings } =
       require('../lsp/javaLsGateway') as typeof import('../lsp/javaLsGateway');
     assert.deepStrictEqual(await requestJavaProjectSettings('file:///p', token), snapshot);
+    assert.deepStrictEqual(await requestJavaProjectSettings('file:///p', token, true), linked);
     assert.deepStrictEqual(calls, [
       ['java.execute.workspaceCommand', 'java.spotbugs.project.settings', 'file:///p', token],
+      ['java.execute.workspaceCommand', 'java.spotbugs.project.settings', 'file:///p', true, token],
     ]);
   });
 
@@ -94,6 +97,8 @@ describe('Java project settings snapshot transport', () => {
         ],
       },
       { results: [{ settings: {}, declaredSourceOutputs: { '/p/src': 3 } }] },
+      { results: [{ settings: {}, declaredSourceOutputs: {}, linkedProjectUri: 3 }] },
+      { results: [{ settings: {}, declaredSourceOutputs: {}, linkedProjectUri: 'relative' }] },
       {
         results: [{ settings: {}, declaredSourceOutputs: {} }],
         errors: [{ code: 'COMMAND_FAILED', message: 'read failed' }],

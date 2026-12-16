@@ -13,6 +13,7 @@ export interface JavaLsClasspathResponse {
 type JavaLsProjectSettingsResponse = {
   settings: Record<string, unknown>;
   declaredSourceOutputs: Record<string, string>;
+  linkedProjectUri?: string;
 };
 
 export async function executeWorkspaceCommand<T>(
@@ -66,6 +67,8 @@ function isProjectSettingsResponse(
 ): value is JavaLsProjectSettingsResponse {
   return (
     isRecord(value.settings) &&
+    (value.linkedProjectUri === undefined ||
+      (typeof value.linkedProjectUri === 'string' && /^file:\/+/i.test(value.linkedProjectUri))) &&
     isRecord(value.declaredSourceOutputs) &&
     Object.values(value.declaredSourceOutputs).every(
       (output) => typeof output === 'string' && output.trim().length > 0,
@@ -76,10 +79,12 @@ function isProjectSettingsResponse(
 export async function requestJavaProjectSettings(
   uri: string,
   token?: CancellationToken,
+  includeLinkedProject = false,
 ): Promise<JavaLsProjectSettingsResponse | undefined> {
   const response = await executeWorkspaceCommand<unknown>(
     SpotBugsLSCommands.PROJECT_SETTINGS,
     uri,
+    ...(includeLinkedProject ? [true] : []),
     ...(token ? [token] : []),
   );
   if (response === undefined || response === null) return undefined;

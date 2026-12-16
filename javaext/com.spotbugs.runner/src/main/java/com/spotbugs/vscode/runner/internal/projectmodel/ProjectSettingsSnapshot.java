@@ -15,13 +15,16 @@ public final class ProjectSettingsSnapshot {
     private static final String ENTRIES = "org.eclipse.jdt.ls.core.classpathEntries";
     public final JsonObject settings;
     public final Map<String, String> declaredSourceOutputs;
+    /** JDT's internal project URI, verified against the requested linked workspace folder. */
+    public final String linkedProjectUri;
 
-    private ProjectSettingsSnapshot(JsonObject settings, Map<String, String> outputs) {
+    private ProjectSettingsSnapshot(JsonObject settings, Map<String, String> outputs, String linkedProjectUri) {
         this.settings = settings;
+        this.linkedProjectUri = linkedProjectUri;
         this.declaredSourceOutputs = Collections.unmodifiableMap(new LinkedHashMap<>(outputs));
     }
 
-    public static ProjectSettingsSnapshot fromSettings(Object raw) {
+    public static ProjectSettingsSnapshot fromSettings(Object raw, String linkedProjectUri) {
         JsonElement json = new Gson().toJsonTree(raw);
         if (json == null || !json.isJsonObject()) return null;
         JsonObject settings = json.getAsJsonObject();
@@ -39,7 +42,7 @@ public final class ProjectSettingsSnapshot {
                 if (source != null && output != null) outputs.put(source, output);
             }
         }
-        return new ProjectSettingsSnapshot(settings, outputs);
+        return new ProjectSettingsSnapshot(settings, outputs, linkedProjectUri);
     }
 
     private static String text(JsonElement value) {
