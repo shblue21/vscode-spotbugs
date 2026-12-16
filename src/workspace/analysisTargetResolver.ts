@@ -92,6 +92,7 @@ export function createTargetResolver(overrides: Partial<TargetResolverDeps> = {}
 
   type ClasspathInfo = {
     projectRootPath?: string;
+    hasVerifiedProjectLink?: boolean;
     sourceSelection: SourceSelection;
     projectSourceInfo?: ProjectSourceInfo;
     targetResolutionRoots?: string[];
@@ -202,6 +203,7 @@ export function createTargetResolver(overrides: Partial<TargetResolverDeps> = {}
       }
       return {
         projectRootPath: Uri.parse(cp.projectRoot).fsPath,
+        hasVerifiedProjectLink: cp.hasVerifiedProjectLink,
         sourceSelection: cp.sourceSelection,
         projectSourceInfo: cp.projectSourceInfo,
         targetResolutionRoots:
@@ -574,6 +576,7 @@ export function createTargetResolver(overrides: Partial<TargetResolverDeps> = {}
   ): Promise<TargetResolutionResult> {
     const projectUriString = projectUri.toString();
     const {
+      hasVerifiedProjectLink,
       targetResolutionRoots,
       runtimeClasspaths,
       sourcepaths,
@@ -640,26 +643,34 @@ export function createTargetResolver(overrides: Partial<TargetResolverDeps> = {}
     const hasLooseOutput =
       (await filterTargetResolutionRootsWithTargets(classTargetRoots, deps.hasLooseClassTargets))
         .length > 0;
-    const analysisPath =
-      sourceSelection !== 'source-less' && sourcepaths && sourcepaths.length > 0 && hasLooseOutput
-        ? projectRoot
-        : outputResolution.outputPath;
-
-    const kind =
-      sourceSelection !== 'source-less' && analysisPath === projectRoot ? 'source' : 'artifact';
+    // A filesystem fallback has no usable JDT mapping. Analyze the selected output directly.
+    const useLinkedArtifactFallback =
+      hasVerifiedProjectLink &&
+      outputResolution.usedFallback &&
+      outputResolution.targetResolutionRoots.length === 0;
+    const outputPath = outputResolution.outputPath;
+    const hasMappedSources = !!sourcepaths?.length && hasLooseOutput;
+    const useSources =
+      !useLinkedArtifactFallback &&
+      sourceSelection !== 'source-less' &&
+      (outputPath === projectRoot || hasMappedSources);
+    const kind = useSources ? 'source' : 'artifact';
     const target = createAnalysisTarget({
       kind,
-      targetPath: analysisPath,
+      targetPath: useSources ? projectRoot : outputPath,
       sourceLookupResource: projectUri,
-      projectLookup: kind === 'artifact' ? { uri: projectUri, scope: 'runtime' } : undefined,
+      projectLookup:
+        kind === 'artifact' || hasVerifiedProjectLink
+          ? { uri: projectUri, scope: 'runtime' }
+          : undefined,
       targetResolutionRoots: classTargetRoots,
       runtimeClasspaths,
       sourcepaths,
-      sourceOutputs,
+      sourceOutputs: useLinkedArtifactFallback ? undefined : sourceOutputs,
     });
     if (kind === 'artifact' && sourceSelection === 'empty' && projectSourceInfo) {
       const externalRoots = projectSourceInfo.externalRuntimeSources
-        .filter((source) => samePath(source.output, analysisPath))
+        .filter((source) => samePath(source.output, outputPath))
         .map(({ path, nestedSourceRoots }) => ({ path, nestedSourceRoots }));
       if (externalRoots.length) {
         target.diagnosticScope = { kind: 'project-output', projectUri, externalRoots };

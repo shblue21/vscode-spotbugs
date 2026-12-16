@@ -20,6 +20,8 @@ export interface ProjectSourceInfo {
 
 export interface ClasspathResult {
   projectRoot: string;
+  /** The workspace folder was verified against an internal JDT project. */
+  hasVerifiedProjectLink?: boolean;
   runtimeClasspaths: string[];
   targetResolutionRoots: string[];
   sourcepaths: string[];

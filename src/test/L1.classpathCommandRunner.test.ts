@@ -389,6 +389,129 @@ describe('Java classpath contract', () => {
     });
   });
 
+  it('uses the visible folder for project ownership and reads linked settings once', async () => {
+    const { gateway, service } = loadService();
+    const root = 'file:///workspace/app';
+    const internal = 'file:///jdt/app_123';
+    const output = '/jdt/app_123/bin';
+    const source = '/workspace/app/src';
+    const calls: string[] = [];
+    gateway.requestJavaClasspaths = async (uri, scope) => {
+      assert.strictEqual(uri, root);
+      assert.strictEqual(scope, 'runtime');
+      calls.push('classpath');
+      return { projectRoot: internal, classpaths: [output], modulepaths: [] };
+    };
+    gateway.requestJavaProjectSettings = async (uri, _token, includeLinkedProject) => {
+      assert.strictEqual(uri, root);
+      assert.strictEqual(includeLinkedProject, true);
+      calls.push('settings');
+      return {
+        ...snapshot({
+          'org.eclipse.jdt.ls.core.sourcePaths': [source],
+          'org.eclipse.jdt.ls.core.outputPath': output,
+          'org.eclipse.jdt.ls.core.classpathEntries': [{ kind: 3, path: source }],
+        }),
+        linkedProjectUri: internal + '/',
+      };
+    };
+
+    const result = await service.getClasspathsOutcome(root, {
+      expectedProjectRoot: root,
+      projectAnalysis: true,
+      scope: 'runtime',
+      analysisResource: root,
+    });
+    assert.strictEqual(result.status, 'resolved');
+    assert.deepStrictEqual(calls, ['classpath', 'settings']);
+    assert.strictEqual(result.classpath.projectRoot, root);
+    assert.strictEqual(result.classpath.hasVerifiedProjectLink, true);
+    assert.deepStrictEqual(result.classpath.sourceOutputs, { [source]: output });
+    assert.deepStrictEqual(result.classpath.targetResolutionRoots, [output]);
+    assert.deepStrictEqual(result.classpath.runtimeClasspaths, [output]);
+    assert.deepStrictEqual(result.classpath.projectSourceInfo?.externalRuntimeSources, []);
+  });
+
+  it('skips link lookup for matching projects and scope inference', async () => {
+    const { gateway, service } = loadService();
+    const root = 'file:///workspace/app';
+    const internal = 'file:///jdt/app_123';
+    const requests: boolean[] = [];
+    gateway.requestJavaProjectSettings = async (_uri, _token, includeLinkedProject) => {
+      requests.push(!!includeLinkedProject);
+      return { ...snapshot({}), linkedProjectUri: internal };
+    };
+    gateway.requestJavaClasspaths = async () => ({
+      projectRoot: root,
+      classpaths: ['/workspace/app/bin'],
+      modulepaths: [],
+    });
+    const matched = await service.getClasspathsOutcome(root, {
+      expectedProjectRoot: root,
+      projectAnalysis: true,
+      scope: 'runtime',
+    });
+    assert.strictEqual(matched.status, 'resolved');
+    assert.strictEqual(matched.classpath.hasVerifiedProjectLink, undefined);
+    assert.deepStrictEqual(requests, [false]);
+
+    gateway.requestJavaClasspaths = async () => ({
+      projectRoot: internal,
+      classpaths: ['/jdt/app_123/bin'],
+      modulepaths: [],
+    });
+    for (const resource of ['src/demo', 'app.jar']) {
+      const result = await service.getClasspathsOutcome(root, {
+        expectedProjectRoot: root,
+        analysisResource: root + '/' + resource,
+      });
+      assert.strictEqual(result.status, 'unavailable');
+      assert.strictEqual(result.issues[0].code, 'JAVA_PROJECT_METADATA_MISMATCH');
+    }
+    assert.deepStrictEqual(requests, [false, false, false]);
+  });
+
+  it('requires link evidence for the exact query and rejects unrelated classpaths', async () => {
+    const { gateway, service } = loadService();
+    const expected = 'file:///app';
+    const internal = 'file:///jdt/app';
+    let reads = 0;
+    let linkedProjectUri: string | undefined;
+    gateway.requestJavaProjectSettings = async () => {
+      reads++;
+      return { ...snapshot({}), linkedProjectUri };
+    };
+    gateway.requestJavaClasspaths = async () => ({
+      projectRoot: internal,
+      classpaths: ['/other/bin'],
+      modulepaths: [],
+    });
+    const options = {
+      expectedProjectRoot: expected,
+      projectAnalysis: true,
+      scope: 'runtime' as const,
+    };
+    for (const link of [undefined, 'file:///jdt/other']) {
+      linkedProjectUri = link;
+      reads = 0;
+      const result = await service.getClasspathsOutcome(expected, options);
+      assert.strictEqual(result.status, 'unavailable');
+      assert.strictEqual(result.issues[0].code, 'JAVA_PROJECT_METADATA_MISMATCH');
+      assert.strictEqual(reads, 1);
+    }
+
+    linkedProjectUri = internal;
+    reads = 0;
+    const wrongQuery = await service.getClasspathsOutcome('file:///other', options);
+    const artifact = await service.getClasspathsOutcome(expected, {
+      ...options,
+      projectAnalysis: false,
+    });
+    assert.strictEqual(wrongQuery.status, 'unavailable');
+    assert.strictEqual(artifact.status, 'unavailable');
+    assert.strictEqual(reads, 0);
+  });
+
   it('rejects mismatched provenance and preserves aux when settings degrade', async () => {
     const { gateway, service } = loadService();
     gateway.requestJavaClasspaths = async (uri) => ({

@@ -43,6 +43,12 @@ type ProjectSettings = {
   sourceInventory: 'unknown' | 'source-less' | 'known';
 };
 
+type SettingsLookup = {
+  settings: ProjectSettings;
+  issue?: AnalysisResolutionIssue;
+  linkedProjectUri?: string;
+};
+
 export interface ClasspathLookupOptions {
   projectAnalysis?: boolean;
   logFailures?: boolean;
@@ -69,8 +75,8 @@ export async function lookupJavaProjectClasspath(
     throwIfCancelled(token);
     const resourcePath = pathOf(options.analysisResource ?? project);
     const issues: AnalysisResolutionIssue[] = [];
-    let settings: ProjectSettings | undefined;
-    let preliminarySettingsIssue: AnalysisResolutionIssue | undefined;
+    const expectedRoot = options.expectedProjectRoot;
+    let loaded: SettingsLookup | undefined;
     let scope = options.scope;
 
     if (!scope && resourcePath?.toLowerCase().endsWith('.java')) {
@@ -85,10 +91,8 @@ export async function lookupJavaProjectClasspath(
     }
 
     if (!scope) {
-      const loaded = await loadSettings(queryUri, token, options);
-      settings = loaded.settings;
-      preliminarySettingsIssue = loaded.issue;
-      scope = inferScope(resourcePath, settings.sourceOutputs);
+      loaded = await loadSettings(queryUri, token, options);
+      scope = inferScope(resourcePath, loaded.settings.sourceOutputs);
     }
 
     const response = normalizeClasspathResponse(
@@ -101,30 +105,34 @@ export async function lookupJavaProjectClasspath(
         'Java Language Server returned invalid project classpath metadata.',
       );
     }
-    if (
-      options.expectedProjectRoot &&
-      !sameProjectRoot(options.expectedProjectRoot, response.projectRoot)
-    ) {
-      return unavailable(
-        'JAVA_PROJECT_METADATA_MISMATCH',
-        'Java Language Server returned metadata for a different project.',
-      );
-    }
 
-    const settingsMatchValidatedRoot =
-      !!settings &&
-      !!options.expectedProjectRoot &&
-      sameProjectRoot(options.expectedProjectRoot, response.projectRoot);
-    if (!settingsMatchValidatedRoot) {
-      const loaded = await loadSettings(response.projectRoot, token, options);
-      settings = loaded.settings;
-      if (loaded.issue) issues.push(loaded.issue);
-    } else if (preliminarySettingsIssue) {
-      issues.push(preliminarySettingsIssue);
+    let projectUri = response.projectRoot;
+    let hasVerifiedProjectLink = false;
+    if (expectedRoot && !sameProjectRoot(expectedRoot, response.projectRoot)) {
+      // Only a project scan may accept JDT's internal URI for the requested workspace folder.
+      const canVerifyLink =
+        options.projectAnalysis && !loaded && sameProjectRoot(queryUri, expectedRoot);
+      const linkedSettings = canVerifyLink
+        ? await loadSettings(queryUri, token, options, true)
+        : undefined;
+      if (
+        !linkedSettings ||
+        !sameProjectRoot(linkedSettings.linkedProjectUri, response.projectRoot)
+      ) {
+        return unavailable(
+          'JAVA_PROJECT_METADATA_MISMATCH',
+          'Java Language Server returned metadata for a different project.',
+        );
+      }
+      loaded = linkedSettings;
+      projectUri = uriOf(expectedRoot);
+      hasVerifiedProjectLink = true;
+    } else if (!loaded || !expectedRoot) {
+      loaded = await loadSettings(response.projectRoot, token, options);
     }
-    const projectSettings = settings ?? { sourceOutputs: [], sourceInventory: 'unknown' };
-
-    const projectRoot = pathOf(response.projectRoot);
+    if (loaded.issue) issues.push(loaded.issue);
+    const projectSettings = loaded.settings;
+    const projectRoot = pathOf(projectUri);
     const selectedSources = selectSources(
       projectSettings.sourceOutputs,
       resourcePath,
@@ -158,7 +166,7 @@ export async function lookupJavaProjectClasspath(
     }
 
     const classpath: ClasspathResult = {
-      projectRoot: response.projectRoot,
+      projectRoot: projectUri,
       runtimeClasspaths,
       targetResolutionRoots,
       sourcepaths,
@@ -170,6 +178,7 @@ export async function lookupJavaProjectClasspath(
             : 'empty'
           : projectSettings.sourceInventory,
     };
+    if (hasVerifiedProjectLink) classpath.hasVerifiedProjectLink = true;
     if (projectSettings.registeredSources && projectSettings.sourceInventory === 'known') {
       classpath.projectSourceInfo = getProjectSourceInfo(
         projectSettings.registeredSources,
@@ -199,9 +208,10 @@ async function loadSettings(
   uri: string,
   token: CancellationToken | undefined,
   options: ClasspathLookupOptions,
-): Promise<{ settings: ProjectSettings; issue?: AnalysisResolutionIssue }> {
+  includeLinkedProject = false,
+): Promise<SettingsLookup> {
   try {
-    const snapshot = await requestJavaProjectSettings(uri, token);
+    const snapshot = await requestJavaProjectSettings(uri, token, includeLinkedProject);
     throwIfCancelled(token);
     if (!snapshot || !record(snapshot.settings)) {
       return {
@@ -216,6 +226,7 @@ async function loadSettings(
     );
     return {
       settings: normalized.settings,
+      linkedProjectUri: snapshot.linkedProjectUri,
       ...(normalized.complete
         ? {}
         : {
