@@ -17,6 +17,7 @@ export type AnalysisRun = (
 
 export interface PlannedAnalysisUnit extends AnalysisExecutionUnit {
   selectionIndex: number;
+  selectionKind: AnalysisSelection['kind'];
   resource: Uri;
   settings: AnalysisSettings;
   diagnosticScope?: DiagnosticUpdateScope;

@@ -11,13 +11,13 @@ import { projectResultFromOutcome, type ProjectResult } from './projectResult';
 import { planAnalysis } from './analysisPlanner';
 import { NO_CLASS_TARGETS_CODE, NO_CLASS_TARGETS_MESSAGE } from '../workspace/analysisTargetCodes';
 
-export interface ProjectCleanupWarning {
+export interface ProjectAnalysisWarning {
   projectUri: string;
   warning: AnalysisWarning;
 }
 interface AnalysisExecutionContext {
   resolutionIssues: AnalysisResolutionIssue[];
-  cleanupWarnings?: ProjectCleanupWarning[];
+  projectWarnings?: ProjectAnalysisWarning[];
   diagnosticScope?: DiagnosticUpdateScope;
 }
 export interface AnalysisExecutionResult {
@@ -54,7 +54,7 @@ export async function executeAnalysisPlan(
     results: [],
     outcomes: [],
     cancelled: plan.cancelled,
-    context: { resolutionIssues: [...plan.resolutionIssues], cleanupWarnings: [] },
+    context: { resolutionIssues: [...plan.resolutionIssues], projectWarnings: [] },
   };
   if (plan.cancelled) {
     for (const problem of plan.problems.filter(
@@ -95,6 +95,22 @@ export async function executeAnalysisPlan(
       }
     }
     if (!outcome) throw new Error('Analysis plan has no unit or problem for its selection');
+    if (
+      unit?.selectionKind === 'project' &&
+      !outcome.failure &&
+      outcome.stats?.targetCount === 0 &&
+      outcome.findings.length === 0
+    ) {
+      outcome = {
+        ...outcome,
+        failure: {
+          kind: 'target',
+          level: 'warn',
+          code: NO_CLASS_TARGETS_CODE,
+          message: NO_CLASS_TARGETS_MESSAGE,
+        },
+      };
+    }
     result.outcomes.push({
       selectionIndex: item.selectionIndex,
       outcome,
@@ -102,7 +118,7 @@ export async function executeAnalysisPlan(
     });
     const project = projectResultFromOutcome(uri, outcome);
     result.results.push(project);
-    result.context.cleanupWarnings?.push(
+    result.context.projectWarnings?.push(
       ...(outcome.warnings ?? []).map((warning) => ({ projectUri: uri, warning })),
     );
     if (token?.isCancellationRequested || project.errorCode === 'ANALYSIS_CANCELLED') {

@@ -46,6 +46,7 @@ describe('analysis plan execution', () => {
     const other = vscode.Uri.file('/workspace/B.java') as any;
     const unit = (path: string): PlannedAnalysisUnit => ({
       selectionIndex: 0,
+      selectionKind: 'source',
       resource,
       settings: { effort: 'default' },
       inputs: [{ kind: 'source', path }],

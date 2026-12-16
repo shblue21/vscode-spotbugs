@@ -77,6 +77,7 @@ export async function planAnalysis(
       units.push({
         ...unit,
         selectionIndex,
+        selectionKind: selection.kind,
         resource,
         settings: settings[selectionIndex],
         inputs: unit.inputs.map((input) => ({ ...input })),

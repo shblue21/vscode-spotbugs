@@ -12,6 +12,7 @@ function analysisTarget(
   path: string,
   resource: any,
   options: {
+    kind?: 'source' | 'artifact';
     resolutionRoots?: string[];
     runtimeClasspaths?: string[];
     sourcepaths?: string[];
@@ -23,7 +24,7 @@ function analysisTarget(
     unit: {
       inputs: [
         {
-          kind: 'source' as const,
+          kind: options.kind ?? 'source',
           path,
           resolutionRoots: options.resolutionRoots,
           sourceOutputs: options.sourceOutputs,
@@ -302,7 +303,41 @@ describe('analysisService', () => {
     );
   });
 
-  it('aggregates backend cleanup warnings in workspace context without adding project result state', async () => {
+  it('skips only project selections when the runner resolves no targets', async () => {
+    const config = { getAnalysisSettings: () => ({ effort: 'default' }) } as any;
+    const project = vscode.Uri.file('/workspace/app') as any;
+    const resolve = (kind: 'source' | 'artifact') => ({
+      resolution: {
+        status: 'ok' as const,
+        target: analysisTarget(project.fsPath, project, { kind }),
+      },
+      issues: [],
+    });
+    resolverModule.resolveProjectAnalysisTargetDetailed = async () => resolve('source');
+    resolverModule.resolveFileAnalysisTargetDetailed = async (_uri, _token, kind) =>
+      resolve(kind ?? 'source');
+    vscode.commands.executeCommand = async () => [project.toString()];
+    spotbugsClient.runSpotBugsAnalysis = async () =>
+      JSON.stringify({ results: [], stats: { targetCount: 0 } });
+
+    const single = await service.analyzeFileDetailed(config, project, undefined, 'project');
+    assert.strictEqual(single.outcome.failure?.code, NO_CLASS_TARGETS_CODE);
+    assert.strictEqual(single.outcome.stats?.targetCount, 0);
+    assert.strictEqual(single.reportRuns[0].analysisStatus, 'skipped');
+
+    resolverModule.resolveProjectAnalysisTargetDetailed = async () => resolve('artifact');
+    const workspace = await service.analyzeWorkspaceFromProjectsDetailed(config, project, [
+      project.toString(),
+    ]);
+    assert.strictEqual(projectReportRun(workspace.results[0]).analysisStatus, 'skipped');
+
+    for (const kind of ['source', 'artifact'] as const) {
+      const direct = await service.analyzeFileDetailed(config, project, undefined, kind);
+      assert.strictEqual(direct.outcome.failure, undefined);
+    }
+  });
+
+  it('keeps project warnings in the workspace context without changing project results', async () => {
     resolverModule.resolveProjectAnalysisTargetDetailed = (async (projectUri) => ({
       resolution: {
         status: 'ok',
@@ -318,15 +353,14 @@ describe('analysisService', () => {
       },
       issues: [],
     })) as typeof resolverModule.resolveProjectAnalysisTargetDetailed;
+    const warnings = [
+      { code: 'PLUGIN_CLEANUP_FAILED', message: 'Could not delete plugin jar' },
+      { code: 'ANALYSIS_INCOMPLETE', message: 'Missing class' },
+    ];
     spotbugsClient.runSpotBugsAnalysis = (async () =>
       JSON.stringify({
         results: [],
-        warnings: [
-          {
-            code: 'PLUGIN_CLEANUP_FAILED',
-            message: 'Could not delete plugin jar',
-          },
-        ],
+        warnings,
         stats: {
           target: '/workspace/project-a/target/classes',
           durationMs: 4,
@@ -339,15 +373,10 @@ describe('analysisService', () => {
       ['file:///workspace/project-a'],
     );
 
-    assert.deepStrictEqual(result.context.cleanupWarnings, [
-      {
-        projectUri: 'file:///workspace/project-a',
-        warning: {
-          code: 'PLUGIN_CLEANUP_FAILED',
-          message: 'Could not delete plugin jar',
-        },
-      },
-    ]);
+    assert.deepStrictEqual(
+      result.context.projectWarnings,
+      warnings.map((warning) => ({ projectUri: 'file:///workspace/project-a', warning })),
+    );
     assert.deepStrictEqual(result.results, [
       {
         projectUri: 'file:///workspace/project-a',
@@ -551,6 +580,7 @@ describe('analysisService', () => {
         ],
         stats: {
           target: '/workspace/project-a/target/classes',
+          targetCount: 0,
           durationMs: 4,
           spotbugsVersion: '4.8.3',
         },

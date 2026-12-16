@@ -1,16 +1,17 @@
 import { l10n } from 'vscode';
+import { isIncompleteAnalysisWarning } from '../model/analysisErrors';
 import type { AnalysisNotice } from '../model/analysisOutcome';
 import type { AnalysisResolutionIssue } from '../lsp/javaLsOutcome';
 import { buildResolutionIssueNotices, dedupeNotices } from './analysisNotices';
 import type { ProjectResult } from '../services/projectResult';
-import type { ProjectCleanupWarning } from '../services/analysisService';
+import type { ProjectAnalysisWarning } from '../services/analysisService';
 import { NO_CLASS_TARGETS_CODE } from '../workspace/analysisTargetCodes';
 
 export function buildWorkspaceCompletionNotices(
   projectResults: ProjectResult[],
   findingCount: number,
   resolutionIssues: AnalysisResolutionIssue[] = [],
-  cleanupWarnings: ProjectCleanupWarning[] = [],
+  projectWarnings: ProjectAnalysisWarning[] = [],
 ): AnalysisNotice[] {
   const skippedCount = projectResults.filter(
     (result) => result.errorCode === NO_CLASS_TARGETS_CODE,
@@ -22,9 +23,9 @@ export function buildWorkspaceCompletionNotices(
   const hasTerminalFailure =
     (projectResults.length > 0 && skippedCount === projectResults.length) ||
     (failedCount > 0 && succeededCount === 0);
-  const cleanupWarningSentence = buildCleanupWarningSentence(cleanupWarnings);
-  const hasIncompleteAnalysisWarnings = cleanupWarnings.some(
-    ({ warning }) => warning.code === 'ANALYSIS_INCOMPLETE',
+  const projectWarningSentence = buildProjectWarningSentence(projectWarnings);
+  const hasIncompleteAnalysisWarnings = projectWarnings.some(({ warning }) =>
+    isIncompleteAnalysisWarning(warning),
   );
   const notices: AnalysisNotice[] = [];
 
@@ -43,7 +44,7 @@ export function buildWorkspaceCompletionNotices(
       message:
         l10n.t(
           'SpotBugs could not find compiled classes to analyze. Run a manual build, then try again.',
-        ) + cleanupWarningSentence,
+        ) + projectWarningSentence,
     });
   } else if (failedCount > 0) {
     const skippedSentence = skippedMessage ? ` ${skippedMessage}` : '';
@@ -53,7 +54,7 @@ export function buildWorkspaceCompletionNotices(
         message:
           l10n.t('SpotBugs: Workspace analysis failed. Failed projects: {0}.', failedCount) +
           `${skippedSentence} ${l10n.t('See the SpotBugs view for project errors.')}` +
-          cleanupWarningSentence,
+          projectWarningSentence,
       });
     } else {
       const successSummary =
@@ -66,7 +67,7 @@ export function buildWorkspaceCompletionNotices(
         message:
           l10n.t('SpotBugs: Analysis completed. Failed projects: {0}.', failedCount) +
           `${skippedSentence} ${successSummary}` +
-          cleanupWarningSentence,
+          projectWarningSentence,
       });
     }
   } else {
@@ -77,12 +78,12 @@ export function buildWorkspaceCompletionNotices(
           skippedMessage +
           ' ' +
           l10n.t('Run a manual build, then try again.') +
-          cleanupWarningSentence,
+          projectWarningSentence,
       });
     }
 
     notices.push({
-      level: cleanupWarningSentence.length > 0 && skippedCount === 0 ? 'warn' : 'info',
+      level: projectWarningSentence.length > 0 && skippedCount === 0 ? 'warn' : 'info',
       message:
         (findingCount === 0
           ? hasIncompleteAnalysisWarnings
@@ -93,7 +94,7 @@ export function buildWorkspaceCompletionNotices(
                 )
               : l10n.t('SpotBugs: Workspace analysis completed - No issues found.')
           : l10n.t('SpotBugs: Workspace analysis completed. Findings: {0}.', findingCount)) +
-        (skippedCount === 0 ? cleanupWarningSentence : ''),
+        (skippedCount === 0 ? projectWarningSentence : ''),
     });
   }
 
@@ -105,8 +106,8 @@ export function buildWorkspaceCompletionNotices(
   return dedupeNotices(notices);
 }
 
-function buildCleanupWarningSentence(cleanupWarnings: ProjectCleanupWarning[]): string {
-  const uniqueProjectCount = new Set(cleanupWarnings.map((warning) => warning.projectUri)).size;
+function buildProjectWarningSentence(projectWarnings: ProjectAnalysisWarning[]): string {
+  const uniqueProjectCount = new Set(projectWarnings.map((warning) => warning.projectUri)).size;
   if (uniqueProjectCount === 0) {
     return '';
   }

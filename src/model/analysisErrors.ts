@@ -1,4 +1,8 @@
-import { AnalysisError } from './analysisProtocol';
+import type { AnalysisError, AnalysisWarning } from './analysisProtocol';
+
+export function isIncompleteAnalysisWarning(warning: AnalysisWarning): boolean {
+  return warning.code === 'ANALYSIS_INCOMPLETE';
+}
 
 export function formatAnalysisErrors(errors: Pick<AnalysisError, 'code' | 'message'>[]): string {
   const formatted = errors.map((messageInfo) => {
