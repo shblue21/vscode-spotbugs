@@ -97,7 +97,7 @@ export class SpotBugsDiagnosticsManager {
   }
 
   replaceForScope(scope: DiagnosticUpdateScope, findings: Finding[]): void {
-    if (scope.kind === 'source-roots') {
+    if (scope.kind === 'source-roots' || scope.kind === 'project-output') {
       this.replaceProjectFindings(scope, findings);
       return;
     }
@@ -170,6 +170,7 @@ export class SpotBugsDiagnosticsManager {
     const projectKey = pathComparisonKey(scope.projectUri.fsPath);
     const projectKeys = new Set([projectKey]);
     const isSelectedInternal = (file: Uri) =>
+      scope.kind === 'source-roots' &&
       scope.uris.some((uri) => isUriInsideOrEqual(uri, file)) &&
       !scope.excludedUris?.some((uri) => isUriInsideOrEqual(uri, file));
     const { externalRoots } = scope;
@@ -190,14 +191,29 @@ export class SpotBugsDiagnosticsManager {
       projectKey,
     );
 
+    const isProjectOutput = scope.kind === 'project-output';
+    const hasUnresolvedFindings =
+      isProjectOutput &&
+      findings.some(({ location }) => location.sourceResolution === 'unresolved');
     for (const [key, entries] of this.findingsByFile) {
       const uri = Uri.parse(key);
       if (isSelectedInternal(uri)) {
         this.deletePublishedFile(key);
         continue;
       }
-      // A project still owns its old diagnostics after a source root moves or is removed.
-      if (externalRoots === undefined || isUriInsideOrEqual(scope.projectUri, uri)) continue;
+      if (isProjectOutput) {
+        if (!isSelectedExternal(uri)) continue;
+        const incoming = grouped.get(key);
+        // An unresolved finding or a missing line is not evidence that a warning was fixed.
+        if (!incoming && hasUnresolvedFindings) continue;
+        if (incoming && incoming.entries.length === 0) {
+          grouped.delete(key);
+          continue;
+        }
+      } else {
+        // A project still owns its old diagnostics after a source root moves or is removed.
+        if (externalRoots === undefined || isUriInsideOrEqual(scope.projectUri, uri)) continue;
+      }
 
       this.mergeProjectFindings(key, entries, grouped, projectKeys);
     }
