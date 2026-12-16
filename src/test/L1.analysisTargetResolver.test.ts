@@ -285,6 +285,65 @@ describe('analysisTargetResolver', () => {
     }
   });
 
+  it('keeps test bytecode out of project fallbacks without blocking an empty test subtree', async () => {
+    const vscode = installVscodeMock();
+    const { createTargetResolver } =
+      require('../workspace/analysisTargetResolver') as typeof import('../workspace/analysisTargetResolver');
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'spotbugs-runtime-'));
+    const project = vscode.Uri.file(root) as unknown as Uri;
+    const bin = path.join(root, 'bin');
+    const tests = path.join(bin, 'test');
+    const production = path.join(bin, 'production');
+    const generated = path.join(bin, 'generated');
+    const other = path.join(root, 'classes');
+    const classpath = {
+      sourceSelection: 'empty' as const,
+      projectRoot: project.toString(),
+      runtimeClasspaths: [],
+      targetResolutionRoots: [] as string[],
+      sourcepaths: [],
+      projectSourceInfo: {
+        hasRuntimeSources: true,
+        runtimeOnlyOutputs: [production, generated],
+        testOnlyOutputs: [tests],
+      },
+    };
+    const resolver = createTargetResolver({
+      getClasspathsOutcome: async () => ({ status: 'resolved', classpath, issues: [] }),
+    });
+    const resolve = async () => {
+      const { resolution } = await resolver.resolveProjectAnalysisTargetDetailed(project, project);
+      return resolution.status === 'ok' ? resolution.target.unit.inputs[0].path : resolution.status;
+    };
+    try {
+      fs.mkdirSync(tests, { recursive: true });
+      fs.writeFileSync(path.join(bin, 'Runtime.class'), '');
+      assert.strictEqual(await resolve(), bin);
+
+      fs.writeFileSync(path.join(tests, 'Check.class'), '');
+      assert.strictEqual(await resolve(), 'no-class-targets');
+
+      fs.mkdirSync(production);
+      fs.writeFileSync(path.join(production, 'Shared.class'), '');
+      assert.strictEqual(await resolve(), production);
+
+      fs.mkdirSync(generated);
+      fs.writeFileSync(path.join(generated, 'Generated.class'), '');
+      assert.strictEqual(await resolve(), 'no-class-targets');
+      fs.rmSync(generated, { recursive: true });
+
+      fs.mkdirSync(other);
+      fs.writeFileSync(path.join(other, 'Api.jar'), '');
+      assert.strictEqual(await resolve(), other);
+
+      // The restriction applies only to fallback candidates, never a declared runtime output.
+      classpath.targetResolutionRoots = [bin];
+      assert.strictEqual(await resolve(), bin);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it('uses a Java LS-declared external output when the default is empty', async () => {
     const vscode = installVscodeMock();
     const workspaceOutput = '/external/custom-main-output';

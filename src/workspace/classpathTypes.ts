@@ -11,6 +11,12 @@ export interface SharedOutputSource {
   nestedSourceRoots: string[];
 }
 
+export interface ProjectSourceInfo {
+  hasRuntimeSources: boolean;
+  runtimeOnlyOutputs: string[];
+  testOnlyOutputs: string[];
+}
+
 export interface ClasspathResult {
   projectRoot: string;
   runtimeClasspaths: string[];
@@ -18,6 +24,8 @@ export interface ClasspathResult {
   sourcepaths: string[];
   sourceOutputs?: Record<string, string>;
   sharedSources?: SharedOutputSource[];
+  /** Runtime and test output information derived from all registered source roots. */
+  projectSourceInfo?: ProjectSourceInfo;
   /** Distinguishes unavailable source metadata from a confirmed empty scope. */
   sourceSelection: SourceSelection;
 }
