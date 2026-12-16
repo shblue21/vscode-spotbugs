@@ -96,7 +96,7 @@ export async function executeAnalysisPlan(
     }
     if (!outcome) throw new Error('Analysis plan has no unit or problem for its selection');
     if (
-      unit?.selectionKind === 'project' &&
+      unit?.skipIfNoClassTargetsMessage !== undefined &&
       !outcome.failure &&
       outcome.stats?.targetCount === 0 &&
       outcome.findings.length === 0
@@ -107,7 +107,7 @@ export async function executeAnalysisPlan(
           kind: 'target',
           level: 'warn',
           code: NO_CLASS_TARGETS_CODE,
-          message: NO_CLASS_TARGETS_MESSAGE,
+          message: unit.skipIfNoClassTargetsMessage,
         },
       };
     }

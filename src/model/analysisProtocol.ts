@@ -1,6 +1,7 @@
 import type { DetectorOverrides } from '../services/pluginConfiguration';
-import { Bug } from './bug';
+import type { AnalysisInputKind } from './analysisExecutionUnit';
 import type { AnalysisReportSummary } from './analysisReport';
+import type { Bug } from './bug';
 
 export interface AnalysisPlugin {
   path: string;
@@ -8,7 +9,7 @@ export interface AnalysisPlugin {
 }
 
 export interface AnalysisRequestPayload {
-  inputs: Array<{ kind: 'source' | 'artifact'; path: string; nestedSourceRoots?: string[] }>;
+  inputs: Array<{ kind: AnalysisInputKind; path: string; nestedSourceRoots?: string[] }>;
   effort: string;
   minimumConfidence?: 'high' | 'medium' | 'low';
   targetResolutionRoots?: string[] | null;

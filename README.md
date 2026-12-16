@@ -42,7 +42,7 @@ Run [SpotBugs](https://spotbugs.github.io/) on Java projects in VS Code.
 3. Save your changes and run **Analyze SpotBugs Workspace** from the Command Palette.
 4. Open **SpotBugs** in the Activity Bar. Select a finding to see its details and the affected code. If SpotBugs can't identify a unique source file, you can still inspect the finding, but you can't jump to its source.
 
-SpotBugs checks compiled Java classes. Workspace and project analysis build through the Java extension. For individual sources or artifacts, build your changes first.
+SpotBugs checks compiled Java classes. Workspace and project analysis build through the Java extension. For individual sources or artifacts, build your changes first. If none of the classes in a Java file match its filename, build the project with the Java extension before analyzing that file.
 
 ## Commands
 

@@ -12,9 +12,9 @@ import com.google.gson.Gson;
 import com.spotbugs.vscode.runner.api.CommandResponse;
 import com.spotbugs.vscode.runner.internal.command.AbstractCommandAction;
 import com.spotbugs.vscode.runner.internal.command.PluginInventoryAction;
-import com.spotbugs.vscode.runner.internal.command.RunAnalysisAction;
 import com.spotbugs.vscode.runner.internal.command.ProjectSettingsAction;
 import com.spotbugs.vscode.runner.internal.command.ResolveProjectSourcesAction;
+import com.spotbugs.vscode.runner.internal.command.RunAnalysisAction;
 
 public class DelegateCommandHandler implements IDelegateCommandHandler {
 
@@ -41,8 +41,8 @@ public class DelegateCommandHandler implements IDelegateCommandHandler {
 
     private Map<String, AbstractCommandAction> initialiseActions() {
         Map<String, AbstractCommandAction> map = new HashMap<>();
-        register(map, new RunAnalysisAction(com.spotbugs.vscode.runner.internal.AnalysisInput.Kind.SOURCE));
-        register(map, new RunAnalysisAction(com.spotbugs.vscode.runner.internal.AnalysisInput.Kind.ARTIFACT));
+        register(map, new RunAnalysisAction(RunAnalysisAction.Command.SOURCES));
+        register(map, new RunAnalysisAction(RunAnalysisAction.Command.ARTIFACTS));
         register(map, new PluginInventoryAction());
         register(map, new ProjectSettingsAction());
         register(map, new ResolveProjectSourcesAction());

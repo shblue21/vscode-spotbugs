@@ -1,6 +1,19 @@
 import * as assert from 'assert';
-import { installVscodeMock, resetVscodeMock } from './helpers/mockVscode';
+import { buildAnalysisRequestPayload } from '../lsp/analysisRequestBuilder';
 import type { AnalysisRequest } from '../model/analysisProtocol';
+import { installVscodeMock, resetVscodeMock } from './helpers/mockVscode';
+
+function setupCommandRecorder() {
+  const calls: unknown[][] = [];
+  const vscode = resetVscodeMock();
+  vscode.commands.executeCommand = async (...args: unknown[]) => {
+    calls.push(args);
+    return 'response';
+  };
+  const { runSpotBugsAnalysis } =
+    require('../lsp/spotbugsClient') as typeof import('../lsp/spotbugsClient');
+  return { calls, runSpotBugsAnalysis };
+}
 
 describe('analysis command boundaries', () => {
   beforeEach(() => {
@@ -10,17 +23,7 @@ describe('analysis command boundaries', () => {
 
   for (const kind of ['source', 'artifact'] as const) {
     it(`routes all ${kind} inputs in one request without changing the payload`, async () => {
-      const calls: unknown[][] = [];
-      resetVscodeMock({
-        commands: {
-          executeCommand: async (...args: unknown[]) => {
-            calls.push(args);
-            return 'response';
-          },
-        } as any,
-      });
-      const { runSpotBugsAnalysis } =
-        require('../lsp/spotbugsClient') as typeof import('../lsp/spotbugsClient');
+      const { calls, runSpotBugsAnalysis } = setupCommandRecorder();
       const token = { isCancellationRequested: false } as any;
       const request: AnalysisRequest = {
         targetPath: '/display/project',
@@ -76,6 +79,36 @@ describe('analysis command boundaries', () => {
       ]);
     });
   }
+
+  it('serializes a single compilation unit and sends it only to the source command', async () => {
+    const { calls, runSpotBugsAnalysis } = setupCommandRecorder();
+    const targetPath = '/src/Definitions.java';
+    const input = { kind: 'compilation-unit', path: targetPath } as const;
+    const payload = buildAnalysisRequestPayload(
+      { effort: 'default' },
+      {
+        inputs: [input],
+        environment: {},
+        targetSourceRoots: ['/src'],
+        sourceLookup: {},
+      },
+    );
+    await runSpotBugsAnalysis({ targetPath, payload });
+    assert.strictEqual(calls[0][1], 'java.spotbugs.analyzeSources');
+    assert.deepStrictEqual(JSON.parse(calls[0][3] as string).inputs, [input]);
+
+    for (const inputs of [
+      [input, input],
+      [{ ...input, path: '/src' }],
+      [{ ...input, nestedSourceRoots: ['/src/nested'] }],
+    ]) {
+      await assert.rejects(
+        runSpotBugsAnalysis({ targetPath, payload: { ...payload, inputs } }),
+        /one Java file/,
+      );
+    }
+    assert.strictEqual(calls.length, 1);
+  });
 
   it('rejects empty and mixed units before dispatch instead of splitting or using the first input', async () => {
     let calls = 0;
