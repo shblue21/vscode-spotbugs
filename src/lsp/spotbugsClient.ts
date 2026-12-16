@@ -1,7 +1,7 @@
 import type { CancellationToken } from 'vscode';
-import { executeWorkspaceCommand } from './javaLsGateway';
 import { SpotBugsLSCommands } from '../constants/commands';
-import { AnalysisRequest } from '../model/analysisProtocol';
+import type { AnalysisRequest } from '../model/analysisProtocol';
+import { executeWorkspaceCommand } from './javaLsGateway';
 
 export async function runSpotBugsAnalysis(
   request: AnalysisRequest,
@@ -12,15 +12,23 @@ export async function runSpotBugsAnalysis(
   if (
     !Array.isArray(inputs) ||
     inputs.length === 0 ||
-    (kind !== 'source' && kind !== 'artifact') ||
+    (kind !== 'source' && kind !== 'artifact' && kind !== 'compilation-unit') ||
     inputs.some((input) => input?.kind !== kind)
   ) {
     throw new Error(
       'Analysis requires non-empty inputs of one kind; mixed inputs cannot be split automatically.',
     );
   }
+  if (
+    kind === 'compilation-unit' &&
+    (inputs.length !== 1 ||
+      !inputs[0].path.toLowerCase().endsWith('.java') ||
+      inputs[0].nestedSourceRoots?.length)
+  ) {
+    throw new Error('A compilation unit requires one Java file without nested source roots.');
+  }
   return executeWorkspaceCommand<string>(
-    kind === 'source' ? SpotBugsLSCommands.ANALYZE_SOURCES : SpotBugsLSCommands.ANALYZE_ARTIFACTS,
+    kind === 'artifact' ? SpotBugsLSCommands.ANALYZE_ARTIFACTS : SpotBugsLSCommands.ANALYZE_SOURCES,
     request.targetPath,
     JSON.stringify(request.payload),
     ...(token ? [token] : []),

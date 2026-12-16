@@ -4,14 +4,20 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertTrue;
 
 import java.io.File;
+import java.io.IOException;
+import java.lang.reflect.Proxy;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
-import java.util.List;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CancellationException;
 
 import org.apache.bcel.Const;
 import org.apache.bcel.generic.ClassGen;
+import org.eclipse.jdt.core.ICompilationUnit;
+import org.eclipse.jdt.core.IType;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
@@ -129,7 +135,7 @@ public class SourceInputMaterializerTest {
         Map<String, Integer> reads = new LinkedHashMap<>();
         SourceInputMaterializer materializer = new SourceInputMaterializer() {
             @Override
-            String readSourceFile(File file) throws java.io.IOException {
+            String readSourceFile(File file) throws IOException {
                 reads.merge(file.getName(), 1, Integer::sum);
                 return super.readSourceFile(file);
             }
@@ -163,7 +169,7 @@ public class SourceInputMaterializerTest {
         SourceInputMaterializer materializer = new SourceInputMaterializer() {
             boolean first = true;
             @Override
-            String readSourceFile(File file) throws java.io.IOException {
+            String readSourceFile(File file) throws IOException {
                 if (first) { first = false; monitor.setCanceled(true); }
                 return super.readSourceFile(file);
             }
@@ -172,7 +178,7 @@ public class SourceInputMaterializerTest {
             materializer.resolveTargets(new String[] { source.getAbsolutePath() },
                     Collections.singletonList(out), Collections.singletonList(root.getAbsolutePath()), monitor);
             org.junit.Assert.fail("Expected cancellation");
-        } catch (java.util.concurrent.CancellationException expected) {
+        } catch (CancellationException expected) {
             monitor.setCanceled(false);
         }
         assertEquals(Collections.singletonList(target.getAbsolutePath()), materializer.resolveTargets(
@@ -188,6 +194,65 @@ public class SourceInputMaterializerTest {
         File file = new File(parent, className.substring(className.lastIndexOf('.') + 1) + ".class");
         generated.getJavaClass().dump(file.getAbsolutePath());
         return file;
+    }
+
+    @Test
+    public void compilationUnitRejectsTheWholeSetWhenAnotherSourceReusesAnOutputPath() throws Exception {
+        File output = temporaryFolder.newFolder("classes").getCanonicalFile();
+        File keep = writeClass(output, "Keep", "Definitions.java");
+        File moved = writeClass(output, "Broken", "Definitions.java");
+        var generated = List.of(keep.toPath(), moved.toPath());
+        var materializer = new CompilationUnitInputMaterializer();
+        IType keepType = stubType("Keep", null);
+        IType brokenType = stubType("Broken", null);
+        ICompilationUnit unit = stubCompilationUnit(keepType, brokenType);
+        assertEquals(sortedPaths(keep, moved),
+                materializer.verifiedTargets(unit, "Definitions.java", output.toPath(), generated, null));
+
+        // A move between two Definitions.java files keeps the same SourceFile attribute.
+        assertTrue(materializer.verifiedTargets(stubCompilationUnit(keepType), "Definitions.java",
+                output.toPath(), generated, null).isEmpty());
+
+        writeClass(output, "Broken", "Other.java");
+        assertTrue(materializer.verifiedTargets(unit, "Definitions.java", output.toPath(), generated, null).isEmpty());
+        writeClassWithoutSource(output, "Broken");
+        assertTrue(materializer.verifiedTargets(unit, "Definitions.java", output.toPath(), generated, null).isEmpty());
+    }
+
+    @Test
+    public void compilationUnitRejectsMissingMemberClassEvenWhenTopLevelClassExists() throws Exception {
+        File output = temporaryFolder.newFolder("classes").getCanonicalFile();
+        File holder = writeClass(output, "Holder", "Definitions.java");
+        var generated = List.of(holder.toPath());
+        var materializer = new CompilationUnitInputMaterializer();
+        IType owner = stubType("Holder", null);
+        IType member = stubType("Holder$Helper", owner);
+        assertEquals(List.of(holder.getPath()), materializer.verifiedTargets(
+                stubCompilationUnit(owner), "Definitions.java", output.toPath(), generated, null));
+        assertTrue("Missing Holder$Helper.class must skip the entire unit", materializer.verifiedTargets(
+                stubCompilationUnit(owner, member), "Definitions.java", output.toPath(), generated, null).isEmpty());
+    }
+
+    private static ICompilationUnit stubCompilationUnit(IType... types) {
+        return (ICompilationUnit) Proxy.newProxyInstance(ICompilationUnit.class.getClassLoader(),
+                new Class<?>[] { ICompilationUnit.class }, (proxy, method, args) -> {
+                    if ("getAllTypes".equals(method.getName())) return types;
+                    if ("getTypes".equals(method.getName())) {
+                        return Arrays.stream(types)
+                                .filter(type -> type.getDeclaringType() == null)
+                                .toArray(IType[]::new);
+                    }
+                    throw new AssertionError(method);
+                });
+    }
+
+    private static IType stubType(String name, IType owner) {
+        return (IType) Proxy.newProxyInstance(IType.class.getClassLoader(), new Class<?>[] { IType.class },
+                (proxy, method, args) -> {
+                    if ("getFullyQualifiedName".equals(method.getName())) return name;
+                    if ("getDeclaringType".equals(method.getName())) return owner;
+                    throw new AssertionError(method);
+                });
     }
 
     @Test
@@ -219,7 +284,7 @@ public class SourceInputMaterializerTest {
         SourceInputMaterializer materializer = new SourceInputMaterializer();
         for (File selected : new File[] { sourceDir, sourceFile }) {
             assertEquals(sortedPaths(first, helper), sorted(materializer.resolveTargets(
-                    new String[] { selected.getAbsolutePath() }, java.util.Arrays.asList(wrong, correct),
+                    new String[] { selected.getAbsolutePath() }, Arrays.asList(wrong, correct),
                     Collections.singletonList(sourceRoot.getAbsolutePath()), mapping, null)));
         }
     }

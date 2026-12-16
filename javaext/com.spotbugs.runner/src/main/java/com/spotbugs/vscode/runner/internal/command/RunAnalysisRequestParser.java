@@ -1,14 +1,15 @@
 package com.spotbugs.vscode.runner.internal.command;
 
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Locale;
+
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
-import com.spotbugs.vscode.runner.internal.AnalysisInput;
-import java.util.ArrayList;
-import java.util.List;
-
 import com.spotbugs.vscode.runner.api.ConfigError;
 import com.spotbugs.vscode.runner.api.ConfigSchema;
+import com.spotbugs.vscode.runner.internal.AnalysisInput;
 import com.spotbugs.vscode.runner.internal.config.ConfigParseResult;
 import com.spotbugs.vscode.runner.internal.config.ConfigParser;
 import com.spotbugs.vscode.runner.internal.config.ConfigValidationResult;
@@ -49,26 +50,39 @@ final class RunAnalysisRequestParser {
     private AnalysisInput[] parseInputs(String json) throws AbstractCommandAction.CommandActionException {
         try {
             JsonElement inputs = JsonParser.parseString(json).getAsJsonObject().get("inputs");
-            if (inputs == null || !inputs.isJsonArray() || inputs.getAsJsonArray().size() == 0) throw new IllegalArgumentException();
+            if (inputs == null || !inputs.isJsonArray() || inputs.getAsJsonArray().size() == 0) {
+                throw new IllegalArgumentException();
+            }
             List<AnalysisInput> result = new ArrayList<>();
             for (JsonElement element : inputs.getAsJsonArray()) {
                 JsonObject input = element.getAsJsonObject();
                 if (!input.get("path").isJsonPrimitive() || !input.get("path").getAsJsonPrimitive().isString()
-                        || !input.get("kind").isJsonPrimitive() || !input.get("kind").getAsJsonPrimitive().isString()) throw new IllegalArgumentException();
+                        || !input.get("kind").isJsonPrimitive() || !input.get("kind").getAsJsonPrimitive().isString()) {
+                    throw new IllegalArgumentException();
+                }
                 String kindName = input.get("kind").getAsString();
+                String path = input.get("path").getAsString();
+                List<String> nestedRoots = parseNestedSourceRoots(input);
                 AnalysisInput.Kind kind;
                 if (kindName.equals("source")) {
                     kind = AnalysisInput.Kind.SOURCE;
                 } else if (kindName.equals("artifact")) {
                     kind = AnalysisInput.Kind.ARTIFACT;
+                } else if (kindName.equals("compilation-unit")) {
+                    if (!path.toLowerCase(Locale.ROOT).endsWith(".java") || !nestedRoots.isEmpty()) {
+                        throw new AbstractCommandAction.CommandActionException("INVALID_ARGUMENT",
+                                "A compilation unit requires a Java file without nested source roots");
+                    }
+                    kind = AnalysisInput.Kind.COMPILATION_UNIT;
                 } else {
                     throw new IllegalArgumentException();
                 }
-                result.add(new AnalysisInput(kind, input.get("path").getAsString(), parseNestedSourceRoots(input)));
+                result.add(new AnalysisInput(kind, path, nestedRoots));
             }
             return result.toArray(new AnalysisInput[0]);
         } catch (RuntimeException error) {
-            throw new AbstractCommandAction.CommandActionException("INVALID_ARGUMENT", "Analysis requires non-empty inputs with source/artifact kind and path");
+            throw new AbstractCommandAction.CommandActionException("INVALID_ARGUMENT",
+                    "Analysis requires non-empty inputs with a valid kind and path");
         }
     }
 

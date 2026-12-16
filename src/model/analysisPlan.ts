@@ -17,7 +17,8 @@ export type AnalysisRun = (
 
 export interface PlannedAnalysisUnit extends AnalysisExecutionUnit {
   selectionIndex: number;
-  selectionKind: AnalysisSelection['kind'];
+  /** When set, skip a run that resolves zero classes and report this message. */
+  skipIfNoClassTargetsMessage?: string;
   resource: Uri;
   settings: AnalysisSettings;
   diagnosticScope?: DiagnosticUpdateScope;

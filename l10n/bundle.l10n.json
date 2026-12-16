@@ -181,6 +181,7 @@
   "Configure SpotBugs detectors": "Configure SpotBugs detectors",
   "Analysis cancelled": "Analysis cancelled",
   "Could not register the suppression file {0} in the filter settings. The file has been kept. Resolve the settings error and retry the same selection, or add the file from the Filters view. Details: {1}": "Could not register the suppression file {0} in the filter settings. The file has been kept. Resolve the settings error and retry the same selection, or add the file from the Filters view. Details: {1}",
+  "SpotBugs could not verify the compiled classes for this file. Save the file and rebuild the project with the Java extension.": "SpotBugs could not verify the compiled classes for this file. Save the file and rebuild the project with the Java extension.",
   "SpotBugs could not find compiled classes to analyze. Run a manual build, then try again.": "SpotBugs could not find compiled classes to analyze. Run a manual build, then try again.",
   "Skipped {0} of {1} projects because no compiled classes were found.": "Skipped {0} of {1} projects because no compiled classes were found.",
   "SpotBugs: Workspace analysis failed. Failed projects: {0}.": "SpotBugs: Workspace analysis failed. Failed projects: {0}.",

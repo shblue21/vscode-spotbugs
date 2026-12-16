@@ -1,4 +1,4 @@
-import { Uri, type CancellationToken } from 'vscode';
+import { l10n, Uri, type CancellationToken } from 'vscode';
 import type { Config } from '../core/config';
 import type { AnalysisExecutionUnit } from '../model/analysisExecutionUnit';
 import type {
@@ -8,13 +8,14 @@ import type {
   PlannedAnalysisUnit,
 } from '../model/analysisPlan';
 import type { DiagnosticUpdateScope, ProjectDiagnosticScope } from '../model/diagnosticScope';
-import { createAnalysisFailureOutcome } from './analysisExecution';
+import { NO_CLASS_TARGETS_MESSAGE } from '../workspace/analysisTargetCodes';
 import { getProjectRootPaths } from '../workspace/projectDiscovery';
 import { isPathInsideOrEqual, samePath } from '../workspace/pathIdentity';
 import {
   resolveFileAnalysisTargetDetailed,
   resolveProjectAnalysisTargetDetailed,
 } from '../workspace/analysisTargetResolver';
+import { createAnalysisFailureOutcome } from './analysisExecution';
 
 /** Resolve selections once; settings and result scopes travel with the plan. */
 export async function planAnalysis(
@@ -77,10 +78,18 @@ export async function planAnalysis(
         // Workspace diagnostics are refreshed together after analysis.
         diagnosticScope = undefined;
       }
+      let skipIfNoClassTargetsMessage: string | undefined;
+      if (selection.kind === 'project') {
+        skipIfNoClassTargetsMessage = NO_CLASS_TARGETS_MESSAGE;
+      } else if (unit.inputs[0]?.kind === 'compilation-unit') {
+        skipIfNoClassTargetsMessage = l10n.t(
+          'SpotBugs could not verify the compiled classes for this file. Save the file and rebuild the project with the Java extension.',
+        );
+      }
       units.push({
         ...unit,
         selectionIndex,
-        selectionKind: selection.kind,
+        skipIfNoClassTargetsMessage,
         resource,
         settings: settings[selectionIndex],
         inputs: unit.inputs.map((input) => ({ ...input })),

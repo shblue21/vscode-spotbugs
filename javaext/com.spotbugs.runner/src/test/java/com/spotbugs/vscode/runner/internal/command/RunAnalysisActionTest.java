@@ -5,6 +5,7 @@ import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
 import java.util.Collections;
+import java.util.Locale;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import org.eclipse.core.runtime.IProgressMonitor;
@@ -21,10 +22,10 @@ import com.google.gson.JsonParser;
 import com.spotbugs.vscode.runner.api.AnalysisReportSummary;
 import com.spotbugs.vscode.runner.api.BugInfo;
 import com.spotbugs.vscode.runner.api.CommandWarning;
-import com.spotbugs.vscode.runner.internal.AnalyzerService;
-import com.spotbugs.vscode.runner.internal.config.AnalysisConfig;
 import com.spotbugs.vscode.runner.internal.AnalysisInput;
+import com.spotbugs.vscode.runner.internal.AnalyzerService;
 import com.spotbugs.vscode.runner.internal.SpotBugsAnalysisResult;
+import com.spotbugs.vscode.runner.internal.config.AnalysisConfig;
 
 @RunWith(Parameterized.class)
 public class RunAnalysisActionTest {
@@ -33,20 +34,26 @@ public class RunAnalysisActionTest {
     public TemporaryFolder temporary = new TemporaryFolder();
 
     @Parameterized.Parameters(name = "{0}")
-    public static Object[] inputKinds() {
-        return AnalysisInput.Kind.values();
+    public static Object[][] commands() {
+        return new Object[][] {
+            {RunAnalysisAction.Command.SOURCES, AnalysisInput.Kind.SOURCE, "java.spotbugs.analyzeSources"},
+            {RunAnalysisAction.Command.ARTIFACTS, AnalysisInput.Kind.ARTIFACT, "java.spotbugs.analyzeArtifacts"}
+        };
     }
 
+    private final RunAnalysisAction.Command command;
     private final AnalysisInput.Kind inputKind;
+    private final String expectedId;
 
-    public RunAnalysisActionTest(AnalysisInput.Kind inputKind) {
+    public RunAnalysisActionTest(RunAnalysisAction.Command command, AnalysisInput.Kind inputKind, String expectedId) {
+        this.command = command;
         this.inputKind = inputKind;
+        this.expectedId = expectedId;
     }
-
 
     @Test
     public void executeWrapsAnalyzerFailuresWithRootCauseAsAnalysisFailedEnvelope() throws Exception {
-        RunAnalysisAction action = new RunAnalysisAction(inputKind, config -> new AnalyzerService(config) {
+        RunAnalysisAction action = new RunAnalysisAction(command, config -> new AnalyzerService(config) {
             @Override
             public SpotBugsAnalysisResult analyzeToBugsWithWarnings(IProgressMonitor monitor, boolean includeBaselineXml, AnalysisInput[] inputs) {
                 throw new RuntimeException("outer", new IllegalStateException("inner"));
@@ -74,7 +81,7 @@ public class RunAnalysisActionTest {
 
     @Test
     public void executeWrapsLinkageErrorsAsAnalysisFailedEnvelope() {
-        RunAnalysisAction action = new RunAnalysisAction(inputKind, config -> new AnalyzerService(config) {
+        RunAnalysisAction action = new RunAnalysisAction(command, config -> new AnalyzerService(config) {
             @Override
             public SpotBugsAnalysisResult analyzeToBugsWithWarnings(IProgressMonitor monitor, boolean includeBaselineXml, AnalysisInput[] inputs) {
                 throw new NoClassDefFoundError("missing detector dependency");
@@ -94,7 +101,7 @@ public class RunAnalysisActionTest {
 
     @Test
     public void executeReportsFindingsAndReportMetadata() {
-        RunAnalysisAction action = new RunAnalysisAction(inputKind, config -> new AnalyzerService(config) {
+        RunAnalysisAction action = new RunAnalysisAction(command, config -> new AnalyzerService(config) {
             @Override
             public SpotBugsAnalysisResult analyzeToBugsWithWarnings(IProgressMonitor monitor,
                     boolean includeBaselineXml, AnalysisInput[] inputs) {
@@ -127,7 +134,7 @@ public class RunAnalysisActionTest {
 
     @Test
     public void executeSerializesWarningsFromSuccessfulAnalysis() {
-        RunAnalysisAction action = new RunAnalysisAction(inputKind, config -> new AnalyzerService(config) {
+        RunAnalysisAction action = new RunAnalysisAction(command, config -> new AnalyzerService(config) {
             @Override
             public SpotBugsAnalysisResult analyzeToBugsWithWarnings(IProgressMonitor monitor, boolean includeBaselineXml, AnalysisInput[] inputs) {
                 return new SpotBugsAnalysisResult(
@@ -155,7 +162,7 @@ public class RunAnalysisActionTest {
     @Test
     public void executeReturnsInvalidArgumentForMissingEmptyOrNonStringTargetPath() {
         AtomicInteger analyzerCreations = new AtomicInteger(0);
-        RunAnalysisAction action = new RunAnalysisAction(inputKind, config -> {
+        RunAnalysisAction action = new RunAnalysisAction(command, config -> {
             analyzerCreations.incrementAndGet();
             return emptyAnalyzer(config);
         });
@@ -176,7 +183,7 @@ public class RunAnalysisActionTest {
     @Test
     public void executeReturnsConfigParseErrorsWithoutInvokingAnalyzer() {
         AtomicInteger analyzerCreations = new AtomicInteger(0);
-        RunAnalysisAction action = new RunAnalysisAction(inputKind, config -> {
+        RunAnalysisAction action = new RunAnalysisAction(command, config -> {
             analyzerCreations.incrementAndGet();
             return emptyAnalyzer(config);
         });
@@ -193,7 +200,7 @@ public class RunAnalysisActionTest {
     @Test
     public void executeReturnsCancelledEnvelopeWhenMonitorIsCancelledAfterAnalyzerReturns() {
         NullProgressMonitor monitor = new NullProgressMonitor();
-        RunAnalysisAction action = new RunAnalysisAction(inputKind, config -> new AnalyzerService(config) {
+        RunAnalysisAction action = new RunAnalysisAction(command, config -> new AnalyzerService(config) {
             @Override
             public SpotBugsAnalysisResult analyzeToBugsWithWarnings(IProgressMonitor progressMonitor, boolean includeBaselineXml, AnalysisInput[] inputs) {
                 progressMonitor.setCanceled(true);
@@ -215,7 +222,7 @@ public class RunAnalysisActionTest {
         NullProgressMonitor monitor = new NullProgressMonitor();
         monitor.setCanceled(true);
         AtomicInteger analyzerCreations = new AtomicInteger(0);
-        RunAnalysisAction action = new RunAnalysisAction(inputKind, config -> {
+        RunAnalysisAction action = new RunAnalysisAction(command, config -> {
             analyzerCreations.incrementAndGet();
             return emptyAnalyzer(config);
         });
@@ -229,7 +236,7 @@ public class RunAnalysisActionTest {
 
     @Test
     public void executeReportsAllCurrentStatsKeysAndCounts() throws Exception {
-        RunAnalysisAction action = new RunAnalysisAction(inputKind, CountingAnalyzerService::new);
+        RunAnalysisAction action = new RunAnalysisAction(command, CountingAnalyzerService::new);
         JsonObject request = validRequest("/workspace/build/classes");
         request.add("targetResolutionRoots", JsonParser.parseString(
                 "[\"/workspace/out-a\",\"/workspace/out-b\",\"/workspace/out-c\"]"));
@@ -261,16 +268,60 @@ public class RunAnalysisActionTest {
     }
 
     @Test
-    public void commandIdMatchesItsAcceptedKind() {
-        RunAnalysisAction action = new RunAnalysisAction(inputKind);
-        assertEquals(inputKind == AnalysisInput.Kind.SOURCE
-                ? "java.spotbugs.analyzeSources" : "java.spotbugs.analyzeArtifacts", action.id());
+    public void commandUsesRegisteredId() {
+        RunAnalysisAction action = new RunAnalysisAction(command);
+        assertEquals(expectedId, action.id());
+    }
+
+    @Test
+    public void onlyTheSourceCommandAcceptsOneStandaloneCompilationUnit() {
+        AtomicInteger creations = new AtomicInteger();
+        RunAnalysisAction action = new RunAnalysisAction(command, config -> {
+            creations.incrementAndGet();
+            return emptyAnalyzer(config);
+        });
+        String path = "/src/Definitions.java";
+        JsonObject request = compilationUnitRequest(path);
+        JsonObject response = execute(action, path, request.toString());
+        if (command == RunAnalysisAction.Command.SOURCES) {
+            assertEquals(1, creations.get());
+            assertEquals(0, response.getAsJsonArray("errors").size());
+        } else {
+            assertEquals(0, creations.get());
+            assertEquals("INVALID_ARGUMENT", firstError(response).get("code").getAsString());
+        }
+
+        int creationsBeforeInvalidRequests = creations.get();
+        for (String kind : new String[] {"source", "artifact", "compilation-unit"}) {
+            JsonObject multiple = compilationUnitRequest(path, path);
+            multiple.getAsJsonArray("inputs").get(1).getAsJsonObject().addProperty("kind", kind);
+            assertInvalidRequest(action, path, multiple);
+        }
+        assertInvalidRequest(action, "/src", compilationUnitRequest("/src"));
+
+        JsonArray roots = new JsonArray();
+        roots.add("/src/nested");
+        request.getAsJsonArray("inputs").get(0).getAsJsonObject().add("nestedSourceRoots", roots);
+        assertInvalidRequest(action, path, request);
+        assertEquals(creationsBeforeInvalidRequests, creations.get());
+    }
+
+    private JsonObject compilationUnitRequest(String... paths) {
+        JsonObject request = validRequest(paths);
+        request.getAsJsonArray("inputs").get(0).getAsJsonObject().addProperty("kind", "compilation-unit");
+        return request;
+    }
+
+    private void assertInvalidRequest(RunAnalysisAction action, String path, JsonObject request) {
+        String payload = request.toString();
+        JsonObject response = execute(action, path, payload);
+        assertEquals(payload, "INVALID_ARGUMENT", firstError(response).get("code").getAsString());
     }
 
     @Test
     public void missingEmptyWrongAndMixedInputsAreRejectedBeforeAnalyzerCreation() {
         AtomicInteger analyzerCreations = new AtomicInteger();
-        RunAnalysisAction action = new RunAnalysisAction(inputKind, config -> {
+        RunAnalysisAction action = new RunAnalysisAction(command, config -> {
             analyzerCreations.incrementAndGet();
             return emptyAnalyzer(config);
         });
@@ -292,7 +343,7 @@ public class RunAnalysisActionTest {
     public void multipleMatchingInputsReachSharedAnalyzerInOrderWithoutPathReclassification() {
         AtomicInteger executions = new AtomicInteger();
         String[] paths = {"/workspace/first.jar", "/workspace/second.java"};
-        RunAnalysisAction action = new RunAnalysisAction(inputKind, config -> new AnalyzerService(config) {
+        RunAnalysisAction action = new RunAnalysisAction(command, config -> new AnalyzerService(config) {
             @Override
             public SpotBugsAnalysisResult analyzeToBugsWithWarnings(IProgressMonitor monitor,
                     boolean includeBaselineXml, AnalysisInput[] inputs) {
@@ -312,7 +363,7 @@ public class RunAnalysisActionTest {
     }
 
     private String kindName() {
-        return inputKind.name().toLowerCase(java.util.Locale.ROOT);
+        return inputKind.name().toLowerCase(Locale.ROOT);
     }
 
     private JsonObject validRequest(String... paths) {

@@ -5,16 +5,17 @@ import * as path from 'path';
 import type { Uri } from 'vscode';
 import { JavaLanguageServerCommands } from '../constants/commands';
 import { buildAnalysisRequestPayload } from '../lsp/analysisRequestBuilder';
+import type { AnalysisInputKind } from '../model/analysisExecutionUnit';
 import type { DiagnosticUpdateScope, ProjectDiagnosticScope } from '../model/diagnosticScope';
 import { projectReportRun } from '../services/projectResult';
-import { NO_CLASS_TARGETS_CODE } from '../workspace/analysisTargetCodes';
+import { NO_CLASS_TARGETS_CODE, NO_CLASS_TARGETS_MESSAGE } from '../workspace/analysisTargetCodes';
 import { installVscodeMock, resetVscodeMock } from './helpers/mockVscode';
 
 function analysisTarget(
   path: string,
   resource: any,
   options: {
-    kind?: 'source' | 'artifact';
+    kind?: AnalysisInputKind;
     resolutionRoots?: string[];
     runtimeClasspaths?: string[];
     sourcepaths?: string[];
@@ -344,7 +345,7 @@ describe('analysisService', () => {
     );
   });
 
-  it('skips only project selections when the runner resolves no targets', async () => {
+  it('skips projects and deferred Java files when the runner resolves no targets', async () => {
     const config = { getAnalysisSettings: () => ({ effort: 'default' }) } as any;
     const project = vscode.Uri.file('/workspace/app') as any;
     const resolve = (kind: 'source' | 'artifact') => ({
@@ -363,6 +364,7 @@ describe('analysisService', () => {
 
     const single = await service.analyzeFileDetailed(config, project, undefined, 'project');
     assert.strictEqual(single.outcome.failure?.code, NO_CLASS_TARGETS_CODE);
+    assert.strictEqual(single.outcome.failure?.message, NO_CLASS_TARGETS_MESSAGE);
     assert.strictEqual(single.outcome.stats?.targetCount, 0);
     assert.strictEqual(single.reportRuns[0].analysisStatus, 'skipped');
 
@@ -375,6 +377,26 @@ describe('analysisService', () => {
     for (const kind of ['source', 'artifact'] as const) {
       const direct = await service.analyzeFileDetailed(config, project, undefined, kind);
       assert.strictEqual(direct.outcome.failure, undefined);
+    }
+
+    const file = vscode.Uri.file('/workspace/app/src/demo/Definitions.java') as unknown as Uri;
+    const target = analysisTarget(file.fsPath, file, { kind: 'compilation-unit' });
+    resolverModule.resolveFileAnalysisTargetDetailed = async () => ({
+      resolution: { status: 'ok', target },
+      issues: [],
+    });
+    const deferred = await service.analyzeFileDetailed(config, file);
+    assert.strictEqual(deferred.outcome.failure?.code, NO_CLASS_TARGETS_CODE);
+    assert.match(
+      deferred.outcome.failure?.message ?? '',
+      /rebuild the project with the Java extension/,
+    );
+    assert.strictEqual(deferred.reportRuns[0].analysisStatus, 'skipped');
+
+    for (const stats of [{ targetCount: 1 }, {}]) {
+      spotbugsClient.runSpotBugsAnalysis = async () => JSON.stringify({ results: [], stats });
+      const clean = await service.analyzeFileDetailed(config, file);
+      assert.strictEqual(clean.outcome.failure, undefined);
     }
   });
 

@@ -3,7 +3,7 @@ package com.spotbugs.vscode.runner.internal;
 import java.util.List;
 
 public final class AnalysisInput {
-    public enum Kind { SOURCE, ARTIFACT }
+    public enum Kind { SOURCE, ARTIFACT, COMPILATION_UNIT }
     public final Kind kind;
     public final String path;
     public final List<String> nestedSourceRoots;

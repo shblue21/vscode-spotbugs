@@ -1,9 +1,14 @@
 package com.spotbugs.vscode.runner.internal.command;
 
+import java.util.HashSet;
+import java.util.Locale;
+import java.util.Objects;
+import java.util.Set;
+
 import com.spotbugs.vscode.runner.api.CommandResponse;
 import com.spotbugs.vscode.runner.api.RunAnalysisSummary;
-import com.spotbugs.vscode.runner.internal.AnalyzerService;
 import com.spotbugs.vscode.runner.internal.AnalysisInput;
+import com.spotbugs.vscode.runner.internal.AnalyzerService;
 import com.spotbugs.vscode.runner.internal.config.AnalysisConfig;
 
 /**
@@ -14,25 +19,51 @@ public final class RunAnalysisAction extends AbstractCommandAction {
     private static final String ERROR_ANALYSIS_FAILED = "ANALYSIS_FAILED";
     private static final String ERROR_ANALYSIS_CANCELLED = "ANALYSIS_CANCELLED";
 
+    public enum Command {
+        SOURCES("java.spotbugs.analyzeSources", AnalysisInput.Kind.SOURCE),
+        ARTIFACTS("java.spotbugs.analyzeArtifacts", AnalysisInput.Kind.ARTIFACT);
+
+        private final String id;
+        private final AnalysisInput.Kind expectedKind;
+
+        Command(String id, AnalysisInput.Kind expectedKind) {
+            this.id = id;
+            this.expectedKind = expectedKind;
+        }
+
+        private void validate(AnalysisInput[] inputs) throws CommandActionException {
+            if (this == SOURCES
+                    && inputs.length == 1
+                    && inputs[0].kind == AnalysisInput.Kind.COMPILATION_UNIT) {
+                return;
+            }
+            for (AnalysisInput input : inputs) {
+                if (input.kind != expectedKind) {
+                    throw new CommandActionException("INVALID_ARGUMENT",
+                            id + " requires only " + expectedKind.name().toLowerCase(Locale.ROOT) + " inputs");
+                }
+            }
+        }
+    }
+
     private final RunAnalysisRequestParser requestParser;
-    private final AnalysisInput.Kind expectedKind;
+    private final Command command;
     private final AnalysisPipeline pipeline;
     private final RunAnalysisStatsBuilder statsBuilder = new RunAnalysisStatsBuilder();
 
-    public RunAnalysisAction(AnalysisInput.Kind expectedKind) {
-        this(expectedKind, AnalyzerService::new);
+    public RunAnalysisAction(Command command) {
+        this(command, AnalyzerService::new);
     }
 
-    RunAnalysisAction(AnalysisInput.Kind expectedKind, AnalyzerServiceFactory analyzerFactory) {
-        this.expectedKind = java.util.Objects.requireNonNull(expectedKind, "expectedKind");
+    RunAnalysisAction(Command command, AnalyzerServiceFactory analyzerFactory) {
+        this.command = Objects.requireNonNull(command, "command");
         this.requestParser = new RunAnalysisRequestParser();
         this.pipeline = new AnalysisPipeline(analyzerFactory);
     }
 
     @Override
     public String id() {
-        return expectedKind == AnalysisInput.Kind.SOURCE
-                ? "java.spotbugs.analyzeSources" : "java.spotbugs.analyzeArtifacts";
+        return command.id;
     }
 
     @Override
@@ -48,12 +79,7 @@ public final class RunAnalysisAction extends AbstractCommandAction {
     @Override
     protected CommandResponse run(ActionContext context) throws Exception {
         RunAnalysisRequest request = requestParser.parse(context);
-        for (AnalysisInput input : request.getInputs()) {
-            if (input.kind != expectedKind) {
-                throw new CommandActionException("INVALID_ARGUMENT",
-                        id() + " requires only " + expectedKind.name().toLowerCase(java.util.Locale.ROOT) + " inputs");
-            }
-        }
+        command.validate(request.getInputs());
         String targetPath = request.getTargetPath();
         AnalysisConfig config = request.getConfig();
 
@@ -95,7 +121,7 @@ public final class RunAnalysisAction extends AbstractCommandAction {
 
     private String rootCauseMessage(Throwable throwable) {
         Throwable root = throwable;
-        java.util.Set<Throwable> seen = new java.util.HashSet<>();
+        Set<Throwable> seen = new HashSet<>();
         while (root != null && root.getCause() != null && !seen.contains(root.getCause())) {
             seen.add(root);
             root = root.getCause();

@@ -574,6 +574,72 @@ describe('analysisTargetResolver', () => {
     assert.strictEqual(result.resolution.status, 'no-class-targets');
   });
 
+  it('lets Java identify classes without a filename match only in the owning source output', async () => {
+    const vscode = installVscodeMock();
+    const { createTargetResolver } =
+      require('../workspace/analysisTargetResolver') as typeof import('../workspace/analysisTargetResolver');
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'spotbugs-source-file-'));
+    const src = path.join(root, 'src');
+    const nested = path.join(src, 'generated');
+    const output = path.join(root, 'bin');
+    const other = path.join(root, 'other');
+    const file = vscode.Uri.file(path.join(nested, 'demo', 'Definitions.java')) as unknown as Uri;
+    const mappings: Record<string, string> = { [src]: other };
+    const resolver = createTargetResolver({
+      getClasspathsOutcome: async () => ({
+        status: 'resolved',
+        issues: [],
+        classpath: {
+          projectRoot: vscode.Uri.file(root).toString(),
+          sourceSelection: 'selected',
+          sourcepaths: [src, nested],
+          sourceOutputs: mappings,
+          targetResolutionRoots: [other, output],
+          runtimeClasspaths: [],
+        },
+      }),
+      findOutputFolderFromProject: async () => undefined,
+      getWorkspaceFolder: () => undefined,
+    });
+    const resolve = async () => (await resolver.resolveFileAnalysisTargetDetailed(file)).resolution;
+    try {
+      fs.mkdirSync(path.dirname(file.fsPath), { recursive: true });
+      fs.writeFileSync(file.fsPath, 'package demo; class Broken {}');
+      fs.mkdirSync(other);
+      fs.writeFileSync(path.join(other, 'Other.class'), '');
+      fs.mkdirSync(path.join(output, 'demo'), { recursive: true });
+      fs.writeFileSync(path.join(output, 'demo', 'Broken.class'), '');
+
+      assert.strictEqual((await resolve()).status, 'no-class-targets');
+      mappings[nested] = root;
+      assert.strictEqual((await resolve()).status, 'no-class-targets');
+
+      mappings[nested] = output;
+      const resolved = await resolve();
+      assert.strictEqual(resolved.status, 'ok');
+      assert.strictEqual(resolved.target.unit.inputs[0].kind, 'compilation-unit');
+      assert.deepStrictEqual(resolved.target.unit.inputs[0].resolutionRoots, [output]);
+      assert.deepStrictEqual(resolved.target.diagnosticScope, { kind: 'file', uri: file });
+
+      fs.renameSync(
+        path.join(output, 'demo', 'Broken.class'),
+        path.join(output, 'demo', 'Broken.jar'),
+      );
+      assert.strictEqual((await resolve()).status, 'no-class-targets');
+
+      // An existing filename match still takes precedence over deferred matching.
+      fs.writeFileSync(path.join(output, 'demo', 'Broken.class'), '');
+      fs.mkdirSync(path.join(other, 'demo'));
+      fs.writeFileSync(path.join(other, 'demo', 'Definitions.class'), '');
+      const existing = await resolve();
+      assert.strictEqual(existing.status, 'ok');
+      assert.deepStrictEqual(existing.target.unit.inputs[0].resolutionRoots, [other]);
+      assert.strictEqual(existing.target.unit.inputs[0].kind, 'source');
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it('rejects Java source output roots with only same-basename unmapped class', async () => {
     const vscode = installVscodeMock();
     const outputRoot = '/workspace/project/target/classes';

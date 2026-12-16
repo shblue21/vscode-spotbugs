@@ -1,7 +1,9 @@
 import type { Uri } from 'vscode';
 
+export type AnalysisInputKind = 'source' | 'artifact' | 'compilation-unit';
+
 interface PathAnalysisInput {
-  kind: 'source' | 'artifact';
+  kind: AnalysisInputKind;
   path: string;
   nestedSourceRoots?: readonly string[];
   resolutionRoots?: readonly string[] | null;

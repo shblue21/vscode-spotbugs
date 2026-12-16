@@ -2,8 +2,12 @@ import { Uri, workspace, type CancellationToken } from 'vscode';
 import * as fs from 'fs';
 import * as path from 'path';
 import { Logger } from '../core/logger';
+import type {
+  AnalysisExecutionUnit,
+  AnalysisInputKind,
+  ProjectSourceLookup,
+} from '../model/analysisExecutionUnit';
 import type { DiagnosticUpdateScope } from '../model/diagnosticScope';
-import type { AnalysisExecutionUnit, ProjectSourceLookup } from '../model/analysisExecutionUnit';
 import type { AnalysisResolutionIssue } from '../lsp/javaLsOutcome';
 import { getClasspathsOutcome, type ClasspathScope } from './classpathService';
 import { NO_CLASS_TARGETS_CODE, NO_CLASS_TARGETS_MESSAGE } from './analysisTargetCodes';
@@ -121,7 +125,7 @@ export function createTargetResolver(overrides: Partial<TargetResolverDeps> = {}
   }
 
   function createAnalysisTarget(args: {
-    kind: 'source' | 'artifact';
+    kind: AnalysisInputKind;
     targetPath: string;
     sourceLookupResource: Uri;
     projectLookup?: ProjectSourceLookup;
@@ -324,6 +328,21 @@ export function createTargetResolver(overrides: Partial<TargetResolverDeps> = {}
       );
   }
 
+  async function findMappedJavaOutput(
+    sourcePath: string,
+    classpath: ClasspathInfo,
+  ): Promise<string | undefined> {
+    const owner = findContainingSourcepathCandidates(sourcePath, classpath.sourcepaths)[0];
+    if (!owner) return undefined;
+
+    const output = classpath.sourceOutputs?.[owner.root];
+    if (!output || !classpath.targetResolutionRoots?.some((root) => samePath(root, output))) {
+      return undefined;
+    }
+    if (!(await deps.isDirectory(output))) return undefined;
+    return (await deps.hasLooseClassTargets(output)) ? output : undefined;
+  }
+
   async function resolveFileAnalysisTargetDetailed(
     uri: Uri,
     token?: CancellationToken,
@@ -412,6 +431,7 @@ export function createTargetResolver(overrides: Partial<TargetResolverDeps> = {}
     let resolvedOutputPath: string | undefined;
     let targetRootCandidates = targetResolutionRoots ?? [];
     let isJavaSourceDirectoryTarget = false;
+    let inputKind: AnalysisInputKind = kind ?? 'source';
     if (kind === 'artifact') {
       if (!(await deps.hasClassTargets(targetPath)))
         return { resolution: noClassTargets(), issues: resolutionIssues };
@@ -462,15 +482,23 @@ export function createTargetResolver(overrides: Partial<TargetResolverDeps> = {}
       const outputResolutionHasTargets =
         !!outputResolution.outputPath && (await outputHasTargets(outputResolution.outputPath));
       if (!directTargetHasClassTargets && !outputResolutionHasTargets) {
-        return {
-          resolution: noClassTargets(
-            `Skipping SpotBugs analysis for ${targetPath}: no compiled classes found.`,
-          ),
-          issues: resolutionIssues,
-        };
-      }
-
-      if (outputResolution.usedFallback) {
+        // Without a filename match, let JDT verify the generated classes.
+        const mappedOutput =
+          isJavaSourceTarget && !isDirectoryTarget
+            ? await findMappedJavaOutput(targetPath, classpathInfo)
+            : undefined;
+        if (!mappedOutput) {
+          return {
+            resolution: noClassTargets(
+              `Skipping SpotBugs analysis for ${targetPath}: no compiled classes found.`,
+            ),
+            issues: resolutionIssues,
+          };
+        }
+        resolvedOutputPath = mappedOutput;
+        targetRootCandidates = [];
+        inputKind = 'compilation-unit';
+      } else if (outputResolution.usedFallback) {
         resolutionIssues.push(createOutputFallbackIssue());
       }
     } else if (!(await deps.hasClassTargets(targetPath))) {
@@ -493,7 +521,7 @@ export function createTargetResolver(overrides: Partial<TargetResolverDeps> = {}
       resolution: {
         status: 'ok',
         target: createAnalysisTarget({
-          kind: kind ?? 'source',
+          kind: inputKind,
           targetPath,
           sourceLookupResource: uri,
           projectLookup,
