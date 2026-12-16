@@ -12,13 +12,14 @@ interface AnalysisEnvironment {
   runtimeClasspaths?: readonly string[] | null;
 }
 
-export type ArchiveProject = Uri | 'unavailable';
+export type ProjectSourceScope = 'all' | 'runtime';
+export type ProjectSourceLookup = { uri: Uri; scope: ProjectSourceScope } | 'unavailable';
 
 export interface SourceLookupContext {
   preferredResource?: Uri;
   roots?: readonly string[] | null;
-  /** A failed discovery must not let an archive fall back to unrelated projects. */
-  archiveProject?: ArchiveProject;
+  /** Restrict lookup to this project, even when discovery or source resolution fails. */
+  project?: ProjectSourceLookup;
 }
 
 export interface AnalysisExecutionOptions {

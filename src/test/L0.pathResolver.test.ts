@@ -80,7 +80,7 @@ describe('pathResolver', () => {
     assert.strictEqual(classpathCalls, 0);
   });
 
-  it('rechecks archive paths once with JDT, including paths already filled by the runner', async () => {
+  it('rechecks project output paths once with JDT, including paths already filled by the runner', async () => {
     const vscode = installVscodeMock();
     const { createPathResolver } = await import('../workspace/pathResolver');
     const { getBestEffortFileUri, resolveFindingFilePath } = await import(
@@ -103,12 +103,12 @@ describe('pathResolver', () => {
     excluded.location.fullPath = '/b/resources/demo/Example.java';
     const results = await resolver.addFullPaths(
       [broken, excluded, broken],
-      { archiveProject: projectUri },
+      { project: { uri: projectUri, scope: 'runtime' } },
       token,
     );
 
     assert.deepStrictEqual(calls, [
-      [projectUri.toString(), ['demo/Broken.java', 'demo/Example.java'], token],
+      [projectUri.toString(), ['demo/Broken.java', 'demo/Example.java'], 'runtime', token],
     ]);
     assert.deepStrictEqual(
       results.map((f) => f.location.fullPath),
@@ -141,9 +141,11 @@ describe('pathResolver', () => {
     const finding = makeFinding('demo/Broken.java');
     finding.location.fullPath = '/a/demo/Broken.java';
     for (const isCancellationRequested of [true, false]) {
-      const [result] = await resolver.addFullPaths([finding], { archiveProject: projectUri }, {
-        isCancellationRequested,
-      } as CancellationToken);
+      const [result] = await resolver.addFullPaths(
+        [finding],
+        { project: { uri: projectUri, scope: 'all' } },
+        { isCancellationRequested } as CancellationToken,
+      );
       assert.strictEqual(result.type, finding.type);
       assert.strictEqual(result.location.fullPath, undefined);
       assert.strictEqual(result.location.sourceResolution, 'unresolved');

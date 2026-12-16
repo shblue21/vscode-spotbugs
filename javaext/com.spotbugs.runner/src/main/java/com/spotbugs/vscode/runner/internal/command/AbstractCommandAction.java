@@ -89,8 +89,12 @@ public abstract class AbstractCommandAction {
             this.monitor = monitor;
         }
 
+        public boolean hasArg(int index) {
+            return index >= 0 && index < args.length;
+        }
+
         public Object get(int index) throws CommandActionException {
-            if (index < 0 || index >= args.length) {
+            if (!hasArg(index)) {
                 throw new CommandActionException("INVALID_ARGUMENT", "Missing argument at index " + index);
             }
             return args[index];
@@ -111,7 +115,7 @@ public abstract class AbstractCommandAction {
         }
 
         public String optionalStringArg(int index) {
-            if (index < 0 || index >= args.length) {
+            if (!hasArg(index)) {
                 return null;
             }
             Object value = args[index];

@@ -2,6 +2,7 @@ import * as assert from 'assert';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
+import type { Uri } from 'vscode';
 import { installVscodeMock, resetVscodeMock } from './helpers/mockVscode';
 
 describe('analysisTargetResolver', () => {
@@ -254,28 +255,34 @@ describe('analysisTargetResolver', () => {
     assert.strictEqual(result.resolution.status, 'no-class-targets');
   });
 
-  it('keeps archive-only output valid for project analysis', async () => {
+  it('restricts project source lookup to runtime sources only for artifact inputs', async () => {
     const vscode = installVscodeMock();
-    const resolver = createResolver(vscode, {
-      outputPath: '/workspace/project/target/classes',
-      sourcepaths: ['/workspace/project/src/main/java'],
-      sourceOutputs: Object.fromEntries([
-        ['/workspace/project/src/main/java', '/workspace/project/target/classes'],
-      ]),
-      hasClassTargets: async () => true,
-      hasLooseClassTargets: async () => false,
-    });
+    const project = vscode.Uri.file('/workspace/project') as unknown as Uri;
+    const workspace = vscode.Uri.file('/workspace') as unknown as Uri;
+    const outputPath = '/workspace/project/target/classes';
+    const source = '/workspace/project/src/main/java';
+    for (const hasLooseClasses of [false, true]) {
+      const resolver = createResolver(vscode, {
+        outputPath,
+        sourcepaths: [source],
+        sourceOutputs: { [source]: outputPath },
+        hasClassTargets: async () => true,
+        hasLooseClassTargets: async () => hasLooseClasses,
+      });
+      const { resolution } = await resolver.resolveProjectAnalysisTargetDetailed(
+        project,
+        workspace,
+      );
 
-    const result = await resolver.resolveProjectAnalysisTargetDetailed(
-      vscode.Uri.file('/workspace/project') as any,
-      vscode.Uri.file('/workspace') as any,
-    );
-
-    assert.strictEqual(result.resolution.status, 'ok');
-    assert.strictEqual(
-      result.resolution.status === 'ok' ? result.resolution.target.unit.inputs[0].path : '',
-      '/workspace/project/target/classes',
-    );
+      assert.strictEqual(resolution.status, 'ok');
+      const { inputs, sourceLookup } = resolution.target.unit;
+      assert.strictEqual(inputs[0].kind, hasLooseClasses ? 'source' : 'artifact');
+      assert.strictEqual(inputs[0].path, hasLooseClasses ? project.fsPath : outputPath);
+      assert.deepStrictEqual(
+        sourceLookup.project,
+        hasLooseClasses ? undefined : { uri: project, scope: 'runtime' },
+      );
+    }
   });
 
   it('uses a Java LS-declared external output when the default is empty', async () => {
@@ -827,7 +834,7 @@ describe('analysisTargetResolver', () => {
     assert.deepStrictEqual(analysisResources, ['file:///workspace/project-a/module/src/test/java']);
   });
 
-  it('scopes only explicit archive files to the owning project for source lookup', async () => {
+  it('allows all project sources for explicit archives and leaves other artifact selections alone', async () => {
     const vscode = installVscodeMock();
     const requested: string[] = [];
     const options = {
@@ -843,18 +850,19 @@ describe('analysisTargetResolver', () => {
         onClasspathProject: (project) => requested.push(project?.toString() ?? ''),
       });
       const { resolution } = await resolver.resolveFileAnalysisTargetDetailed(
-        vscode.Uri.file(file) as never,
+        vscode.Uri.file(file) as unknown as Uri,
         undefined,
         'artifact',
       );
       assert.strictEqual(resolution.status, 'ok');
-      return resolution.target.unit.sourceLookup.archiveProject?.toString();
+      return resolution.target.unit.sourceLookup.project;
     };
 
-    const project = 'file:///workspace/project';
-    assert.strictEqual(await lookup('/workspace/project/target/app.jar'), project);
-    assert.strictEqual(await lookup('/workspace/project/target/classes/copy.ZIP'), project);
-    assert.deepStrictEqual(requested, [project, project]);
+    const project = vscode.Uri.file('/workspace/project');
+    const expected = { uri: project, scope: 'all' };
+    assert.deepStrictEqual(await lookup('/workspace/project/target/app.jar'), expected);
+    assert.deepStrictEqual(await lookup('/workspace/project/target/classes/copy.ZIP'), expected);
+    assert.deepStrictEqual(requested, [project.toString(), project.toString()]);
     assert.strictEqual(await lookup('/other/app.jar'), undefined);
     assert.strictEqual(await lookup('/workspace/project/target/Foo.class'), undefined);
     assert.strictEqual(await lookup('/workspace/project/target/folder.jar', true), undefined);
@@ -868,7 +876,7 @@ describe('analysisTargetResolver', () => {
       isDirectory: async () => false,
       hasClassTargets: async () => true,
     });
-    const archive = vscode.Uri.file('/b/target/app.jar') as never;
+    const archive = vscode.Uri.file('/b/target/app.jar') as unknown as Uri;
     const calls: unknown[] = [];
     vscode.commands.executeCommand = async (_, command) => {
       calls.push(command);
@@ -892,7 +900,7 @@ describe('analysisTargetResolver', () => {
 
     const empty = await resolver.resolveFileAnalysisTargetDetailed(archive, undefined, 'artifact');
     assert.strictEqual(empty.resolution.status, 'ok');
-    assert.strictEqual(empty.resolution.target.unit.sourceLookup.archiveProject, undefined);
+    assert.strictEqual(empty.resolution.target.unit.sourceLookup.project, undefined);
   });
 
   it('rejects a folder spanning multiple projects before metadata lookup', async () => {
