@@ -305,6 +305,10 @@ describe('analysisTargetResolver', () => {
       projectSourceInfo: {
         hasRuntimeSources: true,
         runtimeOnlyOutputs: [production, generated],
+        externalRuntimeSources: [
+          { path: '/shared', output: production, nestedSourceRoots: ['/shared/tests'] },
+          { path: '/another', output: generated, nestedSourceRoots: [] },
+        ],
         testOnlyOutputs: [tests],
       },
     };
@@ -318,14 +322,27 @@ describe('analysisTargetResolver', () => {
     try {
       fs.mkdirSync(tests, { recursive: true });
       fs.writeFileSync(path.join(bin, 'Runtime.class'), '');
-      assert.strictEqual(await resolve(), bin);
+      const { resolution: parent } = await resolver.resolveProjectAnalysisTargetDetailed(
+        project,
+        project,
+      );
+      assert.strictEqual(parent.status, 'ok');
+      assert.strictEqual(parent.target.unit.inputs[0].path, bin);
+      assert.strictEqual(parent.target.diagnosticScope, undefined);
 
       fs.writeFileSync(path.join(tests, 'Check.class'), '');
       assert.strictEqual(await resolve(), 'no-class-targets');
 
       fs.mkdirSync(production);
       fs.writeFileSync(path.join(production, 'Shared.class'), '');
-      assert.strictEqual(await resolve(), production);
+      const { resolution } = await resolver.resolveProjectAnalysisTargetDetailed(project, project);
+      assert.strictEqual(resolution.status, 'ok');
+      assert.strictEqual(resolution.target.unit.inputs[0].path, production);
+      assert.deepStrictEqual(resolution.target.diagnosticScope, {
+        kind: 'project-output',
+        projectUri: project,
+        externalRoots: [{ path: '/shared', nestedSourceRoots: ['/shared/tests'] }],
+      });
 
       fs.mkdirSync(generated);
       fs.writeFileSync(path.join(generated, 'Generated.class'), '');

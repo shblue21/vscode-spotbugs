@@ -5,7 +5,7 @@ export type ProjectRef = string | Uri | undefined;
 
 export type SourceSelection = 'unknown' | 'source-less' | 'empty' | 'selected';
 
-export interface SharedOutputSource {
+export interface MappedSourceRoot {
   path: string;
   output: string;
   nestedSourceRoots: string[];
@@ -15,6 +15,7 @@ export interface ProjectSourceInfo {
   hasRuntimeSources: boolean;
   runtimeOnlyOutputs: string[];
   testOnlyOutputs: string[];
+  externalRuntimeSources: readonly MappedSourceRoot[];
 }
 
 export interface ClasspathResult {
@@ -23,7 +24,7 @@ export interface ClasspathResult {
   targetResolutionRoots: string[];
   sourcepaths: string[];
   sourceOutputs?: Record<string, string>;
-  sharedSources?: SharedOutputSource[];
+  sharedSources?: MappedSourceRoot[];
   /** Runtime and test output information derived from all registered source roots. */
   projectSourceInfo?: ProjectSourceInfo;
   /** Distinguishes unavailable source metadata from a confirmed empty scope. */

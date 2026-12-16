@@ -2,8 +2,10 @@ import * as assert from 'assert';
 import { mkdtemp, writeFile, rm } from 'fs/promises';
 import * as os from 'os';
 import * as path from 'path';
+import type { Uri } from 'vscode';
 import { JavaLanguageServerCommands } from '../constants/commands';
 import { buildAnalysisRequestPayload } from '../lsp/analysisRequestBuilder';
+import type { DiagnosticUpdateScope, ProjectDiagnosticScope } from '../model/diagnosticScope';
 import { projectReportRun } from '../services/projectResult';
 import { NO_CLASS_TARGETS_CODE } from '../workspace/analysisTargetCodes';
 import { installVscodeMock, resetVscodeMock } from './helpers/mockVscode';
@@ -17,7 +19,7 @@ function analysisTarget(
     runtimeClasspaths?: string[];
     sourcepaths?: string[];
     sourceOutputs?: Record<string, string>;
-    diagnosticScope?: any;
+    diagnosticScope?: DiagnosticUpdateScope;
   } = {},
 ) {
   return {
@@ -141,6 +143,45 @@ describe('analysisService', () => {
         assert.strictEqual(payload.includeBaselineXml, includeBaselineXml ? true : undefined);
       }
     }
+  });
+
+  it('keeps mapped output diagnostics local to a known single project and out of the analysis request', async () => {
+    const projectUri = vscode.Uri.file('/workspace/app') as unknown as Uri;
+    const output = '/workspace/app/bin/production';
+    const config = { getAnalysisSettings: () => ({ effort: 'default' }) };
+    const scope = {
+      kind: 'project-output',
+      projectUri,
+      externalRoots: [{ path: '/shared' }],
+    } satisfies ProjectDiagnosticScope;
+    const target = analysisTarget(output, projectUri, {
+      kind: 'artifact',
+      sourcepaths: [],
+      diagnosticScope: scope,
+    });
+    resolverModule.resolveProjectAnalysisTargetDetailed = async () => ({
+      resolution: { status: 'ok', target },
+      issues: [],
+    });
+    vscode.commands.executeCommand = async () => [projectUri.toString()];
+    const single = await planAnalysis(config, { kind: 'project', resource: projectUri });
+    const workspace = await planAnalysis(config, {
+      kind: 'workspace',
+      workspaceFolder: projectUri,
+      projects: [projectUri],
+    });
+    assert.deepStrictEqual(single.units[0].diagnosticScope, scope);
+    assert.strictEqual(workspace.units[0].diagnosticScope, undefined);
+    const expected = buildAnalysisRequestPayload(single.units[0].settings, target.unit);
+    for (const unit of [single.units[0], workspace.units[0]]) {
+      assert.deepStrictEqual(buildAnalysisRequestPayload(unit.settings, unit), expected);
+    }
+
+    vscode.commands.executeCommand = async () => [];
+    const unknown = await planAnalysis(config, { kind: 'project', resource: projectUri });
+    const unknownScope = unknown.units[0].diagnosticScope;
+    assert.strictEqual(unknownScope?.kind, 'source-roots');
+    assert.strictEqual(unknownScope.externalRoots, undefined);
   });
 
   it('limits project diagnostic replacement to the selected source roots', async () => {

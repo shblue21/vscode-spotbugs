@@ -47,6 +47,7 @@ describe('Java classpath contract', () => {
       { kind: 3, path: shared }, // Uses the project default and has no JDT test flag.
       { kind: 3, path: checks, output, attributes: { test: 'true' } },
       { kind: 3, path: differentOutputRoot, output: '/workspace/other-bin' },
+      { kind: 3, path: differentOutputRoot + '/checks', output, attributes: { test: 'true' } },
       { kind: 3, path: sharedOutputChild, output },
       // Neither a parent nor a child of the test output is safe for runtime-only recovery.
       { kind: 3, path: '/workspace/tools', output: '/workspace/app/target' },
@@ -82,11 +83,23 @@ describe('Java classpath contract', () => {
       assert.deepStrictEqual(result.classpath.projectSourceInfo?.runtimeOnlyOutputs, [
         '/workspace/other-bin',
       ]);
+      assert.deepStrictEqual(result.classpath.projectSourceInfo?.externalRuntimeSources, [
+        {
+          path: differentOutputRoot,
+          output: '/workspace/other-bin',
+          nestedSourceRoots: [differentOutputRoot + '/checks'],
+        },
+      ]);
       assert.deepStrictEqual(result.classpath.sharedSources, [
         {
           path: shared,
           output,
-          nestedSourceRoots: [checks, differentOutputRoot, sharedOutputChild],
+          nestedSourceRoots: [
+            checks,
+            differentOutputRoot,
+            differentOutputRoot + '/checks',
+            sharedOutputChild,
+          ],
         },
         { path: sharedOutputChild, output, nestedSourceRoots: [] },
       ]);
@@ -371,6 +384,7 @@ describe('Java classpath contract', () => {
     assert.deepStrictEqual(project.classpath.projectSourceInfo, {
       hasRuntimeSources: true,
       runtimeOnlyOutputs: ['/workspace/project/bin/main'],
+      externalRuntimeSources: [],
       testOnlyOutputs: ['/workspace/project/bin/test', '/workspace/project/bin/integrationTest'],
     });
   });

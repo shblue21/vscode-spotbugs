@@ -16,9 +16,15 @@ import {
   type OutputFolderSelectionOptions,
 } from './outputResolver';
 import { containsMatchingFile } from './fileTraversal';
-import { isPathInsideOrEqual, pathComparisonKey, relativePath, uniquePaths } from './pathIdentity';
+import {
+  isPathInsideOrEqual,
+  pathComparisonKey,
+  relativePath,
+  samePath,
+  uniquePaths,
+} from './pathIdentity';
 import { getJavaProjectRoots } from './projectDiscovery';
-import type { ProjectSourceInfo, SharedOutputSource, SourceSelection } from './classpathTypes';
+import type { MappedSourceRoot, ProjectSourceInfo, SourceSelection } from './classpathTypes';
 
 interface AnalysisTarget {
   unit: AnalysisExecutionUnit;
@@ -88,7 +94,7 @@ export function createTargetResolver(overrides: Partial<TargetResolverDeps> = {}
     runtimeClasspaths?: string[];
     sourcepaths?: string[];
     sourceOutputs?: Record<string, string>;
-    sharedSources?: SharedOutputSource[];
+    sharedSources?: MappedSourceRoot[];
     issues: AnalysisResolutionIssue[];
   };
 
@@ -623,6 +629,14 @@ export function createTargetResolver(overrides: Partial<TargetResolverDeps> = {}
       sourcepaths,
       sourceOutputs,
     });
+    if (kind === 'artifact' && sourceSelection === 'empty' && projectSourceInfo) {
+      const externalRoots = projectSourceInfo.externalRuntimeSources
+        .filter((source) => samePath(source.output, analysisPath))
+        .map(({ path, nestedSourceRoots }) => ({ path, nestedSourceRoots }));
+      if (externalRoots.length) {
+        target.diagnosticScope = { kind: 'project-output', projectUri, externalRoots };
+      }
+    }
     if (kind === 'source' && sharedSources) {
       const usableOutputKeys = new Set(
         outputResolution.targetResolutionRoots.map(pathComparisonKey),

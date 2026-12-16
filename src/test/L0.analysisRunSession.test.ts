@@ -444,10 +444,7 @@ function createWorkspaceHarness(overrides: Partial<AnalysisSessionDependencies> 
         },
       },
       diagnostics: {
-        replaceForScope: (scope, findings: Finding[]) =>
-          calls.push(
-            `diagnostics:${scope.kind}:${scope.kind === 'source-roots' ? scope.uris.map((uri) => uri.fsPath).join(',') : scope.uri.fsPath}:${findings.length}`,
-          ),
+        replaceForScope: () => assert.fail('Workspace analysis must update diagnostics by project'),
         replaceAll: (projects) => {
           assert.deepStrictEqual(projects, workspaceResults.at(-1));
           calls.push(`replaceAll:${projects.flatMap((project) => project.findings).length}`);

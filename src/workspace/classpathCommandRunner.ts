@@ -11,9 +11,9 @@ import type { AnalysisResolutionIssue, ClasspathLookupOutcome } from '../lsp/jav
 import type {
   ClasspathResult,
   ClasspathScope,
+  MappedSourceRoot,
   ProjectRef,
   ProjectSourceInfo,
-  SharedOutputSource,
 } from './classpathTypes';
 import {
   isPathInsideOrEqual,
@@ -171,7 +171,10 @@ export async function lookupJavaProjectClasspath(
           : projectSettings.sourceInventory,
     };
     if (projectSettings.registeredSources && projectSettings.sourceInventory === 'known') {
-      classpath.projectSourceInfo = getProjectSourceInfo(projectSettings.registeredSources);
+      classpath.projectSourceInfo = getProjectSourceInfo(
+        projectSettings.registeredSources,
+        projectRoot,
+      );
     }
     if (projectRoot && projectSettings.registeredSources) {
       const sharedSources = selectSharedOutputSources(
@@ -328,7 +331,10 @@ function sourceOutputPath(source: SourceOutput): string | undefined {
   return source.declaredOutput ?? source.output;
 }
 
-function getProjectSourceInfo(sources: readonly SourceOutput[]): ProjectSourceInfo {
+function getProjectSourceInfo(
+  sources: readonly SourceOutput[],
+  projectRoot: string | undefined,
+): ProjectSourceInfo {
   const runtimeSources = sources.filter((source) => !source.test);
   const runtimeOutputs = uniquePaths(runtimeSources.map(sourceOutputPath));
   const runtimeOutputKeys = new Set(runtimeOutputs.map(pathComparisonKey));
@@ -342,7 +348,19 @@ function getProjectSourceInfo(sources: readonly SourceOutput[]): ProjectSourceIn
     (output) => !runtimeOutputKeys.has(pathComparisonKey(output)),
   );
 
-  return { hasRuntimeSources: runtimeSources.length > 0, runtimeOnlyOutputs, testOnlyOutputs };
+  const externalRuntimeSources = projectRoot
+    ? externalSourcesForOutputs(
+        sources,
+        projectRoot,
+        new Set(runtimeOnlyOutputs.map(pathComparisonKey)),
+      )
+    : [];
+  return {
+    hasRuntimeSources: runtimeSources.length > 0,
+    runtimeOnlyOutputs,
+    testOnlyOutputs,
+    externalRuntimeSources,
+  };
 }
 
 function pathsOverlap(left: string, right: string): boolean {
@@ -354,36 +372,51 @@ function selectSharedOutputSources(
   selected: readonly SourceOutput[],
   projectRoot: string,
 ) {
-  const selectedRoots = new Set(selected.map((source) => pathComparisonKey(source.sourcepath)));
+  const selectedRootKeys = new Set(selected.map((source) => pathComparisonKey(source.sourcepath)));
   const internalOutputKeys = new Set<string>();
   for (const source of registered) {
     if (source.test || !isPathInsideOrEqual(projectRoot, source.sourcepath)) continue;
     const output = sourceOutputPath(source);
-    if (output && selectedRoots.has(pathComparisonKey(source.sourcepath))) {
+    if (output && selectedRootKeys.has(pathComparisonKey(source.sourcepath))) {
       internalOutputKeys.add(pathComparisonKey(output));
     }
   }
+  const sharedSources = externalSourcesForOutputs(
+    registered,
+    projectRoot,
+    internalOutputKeys,
+    selectedRootKeys,
+  );
+  return sharedSources.length ? sharedSources : undefined;
+}
+
+function externalSourcesForOutputs(
+  registered: readonly SourceOutput[],
+  projectRoot: string,
+  outputKeys: ReadonlySet<string>,
+  excludedRootKeys?: ReadonlySet<string>,
+): MappedSourceRoot[] {
   // Test and unmapped roots are still traversal boundaries.
   const roots = registered.map((source) => source.sourcepath);
-  const sharedSources: SharedOutputSource[] = [];
+  const externalSources: MappedSourceRoot[] = [];
   for (const source of registered) {
     if (source.test) continue;
     const root = source.sourcepath;
     const output = sourceOutputPath(source);
     if (
       !output ||
-      !internalOutputKeys.has(pathComparisonKey(output)) ||
+      !outputKeys.has(pathComparisonKey(output)) ||
       isPathInsideOrEqual(projectRoot, root) ||
-      selectedRoots.has(pathComparisonKey(root))
+      excludedRootKeys?.has(pathComparisonKey(root))
     ) {
       continue;
     }
     const nestedSourceRoots = roots.filter(
       (child) => !samePath(root, child) && isPathInsideOrEqual(root, child),
     );
-    sharedSources.push({ path: root, output, nestedSourceRoots });
+    externalSources.push({ path: root, output, nestedSourceRoots });
   }
-  return sharedSources.length ? sharedSources : undefined;
+  return externalSources;
 }
 
 function selectSources(

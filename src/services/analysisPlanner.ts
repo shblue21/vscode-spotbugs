@@ -7,7 +7,7 @@ import type {
   AnalysisSelection,
   PlannedAnalysisUnit,
 } from '../model/analysisPlan';
-import type { ProjectDiagnosticScope } from '../model/diagnosticScope';
+import type { DiagnosticUpdateScope, ProjectDiagnosticScope } from '../model/diagnosticScope';
 import { createAnalysisFailureOutcome } from './analysisExecution';
 import { getProjectRootPaths } from '../workspace/projectDiscovery';
 import { isPathInsideOrEqual, samePath } from '../workspace/pathIdentity';
@@ -70,10 +70,13 @@ export async function planAnalysis(
         continue;
       }
       const { unit, diagnosticScope: targetScope } = result.resolution.target;
-      const diagnosticScope =
-        run.kind === 'project'
-          ? await resolveProjectDiagnosticScope(resource, unit, token)
-          : targetScope;
+      let diagnosticScope = targetScope;
+      if (run.kind === 'project') {
+        diagnosticScope = await resolveProjectDiagnosticScope(resource, unit, targetScope, token);
+      } else if (run.kind === 'workspace') {
+        // Workspace diagnostics are refreshed together after analysis.
+        diagnosticScope = undefined;
+      }
       units.push({
         ...unit,
         selectionIndex,
@@ -134,6 +137,7 @@ function resolveSelection(
 async function resolveProjectDiagnosticScope(
   projectUri: Uri,
   unit: AnalysisExecutionUnit,
+  targetScope: DiagnosticUpdateScope | undefined,
   token?: CancellationToken,
 ): Promise<ProjectDiagnosticScope> {
   const projectRoots = await getProjectRootPaths({ includeWorkspaceFallback: false, token });
@@ -141,6 +145,8 @@ async function resolveProjectDiagnosticScope(
 
   const projectPath = projectUri.fsPath;
   const isKnownProject = projectRoots.some((root) => samePath(root, projectPath));
+  if (isKnownProject && targetScope?.kind === 'project-output') return targetScope;
+
   const targetSourceRoots = isKnownProject ? (unit.targetSourceRoots ?? []) : [];
   return {
     kind: 'source-roots',
