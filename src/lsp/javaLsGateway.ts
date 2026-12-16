@@ -1,6 +1,7 @@
 import * as path from 'path';
 import { commands, type CancellationToken } from 'vscode';
 import { JavaLanguageServerCommands, SpotBugsLSCommands } from '../constants/commands';
+import type { ProjectSourceScope } from '../model/analysisExecutionUnit';
 import { decodeCommandResponseEnvelope } from './commandResponseEnvelope';
 
 export interface JavaLsClasspathResponse {
@@ -95,12 +96,14 @@ export async function requestJavaProjectSettings(
 export async function requestProjectSourcePaths(
   projectUri: string,
   sourcePaths: readonly string[],
+  scope: ProjectSourceScope,
   token?: CancellationToken,
 ): Promise<ReadonlyMap<string, string>> {
   const response = await executeWorkspaceCommand<unknown>(
     SpotBugsLSCommands.RESOLVE_PROJECT_SOURCES,
     projectUri,
     JSON.stringify(sourcePaths),
+    scope,
     ...(token ? [token] : []),
   );
   const paths = decodeSingleResult(response, 'Invalid project source paths response.');

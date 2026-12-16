@@ -2,7 +2,7 @@ import { Uri, workspace, type CancellationToken } from 'vscode';
 import * as path from 'path';
 import { Logger } from '../core/logger';
 import { requestProjectSourcePaths } from '../lsp/javaLsGateway';
-import type { ArchiveProject, SourceLookupContext } from '../model/analysisExecutionUnit';
+import type { ProjectSourceLookup, SourceLookupContext } from '../model/analysisExecutionUnit';
 import type { Finding } from '../model/finding';
 import { getClasspaths } from './classpathService';
 import { getProjectRootPaths } from './projectDiscovery';
@@ -103,7 +103,7 @@ export function createPathResolver(overrides: Partial<PathResolverDeps> = {}) {
 
   async function resolveProjectFindings(
     findings: Finding[],
-    project: ArchiveProject,
+    project: ProjectSourceLookup,
     token?: CancellationToken,
   ): Promise<Finding[]> {
     const paths = new Set<string>();
@@ -113,10 +113,15 @@ export function createPathResolver(overrides: Partial<PathResolverDeps> = {}) {
     let resolved: ReadonlyMap<string, string> = new Map();
     if (project !== 'unavailable' && paths.size > 0 && !token?.isCancellationRequested) {
       try {
-        resolved = await deps.requestProjectSourcePaths(project.toString(), [...paths], token);
+        resolved = await deps.requestProjectSourcePaths(
+          project.uri.toString(),
+          [...paths],
+          project.scope,
+          token,
+        );
       } catch (error) {
         if (!token?.isCancellationRequested) {
-          deps.logger.log(`Project source lookup failed for ${project}: ${String(error)}`);
+          deps.logger.log(`Project source lookup failed for ${project.uri}: ${String(error)}`);
         }
       }
     }
@@ -143,8 +148,8 @@ export function createPathResolver(overrides: Partial<PathResolverDeps> = {}) {
       return [];
     }
 
-    if (lookup.archiveProject !== undefined) {
-      return resolveProjectFindings(findings, lookup.archiveProject, token);
+    if (lookup.project !== undefined) {
+      return resolveProjectFindings(findings, lookup.project, token);
     }
 
     const { preferredResource, roots: sourcepaths } = lookup;

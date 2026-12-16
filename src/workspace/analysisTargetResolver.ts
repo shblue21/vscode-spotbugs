@@ -3,7 +3,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { Logger } from '../core/logger';
 import type { DiagnosticUpdateScope } from '../model/diagnosticScope';
-import type { AnalysisExecutionUnit, ArchiveProject } from '../model/analysisExecutionUnit';
+import type { AnalysisExecutionUnit, ProjectSourceLookup } from '../model/analysisExecutionUnit';
 import type { AnalysisResolutionIssue } from '../lsp/javaLsOutcome';
 import { getClasspathsOutcome, type ClasspathScope } from './classpathService';
 import { NO_CLASS_TARGETS_CODE, NO_CLASS_TARGETS_MESSAGE } from './analysisTargetCodes';
@@ -116,7 +116,7 @@ export function createTargetResolver(overrides: Partial<TargetResolverDeps> = {}
     kind: 'source' | 'artifact';
     targetPath: string;
     sourceLookupResource: Uri;
-    archiveProject?: ArchiveProject;
+    projectLookup?: ProjectSourceLookup;
     targetResolutionRoots?: string[];
     runtimeClasspaths?: string[];
     sourcepaths?: string[];
@@ -137,7 +137,7 @@ export function createTargetResolver(overrides: Partial<TargetResolverDeps> = {}
         targetSourceRoots: args.sourcepaths,
         sourceLookup: {
           preferredResource: args.sourceLookupResource,
-          archiveProject: args.archiveProject,
+          project: args.projectLookup,
           roots: args.sourcepaths?.slice(),
         },
       },
@@ -323,7 +323,7 @@ export function createTargetResolver(overrides: Partial<TargetResolverDeps> = {}
     const isArchive = !isDirectoryTarget && isArchivePath(targetPath);
     let metadataUri: Uri | undefined = uri;
     let owningProjectRoot: string | undefined;
-    let archiveProject: ArchiveProject | undefined;
+    let projectLookup: ProjectSourceLookup | undefined;
 
     if (isDirectoryTarget || isArchive) {
       const roots = await deps.getJavaProjectRoots(token);
@@ -353,7 +353,11 @@ export function createTargetResolver(overrides: Partial<TargetResolverDeps> = {}
       }
       metadataUri = owningProjectRoot ? Uri.file(owningProjectRoot) : undefined;
       if (kind === 'artifact' && isArchive) {
-        archiveProject = roots === undefined ? 'unavailable' : metadataUri;
+        if (roots === undefined) {
+          projectLookup = 'unavailable';
+        } else if (metadataUri) {
+          projectLookup = { uri: metadataUri, scope: 'all' };
+        }
       }
     }
 
@@ -481,7 +485,7 @@ export function createTargetResolver(overrides: Partial<TargetResolverDeps> = {}
           kind: kind ?? 'source',
           targetPath,
           sourceLookupResource: uri,
-          archiveProject,
+          projectLookup,
           targetResolutionRoots:
             classTargetRoots.length > 0 ? classTargetRoots : targetResolutionRoots,
           runtimeClasspaths,
@@ -569,6 +573,7 @@ export function createTargetResolver(overrides: Partial<TargetResolverDeps> = {}
       kind,
       targetPath: analysisPath,
       sourceLookupResource: projectUri,
+      projectLookup: kind === 'artifact' ? { uri: projectUri, scope: 'runtime' } : undefined,
       targetResolutionRoots: classTargetRoots,
       runtimeClasspaths,
       sourcepaths,

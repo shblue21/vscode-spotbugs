@@ -40,7 +40,7 @@ Run [SpotBugs](https://spotbugs.github.io/) on Java projects in VS Code.
 1. Install **SpotBugs** from the [VS Code Marketplace](https://marketplace.visualstudio.com/items?itemName=shblue21.vscode-spotbugs) or [Open VSX](https://open-vsx.org/extension/shblue21/vscode-spotbugs).
 2. Open your Java project and wait for the Java extension to finish loading it.
 3. Save your changes and run **Analyze SpotBugs Workspace** from the Command Palette.
-4. Open **SpotBugs** in the Activity Bar. Select a finding to see its details and the affected code.
+4. Open **SpotBugs** in the Activity Bar. Select a finding to see its details and the affected code. If SpotBugs can't identify a unique source file, you can still inspect the finding, but you can't jump to its source.
 
 SpotBugs checks compiled Java classes. Workspace and project analysis build through the Java extension. For individual sources or artifacts, build your changes first.
 

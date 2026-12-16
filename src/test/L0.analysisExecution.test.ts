@@ -390,7 +390,7 @@ describe('analysisExecution', () => {
     const settings = { effort: 'default' };
     const expectedPayload = buildAnalysisRequestPayload(settings, target);
     const projectUri = vscode.Uri.file('/b') as unknown as Uri;
-    target.sourceLookup.archiveProject = projectUri;
+    target.sourceLookup.project = { uri: projectUri, scope: 'all' };
     const token = { isCancellationRequested: false } as CancellationToken;
     const calls: unknown[][] = [];
     vscode.commands.executeCommand = async (...args) => {
@@ -414,6 +414,7 @@ describe('analysisExecution', () => {
         'java.spotbugs.resolveProjectSources',
         projectUri.toString(),
         JSON.stringify(['demo/Foo.java']),
+        'all',
         token,
       ],
     ]);
