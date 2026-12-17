@@ -33,6 +33,7 @@ import type { MappedSourceRoot, ProjectSourceInfo, SourceSelection } from './cla
 interface AnalysisTarget {
   unit: AnalysisExecutionUnit;
   diagnosticScope?: DiagnosticUpdateScope;
+  isJavaSourceDirectory?: boolean;
 }
 
 interface TargetResolutionOk {
@@ -519,27 +520,24 @@ export function createTargetResolver(overrides: Partial<TargetResolverDeps> = {}
       isJavaSourceDirectoryTarget,
     );
 
-    return {
-      resolution: {
-        status: 'ok',
-        target: createAnalysisTarget({
-          kind: inputKind,
-          targetPath,
-          sourceLookupResource: uri,
-          projectLookup,
-          targetResolutionRoots:
-            classTargetRoots.length > 0 ? classTargetRoots : targetResolutionRoots,
-          runtimeClasspaths,
-          sourcepaths,
-          sourceOutputs,
-          diagnosticScope:
-            kind === 'artifact'
-              ? { kind: 'returned-files', uri }
-              : createDiagnosticScope(uri, targetPath, classTargetRoots),
-        }),
-      },
-      issues: resolutionIssues,
-    };
+    const target = createAnalysisTarget({
+      kind: inputKind,
+      targetPath,
+      sourceLookupResource: uri,
+      projectLookup,
+      targetResolutionRoots: classTargetRoots.length > 0 ? classTargetRoots : targetResolutionRoots,
+      runtimeClasspaths,
+      sourcepaths,
+      sourceOutputs,
+      diagnosticScope:
+        kind === 'artifact'
+          ? { kind: 'returned-files', uri }
+          : createDiagnosticScope(uri, targetPath, classTargetRoots),
+    });
+    if (isDirectoryTarget && isJavaSourceDirectoryTarget) {
+      target.isJavaSourceDirectory = true;
+    }
+    return { resolution: { status: 'ok', target }, issues: resolutionIssues };
   }
 
   async function findProjectFallbackOutput(

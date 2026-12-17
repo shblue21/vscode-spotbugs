@@ -345,13 +345,16 @@ describe('analysisService', () => {
     );
   });
 
-  it('skips projects and deferred Java files when the runner resolves no targets', async () => {
+  it('skips projects, Java source folders and deferred files when the runner resolves no targets', async () => {
     const config = { getAnalysisSettings: () => ({ effort: 'default' }) } as any;
     const project = vscode.Uri.file('/workspace/app') as any;
     const resolve = (kind: 'source' | 'artifact') => ({
       resolution: {
         status: 'ok' as const,
-        target: analysisTarget(project.fsPath, project, { kind }),
+        target: analysisTarget(project.fsPath, project, {
+          kind,
+          diagnosticScope: { kind: 'folder', uri: project },
+        }),
       },
       issues: [],
     });
@@ -380,9 +383,19 @@ describe('analysisService', () => {
     }
 
     const file = vscode.Uri.file('/workspace/app/src/demo/Definitions.java') as unknown as Uri;
-    const target = analysisTarget(file.fsPath, file, { kind: 'compilation-unit' });
-    resolverModule.resolveFileAnalysisTargetDetailed = async () => ({
-      resolution: { status: 'ok', target },
+    const folder = vscode.Uri.file('/workspace/app/src/demo') as unknown as Uri;
+    const deferredFile = analysisTarget(file.fsPath, file, { kind: 'compilation-unit' });
+    const sourceFolder = {
+      ...analysisTarget(folder.fsPath, folder, {
+        diagnosticScope: { kind: 'folder', uri: folder },
+      }),
+      isJavaSourceDirectory: true,
+    };
+    resolverModule.resolveFileAnalysisTargetDetailed = async (uri) => ({
+      resolution: {
+        status: 'ok',
+        target: uri.fsPath === folder.fsPath ? sourceFolder : deferredFile,
+      },
       issues: [],
     });
     const deferred = await service.analyzeFileDetailed(config, file);
@@ -393,10 +406,17 @@ describe('analysisService', () => {
     );
     assert.strictEqual(deferred.reportRuns[0].analysisStatus, 'skipped');
 
+    const empty = await service.analyzeFileDetailed(config, folder);
+    assert.strictEqual(empty.outcome.failure?.code, NO_CLASS_TARGETS_CODE);
+    assert.strictEqual(empty.outcome.failure?.message, NO_CLASS_TARGETS_MESSAGE);
+    assert.strictEqual(empty.reportRuns[0].analysisStatus, 'skipped');
+
     for (const stats of [{ targetCount: 1 }, {}]) {
       spotbugsClient.runSpotBugsAnalysis = async () => JSON.stringify({ results: [], stats });
-      const clean = await service.analyzeFileDetailed(config, file);
-      assert.strictEqual(clean.outcome.failure, undefined);
+      for (const resource of [file, folder]) {
+        const clean = await service.analyzeFileDetailed(config, resource);
+        assert.strictEqual(clean.outcome.failure, undefined);
+      }
     }
   });
 

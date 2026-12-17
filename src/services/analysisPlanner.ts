@@ -70,7 +70,11 @@ export async function planAnalysis(
         });
         continue;
       }
-      const { unit, diagnosticScope: targetScope } = result.resolution.target;
+      const {
+        unit,
+        diagnosticScope: targetScope,
+        isJavaSourceDirectory,
+      } = result.resolution.target;
       let diagnosticScope = targetScope;
       if (run.kind === 'project') {
         diagnosticScope = await resolveProjectDiagnosticScope(resource, unit, targetScope, token);
@@ -79,7 +83,7 @@ export async function planAnalysis(
         diagnosticScope = undefined;
       }
       let skipIfNoClassTargetsMessage: string | undefined;
-      if (selection.kind === 'project') {
+      if (selection.kind === 'project' || isJavaSourceDirectory) {
         skipIfNoClassTargetsMessage = NO_CLASS_TARGETS_MESSAGE;
       } else if (unit.inputs[0]?.kind === 'compilation-unit') {
         skipIfNoClassTargetsMessage = l10n.t(

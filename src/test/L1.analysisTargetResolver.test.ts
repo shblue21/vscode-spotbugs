@@ -668,6 +668,7 @@ describe('analysisTargetResolver', () => {
       mappings[nested] = output;
       const resolved = await resolve();
       assert.strictEqual(resolved.status, 'ok');
+      assert.strictEqual(resolved.target.isJavaSourceDirectory, undefined);
       assert.strictEqual(resolved.target.unit.inputs[0].kind, 'compilation-unit');
       assert.deepStrictEqual(resolved.target.unit.inputs[0].resolutionRoots, [output]);
       assert.deepStrictEqual(resolved.target.diagnosticScope, { kind: 'file', uri: file });
@@ -684,6 +685,7 @@ describe('analysisTargetResolver', () => {
       fs.writeFileSync(path.join(other, 'demo', 'Definitions.class'), '');
       const existing = await resolve();
       assert.strictEqual(existing.status, 'ok');
+      assert.strictEqual(existing.target.isJavaSourceDirectory, undefined);
       assert.deepStrictEqual(existing.target.unit.inputs[0].resolutionRoots, [other]);
       assert.strictEqual(existing.target.unit.inputs[0].kind, 'source');
     } finally {
@@ -754,6 +756,8 @@ describe('analysisTargetResolver', () => {
       '/workspace/project/generated/java/demo',
     ]) {
       const resolver = createResolver(vscode, {
+        isDirectoryTarget: true,
+        projectRootPaths: ['/workspace/project'],
         outputPath: archiveOutput,
         targetResolutionRoots: [],
         findOutputFolderFromProject: async (
@@ -777,10 +781,9 @@ describe('analysisTargetResolver', () => {
       );
 
       assert.strictEqual(result.resolution.status, 'ok', selectedFolder);
+      assert.strictEqual(result.resolution.target.isJavaSourceDirectory, true);
       assert.deepStrictEqual(
-        result.resolution.status === 'ok'
-          ? result.resolution.target.unit.inputs[0].resolutionRoots
-          : undefined,
+        result.resolution.target.unit.inputs[0].resolutionRoots,
         [looseOutput],
         selectedFolder,
       );
@@ -817,6 +820,8 @@ describe('analysisTargetResolver', () => {
     const selectedFolder = '/workspace/project/src/main/java/lib';
     const outputRoot = '/workspace/project/target/classes';
     const resolver = createResolver(vscode, {
+      isDirectoryTarget: true,
+      projectRootPaths: ['/workspace/project'],
       outputPath: outputRoot,
       sourcepaths: ['/workspace/project/src/main/java'],
       hasClassTargets: async (targetPath: string) => targetPath === selectedFolder,
@@ -828,10 +833,8 @@ describe('analysisTargetResolver', () => {
     );
 
     assert.strictEqual(result.resolution.status, 'ok');
-    assert.strictEqual(
-      result.resolution.status === 'ok' ? result.resolution.target.unit.inputs[0].path : undefined,
-      selectedFolder,
-    );
+    assert.strictEqual(result.resolution.target.isJavaSourceDirectory, undefined);
+    assert.strictEqual(result.resolution.target.unit.inputs[0].path, selectedFolder);
   });
 
   it('rejects non-source folders without direct or mapped analysis targets', async () => {
@@ -909,8 +912,11 @@ describe('analysisTargetResolver', () => {
 
       const resolver = createResolver(vscode, {
         outputPath: outputRoot,
-        hasClassTargets: async (targetPath: string) =>
-          targetPath === outputRoot || targetPath === path.join(outputRoot, 'other', 'Other.class'),
+        sourcepaths: [sourceRoot],
+        projectRootPaths: [projectRoot],
+        metadataProjectRoot: vscode.Uri.file(projectRoot).toString(),
+        isDirectoryTarget: true,
+        hasClassTargets: async (candidate) => fs.existsSync(candidate),
         containsJavaSources: async () => true,
       });
 
@@ -921,6 +927,15 @@ describe('analysisTargetResolver', () => {
 
         assert.strictEqual(result.resolution.status, 'no-class-targets', selectedPath);
       }
+
+      await fs.promises.mkdir(path.join(outputRoot, 'demo'));
+      await fs.promises.writeFile(path.join(outputRoot, 'demo', 'Missing.class'), '');
+      const { resolution } = await resolver.resolveFileAnalysisTargetDetailed(
+        vscode.Uri.file(sourceRoot) as unknown as Uri,
+      );
+      assert.strictEqual(resolution.status, 'ok');
+      assert.strictEqual(resolution.target.isJavaSourceDirectory, true);
+      assert.deepStrictEqual(resolution.target.unit.inputs[0].resolutionRoots, [outputRoot]);
     } finally {
       await fs.promises.rm(tempRoot, { recursive: true, force: true });
     }
@@ -1048,6 +1063,7 @@ describe('analysisTargetResolver', () => {
         'artifact',
       );
       assert.strictEqual(resolution.status, 'ok');
+      assert.strictEqual(resolution.target.isJavaSourceDirectory, undefined);
       return resolution.target.unit.sourceLookup.project;
     };
 

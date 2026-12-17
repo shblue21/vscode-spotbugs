@@ -114,6 +114,8 @@ Workspace analysis refreshes diagnostics for each project that completes success
 If a project fails, is skipped, or returns incomplete results, its previous diagnostics are kept.
 Findings from incomplete analyses still appear in the SpotBugs view.
 
+If SpotBugs finds no compiled classes to analyze in a Java source folder, it keeps the folder's existing diagnostics until a successful analysis or reset.
+
 Set `spotbugs.results.revealSourceOnSelection` to `false` to turn off automatic source preview.
 
 Use `spotbugs.diagnostics.severity.*` to change how findings appear in the editor and Problems view:
