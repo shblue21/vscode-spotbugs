@@ -2,6 +2,11 @@ package com.spotbugs.vscode.runner.internal;
 
 import java.io.File;
 import java.io.IOException;
+import java.io.InputStream;
+import java.nio.ByteBuffer;
+import java.nio.charset.Charset;
+import java.nio.charset.IllegalCharsetNameException;
+import java.nio.charset.UnsupportedCharsetException;
 import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
 import java.nio.file.Paths;
@@ -18,10 +23,19 @@ import java.util.concurrent.CancellationException;
 
 import org.apache.bcel.classfile.ClassParser;
 import org.apache.bcel.classfile.JavaClass;
+import org.eclipse.core.resources.IFile;
+import org.eclipse.core.resources.IResource;
+import org.eclipse.core.runtime.CoreException;
 import org.eclipse.core.runtime.IProgressMonitor;
+import org.eclipse.core.runtime.OperationCanceledException;
 import org.eclipse.jdt.core.ICompilationUnit;
 import org.eclipse.jdt.core.IType;
 import org.eclipse.jdt.core.JavaModelException;
+import org.eclipse.jdt.core.compiler.IProblem;
+import org.eclipse.jdt.core.dom.AST;
+import org.eclipse.jdt.core.dom.ASTParser;
+import org.eclipse.jdt.core.dom.AbstractTypeDeclaration;
+import org.eclipse.jdt.core.dom.CompilationUnit;
 
 /**
  * Resolves input paths (.java/.class/.jar/.zip/directories) into concrete analysis targets
@@ -488,17 +502,72 @@ public class SourceInputMaterializer {
     private Set<String> declaredTopLevelTypes(Path source, Path outputDir, IProgressMonitor monitor) {
         try {
             ICompilationUnit unit = findCompilationUnit(source, outputDir, monitor);
-            if (unit == null || unit.hasUnsavedChanges()) return Set.of();
-            Set<String> names = new HashSet<>();
-            for (IType type : unit.getTypes()) {
-                checkCanceled(monitor);
-                names.add(type.getFullyQualifiedName('$'));
-            }
-            return names;
+            if (unit == null) return Set.of();
+            if (unit.hasUnsavedChanges()) return savedTopLevelTypeNames(unit, monitor);
+            return topLevelTypeNames(unit, monitor);
         } catch (CancellationException cancelled) {
             throw cancelled;
-        } catch (JavaModelException | IOException | IllegalStateException unavailable) {
+        } catch (OperationCanceledException cancelled) {
+            throw new CancellationException(cancelled.getMessage());
+        } catch (CoreException | IOException | IllegalStateException
+                | IllegalCharsetNameException | UnsupportedCharsetException unavailable) {
             return Set.of();
+        }
+    }
+
+    private static Set<String> topLevelTypeNames(ICompilationUnit unit, IProgressMonitor monitor)
+            throws JavaModelException {
+        Set<String> names = new HashSet<>();
+        for (IType type : unit.getTypes()) {
+            checkCanceled(monitor);
+            names.add(type.getFullyQualifiedName('$'));
+        }
+        return names;
+    }
+
+    private static Set<String> savedTopLevelTypeNames(ICompilationUnit unit, IProgressMonitor monitor)
+            throws CoreException, IOException {
+        IResource resource = unit.getResource();
+        if (!(resource instanceof IFile)) return Set.of();
+        checkCanceled(monitor);
+        String savedSource = readSavedSource((IFile) resource);
+        checkCanceled(monitor);
+
+        // Parse the saved text, since the primary JDT buffer contains the editor's changes.
+        ASTParser parser = ASTParser.newParser(AST.getJLSLatest());
+        parser.setProject(unit.getJavaProject());
+        parser.setResolveBindings(false);
+        parser.setIgnoreMethodBodies(true);
+        parser.setSource(savedSource.toCharArray());
+        // Each parser starts its own task. Share cancellation, not the analysis progress.
+        IProgressMonitor parseMonitor = IProgressMonitor.nullSafe(monitor).slice(0);
+        CompilationUnit ast;
+        try {
+            ast = (CompilationUnit) parser.createAST(parseMonitor);
+        } finally {
+            parseMonitor.done();
+        }
+        checkCanceled(monitor);
+
+        // A recovered AST may omit valid types. Only trust a complete declaration list.
+        for (IProblem problem : ast.getProblems()) {
+            if (problem.isError()) return Set.of();
+        }
+        Set<String> names = new HashSet<>();
+        for (Object node : ast.types()) {
+            checkCanceled(monitor);
+            if (!(node instanceof AbstractTypeDeclaration)) return Set.of();
+            String name = ((AbstractTypeDeclaration) node).getName().getIdentifier();
+            names.add(unit.getType(name).getFullyQualifiedName('$'));
+        }
+        return names;
+    }
+
+    private static String readSavedSource(IFile file) throws CoreException, IOException {
+        try (InputStream input = file.getContents()) {
+            String source = Charset.forName(file.getCharset()).newDecoder()
+                    .decode(ByteBuffer.wrap(input.readAllBytes())).toString();
+            return source.startsWith("\uFEFF") ? source.substring(1) : source;
         }
     }
 

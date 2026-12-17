@@ -1,11 +1,14 @@
 package com.spotbugs.vscode.runner.internal;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 
+import java.io.ByteArrayInputStream;
 import java.io.File;
 import java.io.IOException;
 import java.lang.reflect.Proxy;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -21,7 +24,10 @@ import javax.tools.ToolProvider;
 import org.apache.bcel.Const;
 import org.apache.bcel.classfile.JavaClass;
 import org.apache.bcel.generic.ClassGen;
+import org.eclipse.core.resources.IFile;
 import org.eclipse.core.runtime.IProgressMonitor;
+import org.eclipse.core.runtime.NullProgressMonitor;
+import org.eclipse.core.runtime.OperationCanceledException;
 import org.eclipse.jdt.core.ICompilationUnit;
 import org.eclipse.jdt.core.IType;
 import org.junit.Rule;
@@ -223,13 +229,87 @@ public class SourceInputMaterializerTest {
     }
 
     @Test
+    public void selectsSecondaryTypesUsingSavedSourceWhenEditorIsDirty() throws Exception {
+        File src = temporaryFolder.newFolder("src");
+        File output = temporaryFolder.newFolder("bin");
+        File source = touch(mkdirs(src, "demo"), "Definitions.java");
+        Files.writeString(source.toPath(), "package demo; class Saved {}");
+        File pkg = mkdirs(output, "demo");
+        File saved = writeClass(pkg, "demo.Saved", source.getName());
+        File outside = writeClass(pkg, "demo.Outside", source.getName());
+        ICompilationUnit editor = stubDirtyCompilationUnit(source);
+        SourceInputMaterializer materializer = new SourceInputMaterializer() {
+            @Override
+            ICompilationUnit findCompilationUnit(Path path, Path root, IProgressMonitor monitor) {
+                return editor;
+            }
+        };
+        String[] inputs = { src.getPath() };
+        List<String> roots = List.of(src.getPath());
+        List<File> outputs = List.of(output);
+        assertEquals(List.of(saved.getPath()), materializer.resolveTargets(inputs, outputs, roots, null));
+
+        Files.writeString(source.toPath(), "\uFEFFpackage demo; class Saved {}");
+        IProgressMonitor analysis = new NullProgressMonitor() {
+            @Override
+            public void beginTask(String name, int totalWork) {
+                throw new AssertionError("Parsing must not restart the analysis monitor");
+            }
+        };
+        assertEquals(List.of(saved.getPath()), materializer.resolveTargets(inputs, outputs, roots, analysis));
+
+        IProgressMonitor cancelOnParse = new NullProgressMonitor() {
+            @Override
+            public IProgressMonitor slice(int work) {
+                IProgressMonitor child = super.slice(work);
+                setCanceled(true);
+                return child;
+            }
+        };
+        assertThrows(CancellationException.class,
+                () -> materializer.resolveTargets(inputs, outputs, roots, cancelOnParse));
+
+        // Keep the parent active so only the parser's own monitor can trigger cancellation.
+        List<String> events = new ArrayList<>();
+        IProgressMonitor cancelInParser = new NullProgressMonitor() {
+            @Override
+            public IProgressMonitor slice(int work) {
+                return new NullProgressMonitor() {
+                    @Override
+                    public void beginTask(String name, int totalWork) {
+                        events.add("begin");
+                        throw new OperationCanceledException();
+                    }
+
+                    @Override
+                    public void done() {
+                        events.add("done");
+                    }
+                };
+            }
+        };
+        assertThrows(CancellationException.class,
+                () -> materializer.resolveTargets(inputs, outputs, roots, cancelInParser));
+        assertEquals(List.of("begin", "done"), events);
+
+        Files.writeString(source.toPath(), "package demo; class Outside {}");
+        assertEquals(List.of(outside.getPath()), materializer.resolveTargets(inputs, outputs, roots, null));
+
+        // Incomplete declarations and invalid UTF-8 both leave ownership unknown.
+        Files.writeString(source.toPath(), "package demo; class Saved {} class ");
+        assertEquals(sortedPaths(saved, outside), sorted(materializer.resolveTargets(inputs, outputs, roots, null)));
+        Files.write(source.toPath(), new byte[] { (byte) 0xff });
+        assertEquals(sortedPaths(saved, outside), sorted(materializer.resolveTargets(inputs, outputs, roots, null)));
+    }
+
+    @Test
     public void cancellationDuringMetadataReadDoesNotPoisonTheNextCall() throws Exception {
         File project = temporaryFolder.newFolder("cancel-cache");
         File root = mkdirs(project, "src");
         File source = touch(root, "A.java");
         File out = mkdirs(project, "out");
         File target = writeClass(out, "A", "A.java");
-        org.eclipse.core.runtime.NullProgressMonitor monitor = new org.eclipse.core.runtime.NullProgressMonitor();
+        NullProgressMonitor monitor = new NullProgressMonitor();
         SourceInputMaterializer materializer = new SourceInputMaterializer() {
             boolean first = true;
             @Override
@@ -295,6 +375,25 @@ public class SourceInputMaterializerTest {
                 stubCompilationUnit(owner), "Definitions.java", output.toPath(), generated, null));
         assertTrue("Missing Holder$Helper.class must skip the entire unit", materializer.verifiedTargets(
                 stubCompilationUnit(owner, member), "Definitions.java", output.toPath(), generated, null).isEmpty());
+    }
+
+    private static ICompilationUnit stubDirtyCompilationUnit(File source) {
+        IFile file = (IFile) Proxy.newProxyInstance(IFile.class.getClassLoader(), new Class<?>[] { IFile.class },
+                (proxy, method, args) -> {
+                    if ("getCharset".equals(method.getName())) return StandardCharsets.UTF_8.name();
+                    if ("getContents".equals(method.getName())) {
+                        return new ByteArrayInputStream(Files.readAllBytes(source.toPath()));
+                    }
+                    throw new AssertionError(method);
+                });
+        return (ICompilationUnit) Proxy.newProxyInstance(ICompilationUnit.class.getClassLoader(),
+                new Class<?>[] { ICompilationUnit.class }, (proxy, method, args) -> {
+                    if ("hasUnsavedChanges".equals(method.getName())) return true;
+                    if ("getResource".equals(method.getName())) return file;
+                    if ("getJavaProject".equals(method.getName())) return null;
+                    if ("getType".equals(method.getName())) return stubType("demo." + args[0], null);
+                    throw new AssertionError(method);
+                });
     }
 
     private static ICompilationUnit stubCompilationUnit(IType... types) {
