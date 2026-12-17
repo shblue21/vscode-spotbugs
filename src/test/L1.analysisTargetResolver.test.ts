@@ -898,7 +898,111 @@ describe('analysisTargetResolver', () => {
     }
   });
 
-  it('requires mapped classes for exact Java source root preflight', async () => {
+  it('leaves class selection to Java for mapped source roots and packages', async () => {
+    const vscode = installVscodeMock();
+    const src = '/workspace/project/src/main/java';
+    const generated = `${src}/demo/generated`;
+    const output = '/workspace/project/custom';
+    const generatedOutput = '/workspace/project/target/classes';
+
+    const mappings: Record<string, string>[] = [
+      { [src]: output },
+      { [src]: output, [generated]: generatedOutput },
+    ];
+    for (const sourceOutputs of mappings) {
+      const outputs = Object.values(sourceOutputs);
+      const resolver = createResolver(vscode, {
+        isDirectoryTarget: true,
+        projectRootPaths: ['/workspace/project'],
+        sourcepaths: Object.keys(sourceOutputs),
+        sourceOutputs,
+        targetResolutionRoots: outputs,
+        containsJavaSources: async () => true,
+        hasClassTargets: async () => assert.fail('Java resolves the compiled classes'),
+        findOutputFolderFromProject: async () => assert.fail('Unexpected output fallback'),
+      });
+
+      for (const folder of [src, `${src}/demo`]) {
+        const { resolution, issues } = await resolver.resolveFileAnalysisTargetDetailed(
+          vscode.Uri.file(folder) as unknown as Uri,
+        );
+        assert.strictEqual(resolution.status, 'ok');
+        const { target } = resolution;
+        assert.strictEqual(target.isJavaSourceDirectory, true);
+        assert.strictEqual(target.diagnosticScope?.kind, 'folder');
+        assert.deepStrictEqual(target.unit.inputs[0].resolutionRoots, outputs);
+        assert.deepStrictEqual(target.unit.inputs[0].sourceOutputs, sourceOutputs);
+        assert.deepStrictEqual(issues, []);
+      }
+    }
+  });
+
+  it('keeps output discovery without a usable mapping for the owning source root', async () => {
+    const vscode = installVscodeMock();
+    const project = '/workspace/project';
+    const src = `${project}/src/main/java`;
+    const tests = `${project}/src/test/java`;
+    const testOutput = `${project}/target/test-classes`;
+    const bin = `${project}/bin`;
+
+    const mappings: Record<string, string>[] = [
+      {},
+      { [tests]: testOutput },
+      { [src]: `${project}/unlisted` },
+    ];
+    for (const sourceOutputs of mappings) {
+      const resolver = createResolver(vscode, {
+        isDirectoryTarget: true,
+        projectRootPaths: [project],
+        sourcepaths: [src, tests],
+        sourceOutputs,
+        targetResolutionRoots: [testOutput],
+        containsJavaSources: async () => true,
+        hasClassTargets: async (candidate) => candidate === `${bin}/demo`,
+        findOutputFolderFromProject: async () => bin,
+      });
+      const { resolution, issues } = await resolver.resolveFileAnalysisTargetDetailed(
+        vscode.Uri.file(`${src}/demo`) as unknown as Uri,
+      );
+      assert.strictEqual(resolution.status, 'ok');
+      assert.deepStrictEqual(resolution.target.unit.inputs[0].resolutionRoots, [bin]);
+      assert.deepStrictEqual(
+        issues.map((issue) => issue.code),
+        ['OUTPUT_FALLBACK_USED'],
+      );
+    }
+  });
+
+  it('keeps output discovery when a source folder overlaps a declared output', async () => {
+    const vscode = installVscodeMock();
+    const src = '/workspace/project/src';
+    const folder = `${src}/demo`;
+    const bin = '/workspace/project/bin';
+    for (const output of [src, folder, `${folder}/classes`]) {
+      const resolver = createResolver(vscode, {
+        isDirectoryTarget: true,
+        projectRootPaths: ['/workspace/project'],
+        sourcepaths: [src],
+        sourceOutputs: { [src]: output },
+        outputPath: output,
+        containsJavaSources: async () => true,
+        hasClassTargets: async (candidate) => candidate === `${bin}/demo`,
+        findOutputFolderFromProject: async () => bin,
+      });
+      const { resolution, issues } = await resolver.resolveFileAnalysisTargetDetailed(
+        vscode.Uri.file(folder) as unknown as Uri,
+      );
+      assert.strictEqual(resolution.status, 'ok');
+      assert.strictEqual(resolution.target.diagnosticScope?.kind, 'folder');
+      assert.deepStrictEqual(resolution.target.unit.inputs[0].resolutionRoots, [bin]);
+      assert.deepStrictEqual(
+        issues.map((issue) => issue.code),
+        ['OUTPUT_FALLBACK_USED'],
+      );
+    }
+  });
+
+  it('requires matching classes for an exact source root without an output mapping', async () => {
     const vscode = installVscodeMock();
     const tempRoot = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'spotbugs-source-root-'));
     try {
