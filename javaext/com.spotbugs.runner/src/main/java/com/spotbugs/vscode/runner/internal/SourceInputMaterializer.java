@@ -7,16 +7,21 @@ import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.Collections;
-import java.util.HashSet;
 import java.util.HashMap;
-import java.util.Optional;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.CancellationException;
 
 import org.apache.bcel.classfile.ClassParser;
+import org.apache.bcel.classfile.JavaClass;
 import org.eclipse.core.runtime.IProgressMonitor;
+import org.eclipse.jdt.core.ICompilationUnit;
+import org.eclipse.jdt.core.IType;
+import org.eclipse.jdt.core.JavaModelException;
 
 /**
  * Resolves input paths (.java/.class/.jar/.zip/directories) into concrete analysis targets
@@ -52,7 +57,7 @@ public class SourceInputMaterializer {
             IProgressMonitor monitor) throws IOException {
         List<String> targets = new ArrayList<>();
         Set<String> seen = new HashSet<>();
-        SourceFileCache sourceFiles = new SourceFileCache();
+        SourceMetadataCache metadata = new SourceMetadataCache();
         List<SourceRoot> sourceRoots = normalizeSourceRoots(sourcepaths, sourceOutputs);
         if (inputs == null) {
             return targets;
@@ -77,7 +82,7 @@ public class SourceInputMaterializer {
                         Path boundary = toNormalizedPath(nested);
                         if (boundary != null) boundaries.add(boundary);
                     }
-                    collectDeclaredSourceTree(inputFile, owner, boundaries, targets, seen, sourceFiles, monitor);
+                    collectDeclaredSourceTree(inputFile, owner, boundaries, targets, seen, metadata, monitor);
                     continue;
                 }
                 // If a source directory is selected, map it to an output directory first.
@@ -88,11 +93,11 @@ public class SourceInputMaterializer {
                         sourceOutputs != null && !sourceOutputs.isEmpty(),
                         targets,
                         seen,
-                        sourceFiles,
+                        metadata,
                         monitor
                 );
                 if (!handledAsSource) {
-                    collectTargetsRecursively(inputFile, targetResolutionRootDirs, sourceRoots, targets, seen, sourceFiles, monitor);
+                    collectTargetsRecursively(inputFile, targetResolutionRootDirs, sourceRoots, targets, seen, metadata, monitor);
                 }
                 continue;
             }
@@ -101,13 +106,13 @@ public class SourceInputMaterializer {
                 continue;
             }
             if (isJavaSourceFile(inputPath)) {
-                addTargetsForJavaFile(inputPath, targetResolutionRootDirs, sourceRoots, targets, seen, sourceFiles, monitor);
+                addTargetsForJavaFile(inputPath, targetResolutionRootDirs, sourceRoots, targets, seen, metadata, monitor);
                 continue;
             }
             // Unknown type: add existing file or scan directory
             if (inputFile.exists()) {
                 if (inputFile.isFile()) addIfNew(inputFile.getAbsolutePath(), targets, seen);
-                else if (inputFile.isDirectory()) collectTargetsRecursively(inputFile, targetResolutionRootDirs, sourceRoots, targets, seen, sourceFiles, monitor);
+                else if (inputFile.isDirectory()) collectTargetsRecursively(inputFile, targetResolutionRootDirs, sourceRoots, targets, seen, metadata, monitor);
             }
         }
         return targets;
@@ -125,7 +130,7 @@ public class SourceInputMaterializer {
             List<SourceRoot> sourceRoots,
             List<String> out,
             Set<String> seen,
-            SourceFileCache sourceFiles,
+            SourceMetadataCache metadata,
             IProgressMonitor monitor
     ) throws IOException {
         File[] children = dir.listFiles();
@@ -133,7 +138,7 @@ public class SourceInputMaterializer {
         for (File c : children) {
             checkCanceled(monitor);
             if (c.isDirectory()) {
-                collectTargetsRecursively(c, targetResolutionRootDirs, sourceRoots, out, seen, sourceFiles, monitor);
+                collectTargetsRecursively(c, targetResolutionRootDirs, sourceRoots, out, seen, metadata, monitor);
                 continue;
             }
             if (!c.isFile()) {
@@ -145,7 +150,7 @@ public class SourceInputMaterializer {
                 continue;
             }
             if (isJavaSourceFile(name)) {
-                addTargetsForJavaFile(c.getAbsolutePath(), targetResolutionRootDirs, sourceRoots, out, seen, sourceFiles, monitor);
+                addTargetsForJavaFile(c.getAbsolutePath(), targetResolutionRootDirs, sourceRoots, out, seen, metadata, monitor);
                 continue;
             }
         }
@@ -158,7 +163,7 @@ public class SourceInputMaterializer {
             boolean sourceOutputsDeclared,
             List<String> out,
             Set<String> seen,
-            SourceFileCache sourceFiles,
+            SourceMetadataCache metadata,
             IProgressMonitor monitor
     ) throws IOException {
         String relativeDir = deriveRelativeDirectoryPathFromSource(sourceDir, sourceRoots, monitor);
@@ -191,7 +196,7 @@ public class SourceInputMaterializer {
                             sourceRoots,
                             out,
                             seen,
-                            sourceFiles,
+                            metadata,
                             monitor
                     );
                 }
@@ -210,10 +215,10 @@ public class SourceInputMaterializer {
         }
         if (relativeDir.isEmpty()) {
             if (!boundaries.isEmpty() && owner != null && owner.outputRoot != null) {
-                collectDeclaredSourceTree(sourceDirFile, owner, boundaries, out, seen, sourceFiles, monitor);
+                collectDeclaredSourceTree(sourceDirFile, owner, boundaries, out, seen, metadata, monitor);
             } else {
                 collectMappedClassesForSourceTree(sourceDirFile, targetResolutionRootDirs, sourceRoots,
-                        out, seen, sourceFiles, monitor);
+                        out, seen, metadata, monitor);
             }
         } else {
             List<File> selectedOutputs = owner != null && owner.outputRoot != null
@@ -223,14 +228,15 @@ public class SourceInputMaterializer {
                 if (outputRoot == null) continue;
                 File outputDir = new File(outputRoot, normalizePath(relativeDir));
                 if (outputDir.isDirectory()) {
-                    collectClassesForSelectedSources(sourceDirFile, outputDir, boundaries, out, seen, sourceFiles, monitor);
+                    collectClassesForSelectedSources(sourceDirFile, outputDir, outputRoot, boundaries,
+                            out, seen, metadata, monitor);
                 }
             }
         }
         for (SourceRoot root : sourceRoots) {
             checkCanceled(monitor);
             if (boundaries.contains(root.path) && root.outputRoot != null) {
-                collectDeclaredSourceTree(root.path.toFile(), root, boundaries, out, seen, sourceFiles, monitor);
+                collectDeclaredSourceTree(root.path.toFile(), root, boundaries, out, seen, metadata, monitor);
             }
         }
         return true;
@@ -239,7 +245,7 @@ public class SourceInputMaterializer {
     /** Each declared descendant owns its walk; deeper roots are handled independently. */
     private void collectDeclaredSourceTree(File directory, SourceRoot owner,
             Set<Path> boundaries, List<String> out, Set<String> seen,
-            SourceFileCache sourceFiles, IProgressMonitor monitor) throws IOException {
+            SourceMetadataCache metadata, IProgressMonitor monitor) throws IOException {
         checkCanceled(monitor);
         File[] children = directory.listFiles();
         if (children == null) return;
@@ -247,13 +253,13 @@ public class SourceInputMaterializer {
             checkCanceled(monitor);
             if (child.isDirectory()) {
                 if (boundaries.contains(child.toPath().toAbsolutePath().normalize())) continue;
-                collectDeclaredSourceTree(child, owner, boundaries, out, seen, sourceFiles, monitor);
+                collectDeclaredSourceTree(child, owner, boundaries, out, seen, metadata, monitor);
             } else if (child.isFile() && isJavaSourceFile(child.getName())) {
                 String relative = normalizeRelativePath(owner.path.relativize(child.toPath()
                         .toAbsolutePath().normalize()).toString());
                 String classRelative = toClassRelativePath(relative);
                 if (classRelative != null) {
-                    addClassFamily(owner.outputRoot.toFile(), classRelative, out, seen, sourceFiles, monitor);
+                    addClassFamily(child, owner.outputRoot.toFile(), classRelative, out, seen, metadata, monitor);
                 }
             }
         }
@@ -280,7 +286,7 @@ public class SourceInputMaterializer {
             List<SourceRoot> sourceRoots,
             List<String> out,
             Set<String> seen,
-            SourceFileCache sourceFiles,
+            SourceMetadataCache metadata,
             IProgressMonitor monitor
     ) throws IOException {
         File[] children = sourceDir.listFiles();
@@ -288,9 +294,9 @@ public class SourceInputMaterializer {
         for (File c : children) {
             checkCanceled(monitor);
             if (c.isDirectory()) {
-                collectMappedClassesForSourceTree(c, targetResolutionRootDirs, sourceRoots, out, seen, sourceFiles, monitor);
+                collectMappedClassesForSourceTree(c, targetResolutionRootDirs, sourceRoots, out, seen, metadata, monitor);
             } else if (c.isFile() && isJavaSourceFile(c.getName())) {
-                addTargetsForJavaFile(c.getAbsolutePath(), targetResolutionRootDirs, sourceRoots, out, seen, sourceFiles, monitor);
+                addTargetsForJavaFile(c.getAbsolutePath(), targetResolutionRootDirs, sourceRoots, out, seen, metadata, monitor);
             }
         }
     }
@@ -316,10 +322,11 @@ public class SourceInputMaterializer {
     private void collectClassesForSelectedSources(
             File sourceDir,
             File outputDir,
+            File outputRoot,
             Set<Path> boundaries,
             List<String> out,
             Set<String> seen,
-            SourceFileCache sourceFiles,
+            SourceMetadataCache metadata,
             IProgressMonitor monitor
     ) {
         File[] children = outputDir.listFiles();
@@ -332,28 +339,29 @@ public class SourceInputMaterializer {
                 collectClassesForSelectedSources(
                         childSource,
                         c,
+                        outputRoot,
                         boundaries,
                         out,
                         seen,
-                        sourceFiles,
+                        metadata,
                         monitor
                 );
                 continue;
             }
             if (c.isFile() && isClassFile(c.getName())) {
-                if (hasSelectedSource(c, sourceDir, sourceFiles, monitor)) {
+                if (hasSelectedSource(c, sourceDir, outputRoot, metadata, monitor)) {
                     addIfNew(c.getAbsolutePath(), out, seen);
                 }
             }
         }
     }
 
-    private boolean hasSelectedSource(File classFile, File sourceDir,
-            SourceFileCache sourceFiles, IProgressMonitor monitor) {
-        String sourceFileName = sourceFiles.read(classFile, monitor);
-        return sourceFileName == null
-                || !isJavaSourceFile(sourceFileName)
-                || new File(sourceDir, sourceFileName).isFile();
+    private boolean hasSelectedSource(File classFile, File sourceDir, File outputRoot,
+            SourceMetadataCache metadata, IProgressMonitor monitor) {
+        ClassMetadata info = metadata.read(classFile, monitor);
+        if (info == null || !isJavaSourceFile(info.sourceFile)) return true;
+        File source = new File(sourceDir, info.sourceFile);
+        return source.isFile() && matchesDeclaredType(source, classFile, outputRoot, info, metadata, monitor);
     }
 
     private void addTargetsForJavaFile(
@@ -362,7 +370,7 @@ public class SourceInputMaterializer {
             List<SourceRoot> sourceRoots,
             List<String> out,
             Set<String> seen,
-            SourceFileCache sourceFiles,
+            SourceMetadataCache metadata,
             IProgressMonitor monitor
     ) throws IOException {
         if (targetResolutionRootDirs == null || targetResolutionRootDirs.isEmpty()) return;
@@ -373,18 +381,22 @@ public class SourceInputMaterializer {
         List<File> outputRoots = match.outputRoot == null
                 ? targetResolutionRootDirs
                 : Collections.singletonList(match.outputRoot.toFile());
+        File source = new File(javaPath);
         for (File dir : outputRoots) {
             checkCanceled(monitor);
-            if (dir != null && addClassFamily(dir, classRel, out, seen, sourceFiles, monitor)) return;
+            if (dir != null && addClassFamily(source, dir, classRel, out, seen, metadata, monitor)) {
+                return;
+            }
         }
     }
 
     private boolean addClassFamily(
+            File source,
             File outputRoot,
             String classRel,
             List<String> out,
             Set<String> seen,
-            SourceFileCache sourceFiles,
+            SourceMetadataCache metadata,
             IProgressMonitor monitor
     ) {
         File anchor = new File(outputRoot, classRel);
@@ -409,7 +421,7 @@ public class SourceInputMaterializer {
             String siblingName = sibling.getName();
             if (isClassFile(siblingName) && (
                     (anchor.isFile() && siblingName.startsWith(nestedPrefix))
-                    || belongsToSource(sibling, baseName + ".java", sourceFiles, monitor))) {
+                    || belongsToSource(sibling, source, outputRoot, metadata, monitor))) {
                 nestedClasses.add(sibling);
             }
         }
@@ -422,36 +434,110 @@ public class SourceInputMaterializer {
         return found;
     }
 
-    private boolean belongsToSource(File classFile, String sourceName,
-            SourceFileCache sourceFiles, IProgressMonitor monitor) {
-        return sourceName.equals(sourceFiles.read(classFile, monitor));
+    private boolean belongsToSource(File classFile, File source, File outputRoot,
+            SourceMetadataCache metadata, IProgressMonitor monitor) {
+        ClassMetadata info = metadata.read(classFile, monitor);
+        return info != null && source.getName().equals(info.sourceFile)
+                && matchesDeclaredType(source, classFile, outputRoot, info, metadata, monitor);
     }
 
-    String readSourceFile(File classFile) throws IOException {
-        return SourcePathPolicy.sourceFileName(
-                new ClassParser(classFile.getAbsolutePath()).parse().getSourceFileName());
+    // A shared output may contain classes from two different files named e.g. Definitions.java.
+    // Keep the old selection when the enclosing chain or the source model is unavailable.
+    private boolean matchesDeclaredType(File source, File classFile, File outputRoot, ClassMetadata info,
+            SourceMetadataCache metadata, IProgressMonitor monitor) {
+        ClassMetadata owner = findTopLevelClass(classFile, info, metadata, monitor);
+        if (owner == null) return true;
+        String type = owner.className;
+        if (owner.sourceFile.equals(unqualifiedClassName(type) + ".java")) return true;
+
+        Set<String> declared = metadata.declaredTypes(source.toPath(), outputRoot.toPath(), monitor);
+        return declared.isEmpty() || declared.contains(type);
     }
 
-    /** Metadata only: callers retain their distinct treatment of unknown source names. */
-    private final class SourceFileCache {
-        private final Map<Path, Optional<String>> names = new HashMap<>();
+    private static String unqualifiedClassName(String className) {
+        return className.substring(className.lastIndexOf('.') + 1);
+    }
 
-        String read(File file, IProgressMonitor monitor) {
+    private ClassMetadata findTopLevelClass(File classFile, ClassMetadata info,
+            SourceMetadataCache metadata, IProgressMonitor monitor) {
+        if (info.enclosingClass == null) return info;
+        Path packageDir = classFile.toPath().toAbsolutePath().normalize().getParent();
+        Set<String> visited = new HashSet<>();
+        while (info.enclosingClass != null) {
+            if (!visited.add(info.className)) return null;
+            String parent = info.enclosingClass;
+            String simpleName = unqualifiedClassName(parent);
+            if (SourcePathPolicy.sourceFileName(simpleName) == null) return null;
+            File parentFile = packageDir.resolve(simpleName + ".class").toFile();
+            ClassMetadata enclosing = metadata.read(parentFile, monitor);
+            if (enclosing == null
+                    || !parent.equals(enclosing.className)
+                    || !info.sourceFile.equals(enclosing.sourceFile)) {
+                return null;
+            }
+            info = enclosing;
+        }
+        return info;
+    }
+
+    JavaClass readClass(File classFile) throws IOException {
+        return new ClassParser(classFile.getAbsolutePath()).parse();
+    }
+
+    // External compilers may produce valid classes without a JDT build state.
+    private Set<String> declaredTopLevelTypes(Path source, Path outputDir, IProgressMonitor monitor) {
+        try {
+            ICompilationUnit unit = findCompilationUnit(source, outputDir, monitor);
+            if (unit == null || unit.hasUnsavedChanges()) return Set.of();
+            Set<String> names = new HashSet<>();
+            for (IType type : unit.getTypes()) {
+                checkCanceled(monitor);
+                names.add(type.getFullyQualifiedName('$'));
+            }
+            return names;
+        } catch (CancellationException cancelled) {
+            throw cancelled;
+        } catch (JavaModelException | IOException | IllegalStateException unavailable) {
+            return Set.of();
+        }
+    }
+
+    ICompilationUnit findCompilationUnit(Path source, Path output, IProgressMonitor monitor)
+            throws JavaModelException, IOException {
+        return CompilationUnitInputMaterializer.findUniqueUnit(source, output, false, monitor);
+    }
+
+    /** Cache facts for this input, never a selection decision shared between source roots. */
+    private final class SourceMetadataCache {
+        private final Map<Path, Optional<ClassMetadata>> classes = new HashMap<>();
+        private final Map<List<Path>, Set<String>> declarations = new HashMap<>();
+
+        Set<String> declaredTypes(Path source, Path output, IProgressMonitor monitor) {
+            checkCanceled(monitor);
+            Path path = source.toAbsolutePath().normalize();
+            Path root = output.toAbsolutePath().normalize();
+            Set<String> names = declarations.computeIfAbsent(List.of(path, root),
+                    key -> declaredTopLevelTypes(path, root, monitor));
+            checkCanceled(monitor);
+            return names;
+        }
+
+        ClassMetadata read(File file, IProgressMonitor monitor) {
             checkCanceled(monitor);
             Path key = file.toPath().toAbsolutePath().normalize();
-            Optional<String> name = names.get(key);
-            if (name == null) {
+            Optional<ClassMetadata> info = classes.get(key);
+            if (info == null) {
                 try {
-                    name = Optional.ofNullable(readSourceFile(file));
-                } catch (java.util.concurrent.CancellationException cancelled) {
+                    info = Optional.of(new ClassMetadata(readClass(file)));
+                } catch (CancellationException cancelled) {
                     throw cancelled;
                 } catch (IOException | RuntimeException unreadable) {
-                    name = Optional.empty();
+                    info = Optional.empty();
                 }
                 checkCanceled(monitor);
-                names.put(key, name);
+                classes.put(key, info);
             }
-            return name.orElse(null);
+            return info.orElse(null);
         }
     }
 
@@ -637,7 +723,7 @@ public class SourceInputMaterializer {
 
     private static void checkCanceled(IProgressMonitor monitor) {
         if (monitor != null && monitor.isCanceled()) {
-            throw new java.util.concurrent.CancellationException("Command cancelled");
+            throw new CancellationException("Command cancelled");
         }
     }
 

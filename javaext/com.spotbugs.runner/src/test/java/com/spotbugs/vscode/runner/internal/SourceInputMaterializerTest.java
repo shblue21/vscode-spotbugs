@@ -6,6 +6,8 @@ import static org.junit.Assert.assertTrue;
 import java.io.File;
 import java.io.IOException;
 import java.lang.reflect.Proxy;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -14,8 +16,12 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CancellationException;
 
+import javax.tools.ToolProvider;
+
 import org.apache.bcel.Const;
+import org.apache.bcel.classfile.JavaClass;
 import org.apache.bcel.generic.ClassGen;
+import org.eclipse.core.runtime.IProgressMonitor;
 import org.eclipse.jdt.core.ICompilationUnit;
 import org.eclipse.jdt.core.IType;
 import org.junit.Rule;
@@ -135,9 +141,9 @@ public class SourceInputMaterializerTest {
         Map<String, Integer> reads = new LinkedHashMap<>();
         SourceInputMaterializer materializer = new SourceInputMaterializer() {
             @Override
-            String readSourceFile(File file) throws IOException {
+            JavaClass readClass(File file) throws IOException {
                 reads.merge(file.getName(), 1, Integer::sum);
-                return super.readSourceFile(file);
+                return super.readClass(file);
             }
         };
         List<String> roots = Collections.singletonList(root.getAbsolutePath());
@@ -159,6 +165,64 @@ public class SourceInputMaterializerTest {
     }
 
     @Test
+    public void checksSecondaryClassFamiliesAgainstEachSourceSharingAnOutput() throws Exception {
+        File src = temporaryFolder.newFolder("src");
+        File shared = temporaryFolder.newFolder("shared");
+        File out = temporaryFolder.newFolder("bin");
+        File pkg = mkdirs(src, "demo");
+        Path localSource = touch(pkg, "Definitions.java").toPath();
+        Path sharedSource = touch(mkdirs(shared, "demo"), "Definitions.java").toPath();
+        Files.writeString(localSource, "package demo; class Keep { class Member {} } class Cash$Flow {}");
+        Files.writeString(sharedSource, "package demo; class Keep$Foreign { class Part {} } "
+                + "class Outside { Object a = new Object() { class Child {} }; "
+                + "Object f() { class Local { class Member {} } return new Local(); } }");
+        assertEquals(0, ToolProvider.getSystemJavaCompiler().run(null, null, null,
+                "-proc:none", "-d", out.getPath(), localSource.toString(), sharedSource.toString()));
+
+        Map<Path, Integer> lookups = new LinkedHashMap<>();
+        Map<File, Integer> reads = new LinkedHashMap<>();
+        SourceInputMaterializer materializer = new SourceInputMaterializer() {
+            @Override
+            ICompilationUnit findCompilationUnit(Path source, Path output, IProgressMonitor monitor) {
+                assertEquals(out.toPath(), output);
+                lookups.merge(source, 1, Integer::sum);
+                if (source.equals(localSource)) {
+                    return stubCompilationUnit(stubType("demo.Keep", null), stubType("demo.Cash$Flow", null));
+                }
+                assertEquals(sharedSource, source);
+                return stubCompilationUnit(stubType("demo.Keep$Foreign", null), stubType("demo.Outside", null));
+            }
+
+            @Override
+            JavaClass readClass(File file) throws IOException {
+                reads.merge(file, 1, Integer::sum);
+                return super.readClass(file);
+            }
+        };
+        List<String> roots = List.of(src.getPath(), shared.getPath());
+        Map<String, String> mappings = Map.of(src.getPath(), out.getPath(), shared.getPath(), out.getPath());
+        File classes = new File(out, "demo");
+        for (File selected : List.of(src, pkg)) {
+            lookups.clear();
+            reads.clear();
+            List<String> actual = materializer.resolveTargets(new String[] { selected.getPath() },
+                    List.of(out), roots, mappings, null);
+            assertEquals(sortedPaths(new File(classes, "Keep.class"), new File(classes, "Keep$Member.class"),
+                    new File(classes, "Cash$Flow.class")), sorted(actual));
+            assertEquals(Map.of(localSource, 1), lookups);
+            assertTrue(reads.values().stream().allMatch(count -> count == 1));
+        }
+
+        lookups.clear();
+        reads.clear();
+        List<String> both = materializer.resolveTargets(new String[] { src.getPath(), shared.getPath() },
+                List.of(out), roots, mappings, null);
+        assertEquals(sortedPaths(classes.listFiles()), sorted(both));
+        assertEquals(Map.of(localSource, 1, sharedSource, 1), lookups);
+        assertTrue(reads.values().stream().allMatch(count -> count == 1));
+    }
+
+    @Test
     public void cancellationDuringMetadataReadDoesNotPoisonTheNextCall() throws Exception {
         File project = temporaryFolder.newFolder("cancel-cache");
         File root = mkdirs(project, "src");
@@ -169,9 +233,9 @@ public class SourceInputMaterializerTest {
         SourceInputMaterializer materializer = new SourceInputMaterializer() {
             boolean first = true;
             @Override
-            String readSourceFile(File file) throws IOException {
+            JavaClass readClass(File file) throws IOException {
                 if (first) { first = false; monitor.setCanceled(true); }
-                return super.readSourceFile(file);
+                return super.readClass(file);
             }
         };
         try {
@@ -236,6 +300,7 @@ public class SourceInputMaterializerTest {
     private static ICompilationUnit stubCompilationUnit(IType... types) {
         return (ICompilationUnit) Proxy.newProxyInstance(ICompilationUnit.class.getClassLoader(),
                 new Class<?>[] { ICompilationUnit.class }, (proxy, method, args) -> {
+                    if ("hasUnsavedChanges".equals(method.getName())) return false;
                     if ("getAllTypes".equals(method.getName())) return types;
                     if ("getTypes".equals(method.getName())) {
                         return Arrays.stream(types)
