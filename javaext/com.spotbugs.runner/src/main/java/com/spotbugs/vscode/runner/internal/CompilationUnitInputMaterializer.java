@@ -34,7 +34,7 @@ final class CompilationUnitInputMaterializer {
         if (!Files.isRegularFile(source)) return List.of();
         Path outputDir = output.toPath().toRealPath();
         try {
-            ICompilationUnit unit = findUniqueUnit(source, outputDir, monitor);
+            ICompilationUnit unit = findUniqueUnit(source, outputDir, true, monitor);
             if (unit == null || unit.hasUnsavedChanges()) return List.of();
 
             IRegion region = JavaCore.newRegion();
@@ -55,7 +55,8 @@ final class CompilationUnitInputMaterializer {
         }
     }
 
-    private ICompilationUnit findUniqueUnit(Path source, Path outputDir, IProgressMonitor monitor)
+    static ICompilationUnit findUniqueUnit(Path source, Path outputDir, boolean requireBuildState,
+            IProgressMonitor monitor)
             throws JavaModelException, IOException {
         IWorkspaceRoot workspace = ResourcesPlugin.getWorkspace().getRoot();
         ICompilationUnit match = null;
@@ -65,7 +66,7 @@ final class CompilationUnitInputMaterializer {
             IClasspathEntry owner = project.findContainingClasspathEntry(file);
             if (owner == null
                     || owner.getEntryKind() != IClasspathEntry.CPE_SOURCE
-                    || !project.hasBuildState()) {
+                    || (requireBuildState && !project.hasBuildState())) {
                 continue;
             }
 
