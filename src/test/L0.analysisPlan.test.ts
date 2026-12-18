@@ -3,11 +3,14 @@ import type { AnalysisPlan, PlannedAnalysisUnit } from '../model/analysisPlan';
 import { installVscodeMock } from './helpers/mockVscode';
 
 describe('analysis plan execution', () => {
-  it('keeps a failure, prefers cancellation, and reports a missing outcome', () => {
+  it('preserves failure metadata and distinguishes errors from explicit failures', () => {
     const vscode = installVscodeMock();
     const { summarizeResourceResults } =
       require('../services/analysisService') as typeof import('../services/analysisService');
     const uri = vscode.Uri.file('/workspace/A.java') as any;
+    const reportSummary = { analyzedClassCount: 1 };
+    const nativeSarif = '{"version":"2.1.0","runs":[]}';
+    const baselineXml = '<BugCollection/>';
     const planResult = {
       results: [],
       context: { resolutionIssues: [] },
@@ -17,6 +20,10 @@ describe('analysis plan execution', () => {
           selectionIndex: 0,
           outcome: {
             findings: [],
+            stats: { spotbugsVersion: '4.10.4' },
+            reportSummary,
+            nativeSarif,
+            baselineXml,
             failure: {
               kind: 'target' as const,
               level: 'error' as const,
@@ -27,7 +34,24 @@ describe('analysis plan execution', () => {
         },
       ],
     };
-    assert.strictEqual(summarizeResourceResults(uri, planResult).outcome.failure?.code, 'BROKEN');
+    const failed = summarizeResourceResults(uri, planResult);
+    assert.strictEqual(failed.outcome.failure?.code, 'BROKEN');
+    const [run] = failed.reportRuns;
+    assert.strictEqual(run.analysisStatus, 'failed');
+    assert.strictEqual(run.spotbugsVersion, '4.10.4');
+    assert.deepStrictEqual(run.summary, reportSummary);
+    assert.strictEqual(run.nativeSarif, nativeSarif);
+    assert.strictEqual(run.baselineXml, baselineXml);
+
+    const errors = [{ code: 'BROKEN', message: 'Failed' }];
+    const errorsOnly = summarizeResourceResults(uri, {
+      ...planResult,
+      outcomes: [{ selectionIndex: 0, outcome: { findings: [], errors } }],
+    });
+    assert.deepStrictEqual(errorsOnly.outcome.errors, errors);
+    assert.strictEqual(errorsOnly.outcome.failure, undefined);
+    assert.strictEqual(errorsOnly.reportRuns[0].analysisStatus, undefined);
+
     assert.strictEqual(
       summarizeResourceResults(uri, { ...planResult, cancelled: true }).outcome.failure?.code,
       'ANALYSIS_CANCELLED',

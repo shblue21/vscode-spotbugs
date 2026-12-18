@@ -1,14 +1,13 @@
 import { CancellationToken, Uri } from 'vscode';
 import type { Config } from '../core/config';
 import type { AnalysisResolutionIssue } from '../lsp/javaLsOutcome';
-import { isIncompleteAnalysisWarning } from '../model/analysisErrors';
 import type { AnalysisOutcome } from '../model/analysisOutcome';
 import type { AnalysisWarning } from '../model/analysisProtocol';
 import type { DiagnosticUpdateScope } from '../model/diagnosticScope';
 import type { AnalysisPlan, AnalysisSelection } from '../model/analysisPlan';
 import type { AnalysisReportRun } from '../model/analysisReport';
 import { createAnalysisFailureOutcome, runAnalysisTarget } from './analysisExecution';
-import { projectResultFromOutcome, type ProjectResult } from './projectResult';
+import { projectResultFromOutcome, resourceReportRun, type ProjectResult } from './projectResult';
 import { planAnalysis } from './analysisPlanner';
 import { NO_CLASS_TARGETS_CODE, NO_CLASS_TARGETS_MESSAGE } from '../workspace/analysisTargetCodes';
 
@@ -147,33 +146,14 @@ export function summarizeResourceResults(
   uri: Uri,
   result: PlanExecutionResult,
 ): AnalysisExecutionResult {
-  const outcomes = result.outcomes.map((entry) => entry.outcome);
   const outcome: AnalysisOutcome = result.cancelled
     ? createAnalysisFailureOutcome(uri.fsPath, 'ANALYSIS_CANCELLED', 'Analysis cancelled')
-    : (outcomes[0] ??
+    : (result.outcomes[0]?.outcome ??
       createAnalysisFailureOutcome(uri.fsPath, NO_CLASS_TARGETS_CODE, NO_CLASS_TARGETS_MESSAGE));
   return {
     cancelled: result.cancelled === true,
     outcome,
-    reportRuns: outcomes.map((entry) => ({
-      projectUri: uri.toString(),
-      findings: entry.findings,
-      ...(!entry.failure && entry.warnings?.some(isIncompleteAnalysisWarning)
-        ? { analysisIncomplete: true }
-        : {}),
-      ...(entry.failure
-        ? {
-            analysisStatus:
-              entry.failure.code === NO_CLASS_TARGETS_CODE
-                ? ('skipped' as const)
-                : ('failed' as const),
-          }
-        : {}),
-      spotbugsVersion: entry.stats?.spotbugsVersion,
-      summary: entry.reportSummary,
-      nativeSarif: entry.nativeSarif,
-      baselineXml: entry.baselineXml,
-    })),
+    reportRuns: result.outcomes.map((entry) => resourceReportRun(uri.toString(), entry.outcome)),
     context: { ...result.context, diagnosticScope: result.outcomes[0]?.diagnosticScope },
   };
 }
