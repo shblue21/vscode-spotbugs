@@ -14,6 +14,10 @@ export function isPathInsideOrEqual(parentPath: string, candidatePath: string): 
   );
 }
 
+export function pathsOverlap(left: string, right: string): boolean {
+  return isPathInsideOrEqual(left, right) || isPathInsideOrEqual(right, left);
+}
+
 export function absolutePathKey(value: string): string {
   const normalized = path.normalize(path.resolve(value));
   return process.platform === 'win32' ? normalized.toLowerCase() : normalized;

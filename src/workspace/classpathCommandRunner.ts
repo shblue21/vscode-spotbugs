@@ -19,6 +19,7 @@ import {
   isPathInsideOrEqual,
   isWindowsPath,
   pathComparisonKey,
+  pathsOverlap,
   samePath,
   uniquePaths,
 } from './pathIdentity';
@@ -372,10 +373,6 @@ function getProjectSourceInfo(
     testOnlyOutputs,
     externalRuntimeSources,
   };
-}
-
-function pathsOverlap(left: string, right: string): boolean {
-  return isPathInsideOrEqual(left, right) || isPathInsideOrEqual(right, left);
 }
 
 function selectSharedOutputSources(

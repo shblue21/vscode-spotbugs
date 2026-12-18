@@ -23,6 +23,7 @@ import { containsMatchingFile } from './fileTraversal';
 import {
   isPathInsideOrEqual,
   pathComparisonKey,
+  pathsOverlap,
   relativePath,
   samePath,
   uniquePaths,
@@ -331,10 +332,7 @@ export function createTargetResolver(overrides: Partial<TargetResolverDeps> = {}
       );
   }
 
-  async function findMappedJavaOutput(
-    sourcePath: string,
-    classpath: ClasspathInfo,
-  ): Promise<string | undefined> {
+  function getMappedOutput(sourcePath: string, classpath: ClasspathInfo): string | undefined {
     const owner = findContainingSourcepathCandidates(sourcePath, classpath.sourcepaths)[0];
     if (!owner) return undefined;
 
@@ -342,7 +340,15 @@ export function createTargetResolver(overrides: Partial<TargetResolverDeps> = {}
     if (!output || !classpath.targetResolutionRoots?.some((root) => samePath(root, output))) {
       return undefined;
     }
-    if (!(await deps.isDirectory(output))) return undefined;
+    return output;
+  }
+
+  async function findMappedOutputWithClasses(
+    sourcePath: string,
+    classpath: ClasspathInfo,
+  ): Promise<string | undefined> {
+    const output = getMappedOutput(sourcePath, classpath);
+    if (!output || !(await deps.isDirectory(output))) return undefined;
     return (await deps.hasLooseClassTargets(output)) ? output : undefined;
   }
 
@@ -433,18 +439,28 @@ export function createTargetResolver(overrides: Partial<TargetResolverDeps> = {}
 
     let resolvedOutputPath: string | undefined;
     let targetRootCandidates = targetResolutionRoots ?? [];
-    let isJavaSourceDirectoryTarget = false;
     let inputKind: AnalysisInputKind = kind ?? 'source';
-    if (kind === 'artifact') {
-      if (!(await deps.hasClassTargets(targetPath)))
-        return { resolution: noClassTargets(), issues: resolutionIssues };
-    } else if (!deps.isBytecodeTarget(targetPath)) {
+    const isBytecode = kind === 'artifact' || deps.isBytecodeTarget(targetPath);
+    const isJavaSourceDirectoryTarget =
+      !isBytecode &&
+      isDirectoryTarget &&
+      (await isJavaSourceDirectoryPath(targetPath, sourcepaths, deps.containsJavaSources));
+    // Java can match secondary classes that filename-based preflight would miss.
+    const useDeclaredOutputs =
+      isJavaSourceDirectoryTarget &&
+      !!getMappedOutput(targetPath, classpathInfo) &&
+      !targetRootCandidates.some((root) => pathsOverlap(root, targetPath));
+
+    if (isBytecode) {
+      if (!(await deps.hasClassTargets(targetPath))) {
+        const message =
+          kind === 'artifact'
+            ? undefined
+            : `Skipping SpotBugs analysis for ${targetPath}: target does not exist.`;
+        return { resolution: noClassTargets(message), issues: resolutionIssues };
+      }
+    } else if (!useDeclaredOutputs) {
       const isJavaSourceTarget = isJavaSourceFile(targetPath);
-      isJavaSourceDirectoryTarget = await isJavaSourceDirectoryPath(
-        targetPath,
-        sourcepaths,
-        deps.containsJavaSources,
-      );
       const requiresMappedLooseOutput = isJavaSourceTarget || isJavaSourceDirectoryTarget;
       const directTargetHasClassTargets =
         !requiresMappedLooseOutput && (await deps.hasClassTargets(targetPath));
@@ -488,7 +504,7 @@ export function createTargetResolver(overrides: Partial<TargetResolverDeps> = {}
         // Without a filename match, let JDT verify the generated classes.
         const mappedOutput =
           isJavaSourceTarget && !isDirectoryTarget
-            ? await findMappedJavaOutput(targetPath, classpathInfo)
+            ? await findMappedOutputWithClasses(targetPath, classpathInfo)
             : undefined;
         if (!mappedOutput) {
           return {
@@ -504,21 +520,16 @@ export function createTargetResolver(overrides: Partial<TargetResolverDeps> = {}
       } else if (outputResolution.usedFallback) {
         resolutionIssues.push(createOutputFallbackIssue());
       }
-    } else if (!(await deps.hasClassTargets(targetPath))) {
-      return {
-        resolution: noClassTargets(
-          `Skipping SpotBugs analysis for ${targetPath}: target does not exist.`,
-        ),
-        issues: resolutionIssues,
-      };
     }
 
-    const classTargetRoots = orderClassTargetRootsForTarget(
-      targetPath,
-      sourcepaths,
-      uniquePaths([resolvedOutputPath, ...targetRootCandidates]),
-      isJavaSourceDirectoryTarget,
-    );
+    const classTargetRoots = useDeclaredOutputs
+      ? targetRootCandidates
+      : orderClassTargetRootsForTarget(
+          targetPath,
+          sourcepaths,
+          uniquePaths([resolvedOutputPath, ...targetRootCandidates]),
+          isJavaSourceDirectoryTarget,
+        );
 
     const target = createAnalysisTarget({
       kind: inputKind,
@@ -534,7 +545,7 @@ export function createTargetResolver(overrides: Partial<TargetResolverDeps> = {}
           ? { kind: 'returned-files', uri }
           : createDiagnosticScope(uri, targetPath, classTargetRoots),
     });
-    if (isDirectoryTarget && isJavaSourceDirectoryTarget) {
+    if (isJavaSourceDirectoryTarget) {
       target.isJavaSourceDirectory = true;
     }
     return { resolution: { status: 'ok', target }, issues: resolutionIssues };
