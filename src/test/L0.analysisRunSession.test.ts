@@ -436,12 +436,9 @@ function createWorkspaceHarness(overrides: Partial<AnalysisSessionDependencies> 
           calls.push(`failure:${code ?? ''}:${message}`),
         showWorkspaceProgress: (projectUris: string[]) =>
           calls.push(`progress:${projectUris.length}`),
-        updateProjectStatus: (
-          uriString: string,
-          status: string,
-          extra?: { count?: number; error?: string },
-        ) =>
-          calls.push(`status:${uriString}:${status}:${extra?.count ?? ''}:${extra?.error ?? ''}`),
+        markProjectRunning: (index) => calls.push(`running:${index}`),
+        updateProjectResult: (index, result) =>
+          calls.push(`result:${index}:${result.error ?? result.findings.length}`),
         showWorkspaceCancelled: () => calls.push('cancelled'),
         showWorkspaceResults: (projectResults: ProjectResult[], workspaceFolder: Uri) => {
           workspaceResults.push(projectResults);
@@ -508,15 +505,11 @@ describe('analysisRunSession workspace analysis', () => {
         issues: [],
       }),
       analyzeWorkspaceFromProjectsDetailed: async (_config, _workspace, projectUris, notify) => {
-        notify?.onStart?.(projectUris[0], 1, 1);
-        notify?.onDone?.(projectUris[0], 1);
+        notify?.onStart?.(0, { uri: projectUris[0], current: 1, total: 1 });
+        const project = { projectUri: projectUris[0], findings: [finding] };
+        notify?.onResult?.(0, project);
         return {
-          results: [
-            {
-              projectUri: projectUris[0],
-              findings: [finding],
-            },
-          ],
+          results: [project],
           context: {
             resolutionIssues: [],
           },
@@ -532,8 +525,8 @@ describe('analysisRunSession workspace analysis', () => {
     ]);
     assert.deepStrictEqual(harness.calls, [
       'progress:1',
-      'status:file:///workspace/project-a:running::',
-      'status:file:///workspace/project-a:done:1:',
+      'running:0',
+      'result:0:1',
       'workspaceResults:1',
       'replaceAll:1',
     ]);
@@ -547,9 +540,8 @@ describe('analysisRunSession workspace analysis', () => {
     const harness = createWorkspaceHarness({
       analyzeWorkspaceFromProjectsDetailed: async (_config, _workspace, _projectUris, notify) => {
         coordinator.invalidate();
-        notify?.onStart?.(projectUri, 1, 1);
-        notify?.onDone?.(projectUri, 1);
-        notify?.onFail?.(projectUri, 'late failure');
+        notify?.onStart?.(0, { uri: projectUri, current: 1, total: 1 });
+        notify?.onResult?.(0, { projectUri, findings: [], error: 'late failure' });
         return {
           results: [],
           cancelled: true,
@@ -579,8 +571,8 @@ describe('analysisRunSession workspace analysis', () => {
         issues: [],
       }),
       analyzeWorkspaceFromProjectsDetailed: async (_config, _workspace, projectUris, notify) => {
-        notify?.onStart?.(projectUris[0], 1, 1);
-        notify?.onDone?.(projectUris[0], 0);
+        notify?.onStart?.(0, { uri: projectUris[0], current: 1, total: 1 });
+        notify?.onResult?.(0, projectResult);
         return {
           results: [projectResult],
           context: {
@@ -603,8 +595,8 @@ describe('analysisRunSession workspace analysis', () => {
 
     assert.deepStrictEqual(harness.calls, [
       'progress:1',
-      'status:file:///workspace/project-a:running::',
-      'status:file:///workspace/project-a:done:0:',
+      'running:0',
+      'result:0:0',
       'workspaceResults:1',
       'replaceAll:0',
     ]);
@@ -817,20 +809,18 @@ describe('analysisRunSession workspace analysis', () => {
         issues: [],
       }),
       analyzeWorkspaceFromProjectsDetailed: async (_config, _workspace, projectUris, notify) => {
-        notify?.onStart?.(projectUris[0], 1, 2);
-        notify?.onFail?.(projectUris[0], 'SpotBugs analysis failed: [ANALYSIS_FAILED] boom');
-        notify?.onStart?.(projectUris[1], 2, 2);
-        notify?.onDone?.(projectUris[1], 0);
+        const failed = {
+          projectUri: projectUris[0],
+          findings: [],
+          error: 'SpotBugs analysis failed: [ANALYSIS_FAILED] boom',
+          errorCode: 'ANALYSIS_FAILED',
+        };
+        notify?.onStart?.(0, { uri: failed.projectUri, current: 1, total: 2 });
+        notify?.onResult?.(0, failed);
+        notify?.onStart?.(1, { uri: complete.projectUri, current: 2, total: 2 });
+        notify?.onResult?.(1, complete);
         return {
-          results: [
-            {
-              projectUri: 'file:///workspace/project-a',
-              findings: [],
-              error: 'SpotBugs analysis failed: [ANALYSIS_FAILED] boom',
-              errorCode: 'ANALYSIS_FAILED',
-            },
-            complete,
-          ],
+          results: [failed, complete],
           context: {
             resolutionIssues: [],
           },
@@ -843,10 +833,10 @@ describe('analysisRunSession workspace analysis', () => {
     assert.deepStrictEqual(harness.partialUpdates, [[complete]]);
     assert.deepStrictEqual(harness.calls, [
       'progress:2',
-      'status:file:///workspace/project-a:running::',
-      'status:file:///workspace/project-a:failed::SpotBugs analysis failed: [ANALYSIS_FAILED] boom',
-      'status:file:///workspace/project-b:running::',
-      'status:file:///workspace/project-b:done:0:',
+      'running:0',
+      'result:0:SpotBugs analysis failed: [ANALYSIS_FAILED] boom',
+      'running:1',
+      'result:1:0',
       'workspaceResults:2',
       'replaceProjects',
     ]);
@@ -929,14 +919,20 @@ describe('analysisRunSession workspace analysis', () => {
           projectUris: results.map((project) => project.projectUri),
           issues: [],
         }),
-        analyzeWorkspaceFromProjectsDetailed: async () => ({
-          results,
-          context: { resolutionIssues: [] },
-        }),
+        analyzeWorkspaceFromProjectsDetailed: async (_config, _workspace, _uris, notify) => {
+          results.forEach((project, index) => notify?.onResult?.(index, project));
+          return { results, context: { resolutionIssues: [] } };
+        },
       });
+      const reported: [number, ProjectResult][] = [];
+      harness.args.tree.updateProjectResult = (index, project) => reported.push([index, project]);
 
       await runWorkspaceAnalysisSession(harness.args);
 
+      assert.deepStrictEqual(
+        reported,
+        results.map((project, index) => [index, project]),
+      );
       assert.deepStrictEqual(harness.workspaceResults, [results]);
       assert.deepStrictEqual(harness.partialUpdates, expectedUpdates);
       assert.deepStrictEqual(harness.calls, expectedCalls);

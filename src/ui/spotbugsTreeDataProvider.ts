@@ -41,7 +41,6 @@ type TreeContent =
   | {
       kind: 'workspace-progress';
       items: ProjectStatusItem[];
-      projectItems: Map<string, ProjectStatusItem>;
     }
   | { kind: 'workspace-cancelled' }
   | {
@@ -108,34 +107,35 @@ export class SpotBugsTreeDataProvider implements TreeDataProvider<TreeItem> {
   }
 
   public showWorkspaceProgress(projectUris: string[]): void {
-    const items: ProjectStatusItem[] = [];
-    const projectItems = new Map<string, ProjectStatusItem>();
-    for (const uriString of projectUris) {
-      const label = this.toDisplayName(uriString);
-      const item = new ProjectStatusItem(uriString, label);
-      items.push(item);
-      projectItems.set(uriString, item);
-    }
-    this.transitionTo({ kind: 'workspace-progress', items, projectItems });
+    const items = projectUris.map((uri) => new ProjectStatusItem(uri, this.toDisplayName(uri)));
+    this.transitionTo({ kind: 'workspace-progress', items });
   }
 
   public showWorkspaceCancelled(): void {
     this.transitionTo({ kind: 'workspace-cancelled' });
   }
 
-  public updateProjectStatus(
-    uriString: string,
+  public markProjectRunning(selectionIndex: number): void {
+    this.updateProjectStatus(selectionIndex, 'running');
+  }
+
+  public updateProjectResult(selectionIndex: number, result: ProjectResult): void {
+    this.updateProjectStatus(selectionIndex, projectStatusForResult(result), {
+      count: result.findings.length,
+      error: result.error,
+    });
+  }
+
+  private updateProjectStatus(
+    selectionIndex: number,
     status: ProjectStatus,
     extra?: { count?: number; error?: string },
   ): void {
-    if (this.content.kind !== 'workspace-progress') {
-      return;
-    }
-    const item = this.content.projectItems.get(uriString);
-    if (item) {
-      item.setStatus(status, extra);
-      this._onDidChangeTreeData.fire(item);
-    }
+    if (this.content.kind !== 'workspace-progress') return;
+    const item = this.content.items[selectionIndex];
+    if (!item) return;
+    item.setStatus(status, extra);
+    this._onDidChangeTreeData.fire(item);
   }
 
   public showWorkspaceResults(projectResults: ProjectResult[], workspaceFolder: Uri): void {
@@ -294,9 +294,8 @@ export class SpotBugsTreeDataProvider implements TreeDataProvider<TreeItem> {
   private createFinalProjectStatusItems(projectResults: ProjectResult[]): ProjectStatusItem[] {
     const items: ProjectStatusItem[] = [];
     for (const result of projectResults) {
-      const status =
-        projectFailureStatus(result) ?? (result.analysisIncomplete ? 'incomplete' : undefined);
-      if (!status) continue;
+      const status = projectStatusForResult(result);
+      if (status === 'done') continue;
       const item = new ProjectStatusItem(result.projectUri, this.toDisplayName(result.projectUri));
       item.setStatus(status, { error: result.error });
       items.push(item);
@@ -475,4 +474,8 @@ export class SpotBugsTreeDataProvider implements TreeDataProvider<TreeItem> {
     item.iconPath = iconPath;
     return item;
   }
+}
+
+function projectStatusForResult(result: ProjectResult) {
+  return projectFailureStatus(result) ?? (result.analysisIncomplete ? 'incomplete' : 'done');
 }

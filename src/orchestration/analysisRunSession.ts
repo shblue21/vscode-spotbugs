@@ -10,6 +10,7 @@ import type { Finding } from '../model/finding';
 import type { AnalysisReportRun } from '../model/analysisReport';
 import type {
   AnalysisExecutionResult,
+  AnalysisProgressCallbacks,
   ProjectAnalysisWarning,
   WorkspaceExecutionResult,
 } from '../services/analysisService';
@@ -44,11 +45,8 @@ interface FileAnalysisSessionTree {
 interface WorkspaceAnalysisSessionTree {
   showAnalysisFailure(message: string, code?: string): void;
   showWorkspaceProgress(projectUris: string[]): void;
-  updateProjectStatus(
-    uriString: string,
-    status: 'pending' | 'running' | 'done' | 'failed' | 'skipped',
-    extra?: { count?: number; error?: string },
-  ): void;
+  markProjectRunning(selectionIndex: number): void;
+  updateProjectResult(selectionIndex: number, result: ProjectResult): void;
   showWorkspaceCancelled(): void;
   showWorkspaceResults(projectResults: ProjectResult[], workspaceFolder: Uri): void;
 }
@@ -57,12 +55,6 @@ interface AnalysisSessionDiagnostics {
   replaceForScope(scope: DiagnosticUpdateScope, findings: Finding[]): void;
   replaceAll(projects: ProjectResult[]): void;
   replaceProjects(projects: ProjectResult[]): void;
-}
-
-interface WorkspaceProgressCallbacks {
-  onStart?: (uriString: string, index: number, total: number) => void;
-  onDone?: (uriString: string, count: number) => void;
-  onFail?: (uriString: string, message: string) => void;
 }
 
 export interface AnalysisSessionDependencies {
@@ -75,7 +67,7 @@ export interface AnalysisSessionDependencies {
     config: Config,
     workspaceFolder: Uri,
     projectUris: string[],
-    notify?: WorkspaceProgressCallbacks,
+    notify?: AnalysisProgressCallbacks,
     token?: CancellationToken,
   ): Promise<WorkspaceExecutionResult>;
   buildWorkspaceAuto(token?: CancellationToken): Promise<number | undefined>;
@@ -232,22 +224,14 @@ async function runWorkspaceBody(args: RunWorkspaceAnalysisSessionArgs): Promise<
       wsFolder.uri,
       discovery.projectUris,
       {
-        onStart: (uriString, index, total) => {
-          if (!args.lease.isCurrent()) {
-            return;
-          }
-          progress.report({ message: `${index}/${total} ${uriString}` });
-          args.tree.updateProjectStatus(uriString, 'running');
+        onStart: (selectionIndex, { uri, current, total }) => {
+          if (!args.lease.isCurrent()) return;
+          progress.report({ message: `${current}/${total} ${uri}` });
+          args.tree.markProjectRunning(selectionIndex);
         },
-        onDone: (uriString, count) => {
-          if (args.lease.isCurrent()) {
-            args.tree.updateProjectStatus(uriString, 'done', { count });
-          }
-        },
-        onFail: (uriString, message) => {
-          if (args.lease.isCurrent()) {
-            args.tree.updateProjectStatus(uriString, 'failed', { error: message });
-          }
+        onResult: (selectionIndex, result) => {
+          if (!args.lease.isCurrent()) return;
+          args.tree.updateProjectResult(selectionIndex, result);
         },
       },
       token,

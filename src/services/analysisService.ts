@@ -31,10 +31,12 @@ export interface WorkspaceExecutionResult {
   cancelled?: boolean;
   context: AnalysisExecutionContext;
 }
-interface AnalysisProgressCallbacks {
-  onStart?: (uri: string, index: number, total: number) => void;
-  onDone?: (uri: string, count: number) => void;
-  onFail?: (uri: string, message: string) => void;
+export interface AnalysisProgressCallbacks {
+  onStart?: (
+    selectionIndex: number,
+    progress: { uri: string; current: number; total: number },
+  ) => void;
+  onResult?: (selectionIndex: number, result: ProjectResult) => void;
 }
 interface PlanExecutionResult extends WorkspaceExecutionResult {
   outcomes: Array<{
@@ -80,7 +82,7 @@ export async function executeAnalysisPlan(
       break;
     }
     const uri = item.resource.toString();
-    notify?.onStart?.(uri, index + 1, work.length);
+    notify?.onStart?.(item.selectionIndex, { uri, current: index + 1, total: work.length });
     const unit = item.unit;
     let outcome = item.outcome;
     if (unit) {
@@ -125,8 +127,7 @@ export async function executeAnalysisPlan(
       result.cancelled = true;
       break;
     }
-    if (project.error) notify?.onFail?.(uri, project.error);
-    else notify?.onDone?.(uri, project.findings.length);
+    notify?.onResult?.(item.selectionIndex, project);
   }
   return result;
 }
