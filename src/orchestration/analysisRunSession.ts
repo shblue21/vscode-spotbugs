@@ -13,7 +13,7 @@ import type {
   ProjectAnalysisWarning,
   WorkspaceExecutionResult,
 } from '../services/analysisService';
-import type { ProjectResult } from '../services/projectResult';
+import { projectFailureStatus, type ProjectResult } from '../services/projectResult';
 import type { WorkspaceProjectDiscoveryResult } from '../workspace/projectDiscovery';
 import type { AnalysisRunLease } from './analysisRunCoordinator';
 import { JavaCompileWorkspaceStatus } from '../constants/commands';
@@ -284,7 +284,7 @@ async function runWorkspaceBody(args: RunWorkspaceAnalysisSessionArgs): Promise<
       .map(({ projectUri }) => projectUri),
   );
   const completeProjects = projectResults.filter(
-    (result) => !result.error && !incompleteProjectUris.has(result.projectUri),
+    (result) => !projectFailureStatus(result) && !incompleteProjectUris.has(result.projectUri),
   );
   if (completeProjects.length > 0) {
     if (completeProjects.length === projectResults.length) {

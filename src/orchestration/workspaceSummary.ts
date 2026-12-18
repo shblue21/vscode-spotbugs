@@ -2,9 +2,8 @@ import { l10n } from 'vscode';
 import type { AnalysisNotice } from '../model/analysisOutcome';
 import type { AnalysisResolutionIssue } from '../lsp/javaLsOutcome';
 import { buildResolutionIssueNotices, dedupeNotices } from './analysisNotices';
-import type { ProjectResult } from '../services/projectResult';
+import { projectFailureStatus, type ProjectResult } from '../services/projectResult';
 import type { ProjectAnalysisWarning } from '../services/analysisService';
-import { NO_CLASS_TARGETS_CODE } from '../workspace/analysisTargetCodes';
 
 export function buildWorkspaceCompletionNotices(
   projectResults: ProjectResult[],
@@ -13,10 +12,10 @@ export function buildWorkspaceCompletionNotices(
   projectWarnings: ProjectAnalysisWarning[] = [],
 ): AnalysisNotice[] {
   const skippedCount = projectResults.filter(
-    (result) => result.errorCode === NO_CLASS_TARGETS_CODE,
+    (result) => projectFailureStatus(result) === 'skipped',
   ).length;
   const failedCount = projectResults.filter(
-    (result) => !!result.error && result.errorCode !== NO_CLASS_TARGETS_CODE,
+    (result) => projectFailureStatus(result) === 'failed',
   ).length;
   const succeededCount = projectResults.length - skippedCount - failedCount;
   const hasTerminalFailure =

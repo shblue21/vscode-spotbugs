@@ -50,17 +50,18 @@ export function projectResultFromOutcome(
   return result;
 }
 
-export function projectReportStatus(result: ProjectResult): AnalysisReportRun['analysisStatus'] {
-  if (!result.error) return undefined;
-  return result.errorCode === NO_CLASS_TARGETS_CODE ? 'skipped' : 'failed';
+export function projectFailureStatus(result: ProjectResult): 'failed' | 'skipped' | undefined {
+  if (result.errorCode === NO_CLASS_TARGETS_CODE) return 'skipped';
+  return result.error ? 'failed' : undefined;
 }
 
 export function projectReportRun(result: ProjectResult): AnalysisReportRun {
+  const analysisStatus = projectFailureStatus(result);
   return {
     projectUri: result.projectUri,
     findings: result.findings,
-    analysisStatus: projectReportStatus(result),
-    ...(!result.error && result.analysisIncomplete ? { analysisIncomplete: true } : {}),
+    analysisStatus,
+    ...(!analysisStatus && result.analysisIncomplete ? { analysisIncomplete: true } : {}),
     spotbugsVersion: result.spotbugsVersion,
     summary: result.reportSummary,
     nativeSarif: result.nativeSarif,
