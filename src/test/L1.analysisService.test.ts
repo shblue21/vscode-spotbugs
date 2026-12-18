@@ -428,6 +428,21 @@ describe('analysisService', () => {
         assert.strictEqual(clean.outcome.failure, undefined);
       }
     }
+
+    // A zero-target result is skipped even if the backend also reported an incomplete analysis.
+    spotbugsClient.runSpotBugsAnalysis = async () =>
+      JSON.stringify({
+        results: [],
+        stats: { targetCount: 0 },
+        warnings: [{ code: 'ANALYSIS_INCOMPLETE', message: 'Missing class' }],
+      });
+    const skipped = await service.analyzeWorkspaceFromProjectsDetailed(config, project, [
+      project.toString(),
+    ]);
+    assert.strictEqual(skipped.results[0].analysisIncomplete, true);
+    const report = projectReportRun(skipped.results[0]);
+    assert.strictEqual(report.analysisStatus, 'skipped');
+    assert.strictEqual(report.analysisIncomplete, undefined);
   });
 
   it('keeps workspace warnings and marks only incomplete projects in reports', async () => {
