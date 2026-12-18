@@ -84,6 +84,41 @@ describe('spotbugsTreeDataProvider', () => {
     assert.deepStrictEqual(provider.getAllFindings(), []);
   });
 
+  it('shows incomplete projects alongside failures and skips without claiming a clean result', async () => {
+    const provider = await createProvider();
+    const partial = {
+      projectUri: 'file:///workspace/partial',
+      findings: [],
+      analysisIncomplete: true,
+    };
+    provider.showWorkspaceResults(
+      [
+        { ...partial, projectUri: 'file:///workspace/broken', error: 'Build failed' },
+        {
+          ...partial,
+          projectUri: 'file:///workspace/skipped',
+          error: 'No classes',
+          errorCode: 'no-class-targets',
+        },
+        partial,
+        { projectUri: 'file:///workspace/clean', findings: [] },
+      ],
+      workspaceFolder,
+    );
+
+    const rows = await provider.getChildren();
+    assert.deepStrictEqual(
+      rows.map(({ label, description }) => [label, description]),
+      [
+        ['broken', 'Failed: Build failed'],
+        ['skipped', 'Skipped: No classes'],
+        ['partial', 'Analysis may be incomplete.'],
+      ],
+    );
+    assert.deepStrictEqual(provider.getFindingsForNode(rows[2]), []);
+    assert.deepStrictEqual(provider.getAllFindings(), []);
+  });
+
   it('renders workspace project failures before successful finding groups', async () => {
     const provider = await createProvider();
 
@@ -470,6 +505,32 @@ describe('spotbugsTreeDataProvider', () => {
     assert.deepStrictEqual(provider.getAllFindings(), []);
   });
 
+  it('shows one resource warning and keeps incomplete findings available after filtering', async () => {
+    const provider = await createProvider();
+    const complete = { projectUri: resultResource.toString(), findings: [] };
+    const partial = { ...complete, analysisIncomplete: true };
+    provider.showResults([], resultResource, [complete, partial, partial]);
+    const rows = await provider.getChildren();
+    assert.deepStrictEqual(
+      rows.map((row) => row.label),
+      ['Analysis may be incomplete.'],
+    );
+    assert.strictEqual(rows[0].contextValue, 'spotbugs.message');
+
+    const finding = makeFinding();
+    provider.showResults([finding], resultResource, [{ ...partial, findings: [finding] }]);
+    provider.setFilter('category', 'Performance');
+    assert.deepStrictEqual(
+      (await provider.getChildren()).map((row) => row.label),
+      ['Analysis may be incomplete.', 'No cached findings match the current view.'],
+    );
+    assert.deepStrictEqual(provider.getAllFindings(), []);
+    provider.clearFilters();
+    assert.strictEqual(provider.getAllFindings()[0], finding);
+    assert.strictEqual(provider.getReportRuns()[0].findings[0], finding);
+    assert.strictEqual((await provider.getChildren())[1].label, 'Correctness (1)');
+  });
+
   it('keeps workspace status items visible when search hides all findings', async () => {
     const provider = await createProvider();
 
@@ -483,6 +544,7 @@ describe('spotbugsTreeDataProvider', () => {
         },
         {
           projectUri: 'file:///workspace/project-b',
+          analysisIncomplete: true,
           findings: [makeFinding({ patternId: 'NP_ALWAYS_NULL', message: 'NP: Null pointer' })],
         },
       ],
@@ -492,14 +554,16 @@ describe('spotbugsTreeDataProvider', () => {
 
     const children = await provider.getChildren();
 
-    assert.strictEqual(children.length, 2);
+    assert.strictEqual(children.length, 3);
     assert.strictEqual(children[0].label, 'project-a');
     assert.strictEqual(
       children[0].description,
       'Failed: SpotBugs analysis failed: [ANALYSIS_FAILED] boom',
     );
-    assert.strictEqual(children[1].label, 'No cached findings match the current view.');
-    assert.strictEqual(children[1].description, 'Search: "CWE-89"');
+    assert.strictEqual(children[1].label, 'project-b');
+    assert.strictEqual(children[1].description, 'Analysis may be incomplete.');
+    assert.strictEqual(children[2].label, 'No cached findings match the current view.');
+    assert.strictEqual(children[2].description, 'Search: "CWE-89"');
     assert.deepStrictEqual(provider.getAllFindings(), []);
   });
 

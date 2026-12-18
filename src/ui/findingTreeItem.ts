@@ -58,7 +58,7 @@ export class GenericGroupItem extends TreeItem {
 }
 
 // view computations moved to findingViewModel.ts
-export type ProjectStatus = 'pending' | 'running' | 'done' | 'failed' | 'skipped';
+export type ProjectStatus = 'pending' | 'running' | 'done' | 'failed' | 'skipped' | 'incomplete';
 
 export class ProjectStatusItem extends TreeItem {
   public idKey: string;
@@ -91,6 +91,9 @@ export class ProjectStatusItem extends TreeItem {
     } else if (status === 'skipped') {
       this.iconPath = new ThemeIcon('warning');
       this.description = extra?.error ? l10n.t('Skipped: {0}', extra.error) : l10n.t('Skipped');
+    } else if (status === 'incomplete') {
+      this.iconPath = new ThemeIcon('warning');
+      this.description = l10n.t('Analysis may be incomplete.');
     }
   }
 }

@@ -6,6 +6,7 @@
   "Disabled. Enable to use in the next analysis.": "Disabled. Enable to use in the next analysis.",
   "Failed to activate SpotBugs extension: {0}": "Failed to activate SpotBugs extension: {0}",
   "Analyzing...": "Analyzing...",
+  "Analysis may be incomplete.": "Analysis may be incomplete.",
   "SpotBugs workspace analysis cancelled.": "SpotBugs workspace analysis cancelled.",
   "No issues found.": "No issues found.",
   "Search: \"{0}\"": "Search: \"{0}\"",
