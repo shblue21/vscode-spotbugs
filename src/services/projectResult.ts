@@ -20,34 +20,24 @@ export function projectResultFromOutcome(
   projectUri: string,
   outcome: AnalysisOutcome,
 ): ProjectResult {
+  const result: ProjectResult = { projectUri, findings: outcome.findings };
+  if (outcome.warnings?.some(isIncompleteAnalysisWarning)) {
+    result.analysisIncomplete = true;
+  }
   if (outcome.failure) {
-    return {
-      projectUri,
-      findings: outcome.findings,
-      error: outcome.failure.message,
-      errorCode: outcome.failure.code,
-    };
+    result.error = outcome.failure.message;
+    result.errorCode = outcome.failure.code;
+    return result;
   }
 
   if (Array.isArray(outcome.errors) && outcome.errors.length > 0 && outcome.findings.length === 0) {
     const combined = formatAnalysisErrors(outcome.errors);
-    const firstErrorCode = outcome.errors.find((error) => !!error.code)?.code;
-    return {
-      projectUri,
-      findings: outcome.findings,
-      error: `SpotBugs analysis failed: ${combined}`,
-      errorCode: firstErrorCode,
-    };
+    result.error = `SpotBugs analysis failed: ${combined}`;
+    result.errorCode = outcome.errors.find((error) => !!error.code)?.code;
+    return result;
   }
 
-  const result: ProjectResult = {
-    projectUri,
-    findings: outcome.findings,
-    ...(outcome.baselineXml ? { baselineXml: outcome.baselineXml } : {}),
-  };
-  if (outcome.warnings?.some(isIncompleteAnalysisWarning)) {
-    result.analysisIncomplete = true;
-  }
+  if (outcome.baselineXml) result.baselineXml = outcome.baselineXml;
   if (outcome.stats?.spotbugsVersion) {
     result.spotbugsVersion = outcome.stats.spotbugsVersion;
   }
@@ -70,7 +60,7 @@ export function projectReportRun(result: ProjectResult): AnalysisReportRun {
     projectUri: result.projectUri,
     findings: result.findings,
     analysisStatus: projectReportStatus(result),
-    ...(result.analysisIncomplete ? { analysisIncomplete: true } : {}),
+    ...(!result.error && result.analysisIncomplete ? { analysisIncomplete: true } : {}),
     spotbugsVersion: result.spotbugsVersion,
     summary: result.reportSummary,
     nativeSarif: result.nativeSarif,

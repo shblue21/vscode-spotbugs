@@ -282,9 +282,10 @@ async function runWorkspaceBody(args: RunWorkspaceAnalysisSessionArgs): Promise<
   }
 
   args.tree.showWorkspaceResults(projectResults, workspaceFolderUri);
+  // One incomplete run protects all previous diagnostics for the same project URI.
   const incompleteProjectUris = new Set(
-    projectWarnings
-      .filter(({ warning }) => isIncompleteAnalysisWarning(warning))
+    projectResults
+      .filter((result) => result.analysisIncomplete)
       .map(({ projectUri }) => projectUri),
   );
   const completeProjects = projectResults.filter(

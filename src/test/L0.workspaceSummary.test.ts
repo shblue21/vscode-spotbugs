@@ -174,13 +174,20 @@ describe('workspaceSummary', () => {
   });
 
   it('does not report a clean workspace when analysis is incomplete', () => {
+    const project = makeProjectResult({ analysisIncomplete: true });
+    const [summary] = buildWorkspaceCompletionNotices([project], 0);
+    assert.strictEqual(
+      summary.message,
+      'SpotBugs: Workspace analysis completed - No findings reported.',
+    );
+
     const notices = buildWorkspaceCompletionNotices(
-      [makeProjectResult()],
+      [project],
       0,
       [],
       [
         {
-          projectUri: 'file:///workspace/project-a',
+          projectUri: project.projectUri,
           warning: {
             code: 'ANALYSIS_INCOMPLETE',
             message: 'Some checks may have been skipped.',

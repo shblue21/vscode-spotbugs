@@ -1,5 +1,4 @@
 import { l10n } from 'vscode';
-import { isIncompleteAnalysisWarning } from '../model/analysisErrors';
 import type { AnalysisNotice } from '../model/analysisOutcome';
 import type { AnalysisResolutionIssue } from '../lsp/javaLsOutcome';
 import { buildResolutionIssueNotices, dedupeNotices } from './analysisNotices';
@@ -24,9 +23,7 @@ export function buildWorkspaceCompletionNotices(
     (projectResults.length > 0 && skippedCount === projectResults.length) ||
     (failedCount > 0 && succeededCount === 0);
   const projectWarningSentence = buildProjectWarningSentence(projectWarnings);
-  const hasIncompleteAnalysisWarnings = projectWarnings.some(({ warning }) =>
-    isIncompleteAnalysisWarning(warning),
-  );
+  const hasIncompleteAnalysis = projectResults.some((result) => result.analysisIncomplete);
   const notices: AnalysisNotice[] = [];
 
   const skippedMessage =
@@ -86,7 +83,7 @@ export function buildWorkspaceCompletionNotices(
       level: projectWarningSentence.length > 0 && skippedCount === 0 ? 'warn' : 'info',
       message:
         (findingCount === 0
-          ? hasIncompleteAnalysisWarnings
+          ? hasIncompleteAnalysis
             ? l10n.t('SpotBugs: Workspace analysis completed - No findings reported.')
             : skippedCount > 0
               ? l10n.t(

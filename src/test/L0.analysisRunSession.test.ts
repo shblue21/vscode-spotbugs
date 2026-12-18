@@ -875,7 +875,7 @@ describe('analysisRunSession workspace analysis', () => {
     assert.deepStrictEqual(harness.calls, ['progress:2', 'workspaceResults:2', 'replaceProjects']);
   });
 
-  it('replaces only complete project diagnostics even when no project failed', async () => {
+  it('preserves all diagnostics for a project URI with any incomplete result', async () => {
     const complete = {
       projectUri: 'file:///workspace/a',
       findings: [createFinding('/workspace/a/A.java')],
@@ -883,12 +883,17 @@ describe('analysisRunSession workspace analysis', () => {
     const incomplete = {
       projectUri: 'file:///workspace/b',
       findings: [createFinding('/workspace/b/B.java')],
+      analysisIncomplete: true,
     };
-    const empty = { projectUri: 'file:///workspace/c', findings: [] };
-    const projectWarnings = [incomplete, empty].map(({ projectUri }) => ({
-      projectUri,
-      warning: { code: 'ANALYSIS_INCOMPLETE', message: 'Missing class' },
-    }));
+    const empty = { projectUri: 'file:///workspace/c', findings: [], analysisIncomplete: true };
+    const sameProject = { projectUri: incomplete.projectUri, findings: [] };
+    const failed = { projectUri: complete.projectUri, findings: [], error: 'Build failed' };
+    const skipped = {
+      projectUri: complete.projectUri,
+      findings: [],
+      error: 'No classes',
+      errorCode: 'no-class-targets',
+    };
 
     for (const { results, expectedUpdates, expectedCalls } of [
       {
@@ -901,6 +906,16 @@ describe('analysisRunSession workspace analysis', () => {
         expectedUpdates: [],
         expectedCalls: ['progress:2', 'workspaceResults:2'],
       },
+      {
+        results: [sameProject, incomplete, complete, failed, skipped],
+        expectedUpdates: [[complete]],
+        expectedCalls: ['progress:5', 'workspaceResults:5', 'replaceProjects'],
+      },
+      {
+        results: [incomplete, sameProject],
+        expectedUpdates: [],
+        expectedCalls: ['progress:2', 'workspaceResults:2'],
+      },
     ]) {
       const harness = createWorkspaceHarness({
         getWorkspaceProjectDiscovery: async () => ({
@@ -909,7 +924,7 @@ describe('analysisRunSession workspace analysis', () => {
         }),
         analyzeWorkspaceFromProjectsDetailed: async () => ({
           results,
-          context: { resolutionIssues: [], projectWarnings },
+          context: { resolutionIssues: [] },
         }),
       });
 
