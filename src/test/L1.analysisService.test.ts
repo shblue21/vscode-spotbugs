@@ -556,8 +556,8 @@ describe('analysisService', () => {
         vscode.Uri.file('/workspace') as any,
         ['file:///workspace/project-a', 'file:///workspace/project-b'],
         {
-          onStart: (projectUri) => events.push(`start:${projectUri.split('/').pop()}`),
-          onDone: (projectUri) => events.push(`done:${projectUri.split('/').pop()}`),
+          onStart: (_, { uri }) => events.push(`start:${uri.split('/').pop()}`),
+          onResult: (_, { projectUri }) => events.push(`result:${projectUri.split('/').pop()}`),
         },
       )
       .finally(() => rm(directory, { recursive: true, force: true }));
@@ -575,10 +575,10 @@ describe('analysisService', () => {
       'resolve:project-b',
       'start:project-a',
       'execute:/workspace/project-a/classes',
-      'done:project-a',
+      'result:project-a',
       'start:project-b',
       'execute:/workspace/project-b/classes',
-      'done:project-b',
+      'result:project-b',
     ]);
   });
 
@@ -726,7 +726,7 @@ describe('analysisService', () => {
   it('treats a rejected backend request as cancellation when the token is cancelled', async () => {
     const token = { isCancellationRequested: false } as any;
     const analyzedTargets: string[] = [];
-    const failedProjects: string[] = [];
+    const reportedProjects: string[] = [];
 
     resolverModule.resolveProjectAnalysisTargetDetailed = (async (projectUri) => ({
       resolution: {
@@ -749,13 +749,13 @@ describe('analysisService', () => {
       { getAnalysisSettings: () => ({ effort: 'default' }) } as any,
       vscode.Uri.file('/workspace') as any,
       ['file:///workspace/project-a', 'file:///workspace/project-b'],
-      { onFail: (projectUri) => failedProjects.push(projectUri) },
+      { onResult: (_, { projectUri }) => reportedProjects.push(projectUri) },
       token,
     );
 
     assert.strictEqual(result.cancelled, true);
     assert.strictEqual(result.results.length, 1);
-    assert.deepStrictEqual(failedProjects, []);
+    assert.deepStrictEqual(reportedProjects, []);
     assert.deepStrictEqual(analyzedTargets, ['/workspace/project-a/target/classes']);
   });
 
@@ -789,9 +789,8 @@ describe('analysisService', () => {
       vscode.Uri.file('/workspace') as any,
       ['file:///workspace/project-a', 'file:///workspace/project-b'],
       {
-        onStart: (projectUri) => events.push(`start:${projectUri.split('/').pop()}`),
-        onDone: () => events.push('done'),
-        onFail: () => events.push('fail'),
+        onStart: (_, { uri }) => events.push(`start:${uri.split('/').pop()}`),
+        onResult: () => events.push('result'),
       },
       token,
     );

@@ -1,5 +1,7 @@
 import * as assert from 'assert';
 import type { AnalysisPlan, PlannedAnalysisUnit } from '../model/analysisPlan';
+import type { ProjectResult } from '../services/projectResult';
+import { NO_CLASS_TARGETS_CODE } from '../workspace/analysisTargetCodes';
 import { installVscodeMock } from './helpers/mockVscode';
 
 describe('analysis plan execution', () => {
@@ -88,7 +90,7 @@ describe('analysis plan execution', () => {
             failure: {
               kind: 'target',
               level: 'warn',
-              code: 'NO_CLASS_TARGETS',
+              code: NO_CLASS_TARGETS_CODE,
               message: 'No classes',
             },
           },
@@ -100,10 +102,29 @@ describe('analysis plan execution', () => {
     const calls: unknown[][] = [];
     vscode.commands.executeCommand = async (...args: unknown[]) => {
       calls.push(args);
-      return JSON.stringify({ results: [], errors: [] });
+      const warnings =
+        calls.length === 1 ? [{ code: 'ANALYSIS_INCOMPLETE', message: 'Missing class' }] : [];
+      return JSON.stringify({ results: [], errors: [], warnings });
     };
 
-    const result = await service.executeAnalysisPlan(plan);
+    const starts: [selectionIndex: number, current: number, total: number][] = [];
+    const reported: [selectionIndex: number, result: ProjectResult][] = [];
+    const result = await service.executeAnalysisPlan(plan, {
+      onStart: (selectionIndex, { current, total }) =>
+        starts.push([selectionIndex, current, total]),
+      onResult: (selectionIndex, project) => reported.push([selectionIndex, project]),
+    });
+    assert.deepStrictEqual(starts, [
+      [0, 1, 3],
+      [0, 2, 3],
+      [1, 3, 3],
+    ]);
+    assert.strictEqual(result.results[0].analysisIncomplete, true);
+    assert.deepStrictEqual(reported, [
+      [0, result.results[0]],
+      [0, result.results[1]],
+      [1, result.results[2]],
+    ]);
     assert.deepStrictEqual(
       calls.map(([command, operation, target, payload]) => [
         command,
@@ -120,6 +141,6 @@ describe('analysis plan execution', () => {
     );
     assert.strictEqual(result.results.length, 3);
     assert.ok(result.results.slice(0, 2).every((project) => !project.error));
-    assert.strictEqual(result.results[2].errorCode, 'NO_CLASS_TARGETS');
+    assert.strictEqual(result.results[2].errorCode, NO_CLASS_TARGETS_CODE);
   });
 });

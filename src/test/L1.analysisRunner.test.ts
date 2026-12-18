@@ -26,7 +26,8 @@ function createNoopTree() {
     showResults: () => undefined,
     showAnalysisFailure: () => undefined,
     showWorkspaceProgress: () => undefined,
-    updateProjectStatus: () => undefined,
+    markProjectRunning: () => undefined,
+    updateProjectResult: () => undefined,
     showWorkspaceCancelled: () => undefined,
     showWorkspaceResults: () => undefined,
   } as any;

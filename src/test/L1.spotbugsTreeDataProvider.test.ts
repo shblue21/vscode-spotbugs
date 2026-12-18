@@ -408,26 +408,42 @@ describe('spotbugsTreeDataProvider', () => {
     }
   });
 
-  it('updates the existing progress item and ignores stale updates after progress ends', async () => {
+  it('updates progress by selection for duplicate URIs and ignores late results', async () => {
     const provider = await createProvider();
     const projectUri = 'file:///workspace/project-a';
 
-    provider.showWorkspaceProgress([projectUri]);
+    provider.showWorkspaceProgress([projectUri, projectUri]);
     const progressItems = await provider.getChildren();
     const changedItems: unknown[] = [];
     const disposable = provider.onDidChangeTreeData((item) => changedItems.push(item));
 
     try {
-      provider.updateProjectStatus(projectUri, 'running');
+      provider.markProjectRunning(0);
 
       const updatedItems = await provider.getChildren();
       assert.strictEqual(updatedItems[0], progressItems[0]);
       assert.strictEqual(updatedItems[0].description, 'Analyzing…');
       assert.deepStrictEqual(changedItems, [progressItems[0]]);
 
+      changedItems.length = 0;
+      const skipped = { projectUri, findings: [], errorCode: 'no-class-targets' };
+      const incomplete = { projectUri, findings: [makeFinding()], analysisIncomplete: true };
+      provider.updateProjectResult(0, skipped);
+      provider.updateProjectResult(1, incomplete);
+      assert.strictEqual(progressItems[0].description, 'Skipped');
+      assert.strictEqual(progressItems[1].description, 'Analysis may be incomplete.');
+      assert.deepStrictEqual(changedItems, progressItems);
+
+      changedItems.length = 0;
+      provider.updateProjectResult(0, { projectUri, findings: [makeFinding()] });
+      provider.updateProjectResult(1, { projectUri, findings: [], error: 'Build failed' });
+      assert.strictEqual(progressItems[0].description, 'Done (1)');
+      assert.strictEqual(progressItems[1].description, 'Failed: Build failed');
+      assert.deepStrictEqual(changedItems, progressItems);
+
       provider.showWorkspaceCancelled();
       changedItems.length = 0;
-      provider.updateProjectStatus(projectUri, 'done', { count: 2 });
+      provider.updateProjectResult(0, skipped);
 
       assert.deepStrictEqual(changedItems, []);
       const cancelledItems = await provider.getChildren();
