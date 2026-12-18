@@ -1,4 +1,29 @@
 # Changelog
+## [0.15.2](https://github.com/shblue21/vscode-spotbugs/compare/v0.15.1...v0.15.2) (2026-12-18)
+
+
+### Bug Fixes
+
+* analyze Java files with differently named classes using JDT build metadata ([#247](https://github.com/shblue21/vscode-spotbugs/issues/247)) ([36df674](https://github.com/shblue21/vscode-spotbugs/commit/36df6741ff2d3dd902b2ad94ec3507a7746be0ae))
+* clear the Inspector when analysis results are replaced ([#241](https://github.com/shblue21/vscode-spotbugs/issues/241)) ([f730dd2](https://github.com/shblue21/vscode-spotbugs/commit/f730dd2f83b1a7e1cc66d19c6048e7d04d6c44c0))
+* distinguish empty source declarations from unavailable type information ([#252](https://github.com/shblue21/vscode-spotbugs/issues/252)) ([f79666d](https://github.com/shblue21/vscode-spotbugs/commit/f79666dfd27557ec059a10a26ba5b8d680128bc3))
+* exclude test sources and test-only outputs from runtime project analysis ([#245](https://github.com/shblue21/vscode-spotbugs/issues/245)) ([2d3c14c](https://github.com/shblue21/vscode-spotbugs/commit/2d3c14cf4ff319b07fc1ee51358c81c0040a017d))
+* preserve diagnostics when source folder analysis finds no class targets ([#249](https://github.com/shblue21/vscode-spotbugs/issues/249)) ([69c2f12](https://github.com/shblue21/vscode-spotbugs/commit/69c2f12dac33534a41d56f12b767a6793fcc4bfe))
+* preserve verified source ownership when resolving SpotBugs findings ([#254](https://github.com/shblue21/vscode-spotbugs/issues/254)) ([21ad1b5](https://github.com/shblue21/vscode-spotbugs/commit/21ad1b5efbf9eba6119af108a202445b1b34de47))
+* refresh diagnostics for successful workspace projects ([#244](https://github.com/shblue21/vscode-spotbugs/issues/244)) ([c323637](https://github.com/shblue21/vscode-spotbugs/commit/c323637b567e82afbf18368c93177afe5cb31bc4))
+* refresh external source diagnostics for the analyzed project output ([#246](https://github.com/shblue21/vscode-spotbugs/issues/246)) ([2da68f1](https://github.com/shblue21/vscode-spotbugs/commit/2da68f1220f0055c143327793e3e0011d7e4562f))
+* resolve linked JDT projects for unmanaged Java folders ([#248](https://github.com/shblue21/vscode-spotbugs/issues/248)) ([8d9e45a](https://github.com/shblue21/vscode-spotbugs/commit/8d9e45ae679c08ae2cbe704b5c3c47ce3cc47996))
+* resolve relative settings against the single workspace folder ([#240](https://github.com/shblue21/vscode-spotbugs/issues/240)) ([8d4874d](https://github.com/shblue21/vscode-spotbugs/commit/8d4874d5023acca3cafddc3b3ea0bdf2502319f0))
+* respect declared outputs when analyzing Java source folders ([#253](https://github.com/shblue21/vscode-spotbugs/issues/253)) ([a50267f](https://github.com/shblue21/vscode-spotbugs/commit/a50267f0fe42032392d83e4999a1c322062abd17))
+* scope archive finding locations to their Java project ([#242](https://github.com/shblue21/vscode-spotbugs/issues/242)) ([c8ad28b](https://github.com/shblue21/vscode-spotbugs/commit/c8ad28ba2406f667a391b6e56f359ba50a10ef2e)), refs [#226](https://github.com/shblue21/vscode-spotbugs/issues/226)
+* scope project artifact findings to verified runtime sources ([#243](https://github.com/shblue21/vscode-spotbugs/issues/243)) ([cf32634](https://github.com/shblue21/vscode-spotbugs/commit/cf3263457b12edd7cef8e91d0f9000e3187ac705))
+* show incomplete analysis warnings in the SpotBugs results tree ([#257](https://github.com/shblue21/vscode-spotbugs/issues/257)) ([54d8763](https://github.com/shblue21/vscode-spotbugs/commit/54d8763854ff28f4ec1c8513b852fc96e6e8a421))
+* surface incomplete SpotBugs analysis in HTML reports ([#255](https://github.com/shblue21/vscode-spotbugs/issues/255)) ([f0ed760](https://github.com/shblue21/vscode-spotbugs/commit/f0ed76041f3734ef302a602d14241cc2aace0d1c))
+* track workspace analysis progress by project selection ([#261](https://github.com/shblue21/vscode-spotbugs/issues/261)) ([fae5636](https://github.com/shblue21/vscode-spotbugs/commit/fae56364fa9c7181010be8c459a7d4d723b036b0))
+* validate analysis inputs before cancelling the current run ([#238](https://github.com/shblue21/vscode-spotbugs/issues/238)) ([b1c4a90](https://github.com/shblue21/vscode-spotbugs/commit/b1c4a900658bbcd8cb44432c107f6633f2b18884))
+* verify secondary class ownership during source analysis ([#250](https://github.com/shblue21/vscode-spotbugs/issues/250)) ([8e3dd29](https://github.com/shblue21/vscode-spotbugs/commit/8e3dd29834f43d985972d1a34d61c45eb8314508))
+* verify secondary classes against saved source when edits are unsaved ([#251](https://github.com/shblue21/vscode-spotbugs/issues/251)) ([364cf2b](https://github.com/shblue21/vscode-spotbugs/commit/364cf2ba935b64dcd9939fe0932fbea2affb4c71))
+
 ## [0.15.1](https://github.com/shblue21/vscode-spotbugs/compare/v0.15.0...v0.15.1) (2026-12-14)
 
 
