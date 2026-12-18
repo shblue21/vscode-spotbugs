@@ -48,7 +48,7 @@ type TreeContent =
       kind: 'results';
       findings: Finding[];
       reportRuns: AnalysisReportRun[];
-      workspaceStatusItems: ProjectStatusItem[];
+      statusItems: TreeItem[];
       scope: AnalysisResultScope;
     };
 
@@ -145,7 +145,7 @@ export class SpotBugsTreeDataProvider implements TreeDataProvider<TreeItem> {
       kind: 'results',
       findings,
       reportRuns,
-      workspaceStatusItems: this.createFinalProjectStatusItems(projectResults),
+      statusItems: this.createFinalProjectStatusItems(projectResults),
       scope: { kind: 'workspace', workspaceFolder },
     });
   }
@@ -161,11 +161,22 @@ export class SpotBugsTreeDataProvider implements TreeDataProvider<TreeItem> {
 
   public showResults(findings: Finding[], resource: Uri, reportRuns: AnalysisReportRun[]): void {
     const cachedFindings = findings ? findings.slice() : [];
+    const statusItems: TreeItem[] = [];
+    if (reportRuns.some((run) => run.analysisIncomplete)) {
+      statusItems.push(
+        this.createMessageItem(
+          l10n.t('Analysis may be incomplete.'),
+          undefined,
+          'spotbugs.message',
+          new ThemeIcon('warning'),
+        ),
+      );
+    }
     this.transitionTo({
       kind: 'results',
       findings: cachedFindings,
       reportRuns: reportRuns.map((run) => ({ ...run, findings: run.findings.slice() })),
-      workspaceStatusItems: [],
+      statusItems,
       scope: { kind: 'resource', resource },
     });
   }
@@ -283,7 +294,8 @@ export class SpotBugsTreeDataProvider implements TreeDataProvider<TreeItem> {
   private createFinalProjectStatusItems(projectResults: ProjectResult[]): ProjectStatusItem[] {
     const items: ProjectStatusItem[] = [];
     for (const result of projectResults) {
-      const status = projectReportStatus(result);
+      const status =
+        projectReportStatus(result) ?? (result.analysisIncomplete ? 'incomplete' : undefined);
       if (!status) continue;
       const item = new ProjectStatusItem(result.projectUri, this.toDisplayName(result.projectUri));
       item.setStatus(status, { error: result.error });
@@ -359,10 +371,7 @@ export class SpotBugsTreeDataProvider implements TreeDataProvider<TreeItem> {
   private materializeResults(content: Extract<TreeContent, { kind: 'results' }>): void {
     if (content.findings.length === 0) {
       this.setRenderedItems(
-        this.prependWorkspaceStatusItems(
-          [this.createMessageItem(l10n.t('No issues found.'))],
-          content,
-        ),
+        this.prependStatusItems([this.createMessageItem(l10n.t('No issues found.'))], content),
       );
       return;
     }
@@ -377,7 +386,7 @@ export class SpotBugsTreeDataProvider implements TreeDataProvider<TreeItem> {
     if (resultView.visibleFindings.length === 0) {
       const emptyState = this.createCurrentEmptyState(content.findings);
       this.setRenderedItems(
-        this.prependWorkspaceStatusItems(
+        this.prependStatusItems(
           [this.createMessageItem(emptyState.label, emptyState.description)],
           content,
         ),
@@ -387,7 +396,7 @@ export class SpotBugsTreeDataProvider implements TreeDataProvider<TreeItem> {
     }
 
     this.setRenderedItems(
-      this.prependWorkspaceStatusItems(this.toTreeItems(resultView.nodes), content),
+      this.prependStatusItems(this.toTreeItems(resultView.nodes), content),
       resultView.visibleFindings,
     );
   }
@@ -435,16 +444,16 @@ export class SpotBugsTreeDataProvider implements TreeDataProvider<TreeItem> {
     return this.content.kind === 'results' ? this.content.findings : [];
   }
 
-  private prependWorkspaceStatusItems(
+  private prependStatusItems(
     viewItems: TreeItem[],
     content: Extract<TreeContent, { kind: 'results' }>,
   ): TreeItem[] {
-    if (content.workspaceStatusItems.length === 0) {
+    if (content.statusItems.length === 0) {
       return viewItems;
     }
 
     const resultItems = content.findings.length > 0 ? viewItems : [];
-    return [...content.workspaceStatusItems, ...resultItems];
+    return [...content.statusItems, ...resultItems];
   }
 
   private setRenderedItems(viewItems: TreeItem[], visibleFindings: Finding[] = []): void {
