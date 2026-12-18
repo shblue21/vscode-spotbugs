@@ -4,6 +4,7 @@ import type { AnalysisResolutionIssue } from '../lsp/javaLsOutcome';
 import type { Notifier } from '../core/notifier';
 import { isIncompleteAnalysisWarning } from '../model/analysisErrors';
 import type { AnalysisNotice } from '../model/analysisOutcome';
+import type { AnalysisSelection } from '../model/analysisPlan';
 import type { DiagnosticUpdateScope } from '../model/diagnosticScope';
 import type { Finding } from '../model/finding';
 import type { AnalysisReportRun } from '../model/analysisReport';
@@ -67,9 +68,8 @@ interface WorkspaceProgressCallbacks {
 export interface AnalysisSessionDependencies {
   analyzeFileDetailed(
     config: Config,
-    uri: Uri,
+    selection: AnalysisSelection,
     token?: CancellationToken,
-    kind?: 'source' | 'artifact' | 'project',
   ): Promise<AnalysisExecutionResult>;
   analyzeWorkspaceFromProjectsDetailed(
     config: Config,
@@ -93,9 +93,8 @@ export interface RunFileAnalysisSessionArgs {
   tree: FileAnalysisSessionTree;
   diagnostics: AnalysisSessionDiagnostics;
   notifier: Notifier;
-  uri: Uri;
+  selection: AnalysisSelection;
   startedAtMs: number;
-  analysisKind?: 'source' | 'artifact' | 'project';
   lease: AnalysisRunLease;
   dependencies: AnalysisSessionDependencies;
 }
@@ -111,13 +110,14 @@ export interface RunWorkspaceAnalysisSessionArgs {
 }
 
 async function runFileBody(args: RunFileAnalysisSessionArgs): Promise<void> {
-  const { dependencies } = args;
+  const { dependencies, selection } = args;
+  const { resource, kind } = selection;
   if (!args.lease.isCurrent()) {
     return;
   }
   args.tree.showLoading();
 
-  if (args.analysisKind === 'project') {
+  if (kind === 'project') {
     const build = await dependencies.buildWorkspaceAuto(args.lease.token);
     if (!args.lease.isCurrent()) return;
     if (
@@ -129,12 +129,7 @@ async function runFileBody(args: RunFileAnalysisSessionArgs): Promise<void> {
     }
   }
 
-  const result = await dependencies.analyzeFileDetailed(
-    args.config,
-    args.uri,
-    args.lease.token,
-    ...(args.analysisKind ? ([args.analysisKind] as const) : []),
-  );
+  const result = await dependencies.analyzeFileDetailed(args.config, selection, args.lease.token);
   if (!args.lease.isCurrent()) {
     return;
   }
@@ -149,12 +144,12 @@ async function runFileBody(args: RunFileAnalysisSessionArgs): Promise<void> {
       outcome.failure.code,
     );
   } else {
-    args.tree.showResults(findings, args.uri, result.reportRuns);
+    args.tree.showResults(findings, resource, result.reportRuns);
     const isIncompleteProject =
-      args.analysisKind === 'project' && outcome.warnings?.some(isIncompleteAnalysisWarning);
+      kind === 'project' && outcome.warnings?.some(isIncompleteAnalysisWarning);
     if (!isIncompleteProject) {
       args.diagnostics.replaceForScope(
-        result.context.diagnosticScope ?? { kind: 'file', uri: args.uri },
+        result.context.diagnosticScope ?? { kind: 'file', uri: resource },
         findings,
       );
     }
@@ -169,7 +164,7 @@ async function runFileBody(args: RunFileAnalysisSessionArgs): Promise<void> {
   );
 
   dependencies.logger.log(
-    `File analysis finished: elapsedMs=${dependencies.now() - args.startedAtMs}, file=${args.uri.fsPath}, findings=${findings.length}`,
+    `File analysis finished: elapsedMs=${dependencies.now() - args.startedAtMs}, file=${resource.fsPath}, findings=${findings.length}`,
   );
 }
 

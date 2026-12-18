@@ -134,13 +134,12 @@ export async function executeAnalysisPlan(
 
 export async function analyzeFileDetailed(
   config: Config,
-  uri: Uri,
+  selection: AnalysisSelection,
   token?: CancellationToken,
-  kind: AnalysisSelection['kind'] = 'source',
 ): Promise<AnalysisExecutionResult> {
-  const plan = await planAnalysis(config, { kind, resource: uri }, token);
+  const plan = await planAnalysis(config, selection, token);
   const result = await executeAnalysisPlan(plan, undefined, token);
-  return summarizeResourceResults(uri, result);
+  return summarizeResourceResults(selection.resource, result);
 }
 
 /** A single resource selection plans at most one unit, so it has at most one outcome. */

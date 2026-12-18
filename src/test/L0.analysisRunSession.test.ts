@@ -128,7 +128,10 @@ function createFileHarness() {
         warn: (message) => warnings.push(message),
         error: (message) => errors.push(message),
       },
-      uri: vscode.Uri.file('/workspace/src/Foo.java') as unknown as Uri,
+      selection: {
+        kind: 'source',
+        resource: vscode.Uri.file('/workspace/src/Foo.java') as unknown as Uri,
+      },
       startedAtMs: 1000,
       lease: createCurrentLease(),
       dependencies: createBaseDependencies(vscode),
@@ -144,17 +147,17 @@ describe('analysisRunSession file analysis', () => {
   it('applies successful file analysis results and diagnostics', async () => {
     const { args, calls, infos, shownResults, diagnosticUpdates } = createFileHarness();
     const originalConfig = args.config;
-    const uri = args.uri;
+    const uri = args.selection.resource;
     const finding = createFinding();
     let receivedConfig: unknown;
-    let receivedUri: unknown;
+    let receivedSelection: unknown;
     let receivedToken: unknown;
     const token = { isCancellationRequested: false } as CancellationToken;
     args.lease = createCurrentLease(token);
     const deps = args.dependencies;
-    deps.analyzeFileDetailed = async (actualConfig, actualUri, actualToken) => {
+    deps.analyzeFileDetailed = async (actualConfig, actualSelection, actualToken) => {
       receivedConfig = actualConfig;
-      receivedUri = actualUri;
+      receivedSelection = actualSelection;
       receivedToken = actualToken;
       return {
         reportRuns: [
@@ -184,7 +187,7 @@ describe('analysisRunSession file analysis', () => {
     await runFileAnalysisSession(args);
 
     assert.strictEqual(receivedConfig, originalConfig);
-    assert.strictEqual(receivedUri, uri);
+    assert.strictEqual(receivedSelection, args.selection);
     assert.strictEqual(receivedToken, token);
     const [, resource, reports] = shownResults[0];
     assert.strictEqual(resource, uri);
@@ -207,7 +210,7 @@ describe('analysisRunSession file analysis', () => {
     const folderUri = vscode.Uri.file('/workspace/src') as unknown as Uri;
     const finding = createFinding('/workspace/src/Foo.java');
     const { args, calls, diagnosticUpdates } = createFileHarness();
-    args.uri = folderUri;
+    args.selection.resource = folderUri;
     const deps = args.dependencies;
 
     deps.analyzeFileDetailed = async () => ({
@@ -230,7 +233,7 @@ describe('analysisRunSession file analysis', () => {
 
   it('renders warning-only file outcomes as successful empty results', async () => {
     const { args, calls, warnings, errors } = createFileHarness();
-    const uri = args.uri;
+    const uri = args.selection.resource;
     const deps = args.dependencies;
 
     deps.analyzeFileDetailed = async () => ({
@@ -271,7 +274,10 @@ describe('analysisRunSession file analysis', () => {
       context: { resolutionIssues: [] },
     });
 
-    await runFileAnalysisSession({ ...args, analysisKind: 'project' });
+    await runFileAnalysisSession({
+      ...args,
+      selection: { kind: 'project', resource: args.selection.resource },
+    });
 
     assert.deepStrictEqual(calls, ['loading', 'results:1']);
     assert.deepStrictEqual(shownResults[0][0], [finding]);
@@ -279,7 +285,7 @@ describe('analysisRunSession file analysis', () => {
 
   it('renders file analysis failures without updating diagnostics', async () => {
     const { args, calls, errors } = createFileHarness();
-    const uri = args.uri;
+    const uri = args.selection.resource;
     const deps = args.dependencies;
     deps.now = () => 1125;
     deps.logger = {
@@ -312,7 +318,7 @@ describe('analysisRunSession file analysis', () => {
     ]);
     assert.deepStrictEqual(errors, ['SpotBugs analysis failed: [ANALYSIS_FAILED] boom']);
 
-    const cancelled = await deps.analyzeFileDetailed(args.config, args.uri);
+    const cancelled = await deps.analyzeFileDetailed(args.config, args.selection);
     cancelled.outcome.failure!.code = 'ANALYSIS_CANCELLED';
     deps.analyzeFileDetailed = async () => cancelled;
     installVscodeMock().l10n.t = (message: string) =>
@@ -347,7 +353,7 @@ describe('analysisRunSession file analysis', () => {
 
   it('does not apply a file result after a newer run begins', async () => {
     const { args, calls, infos, warnings, errors } = createFileHarness();
-    const uri = args.uri;
+    const uri = args.selection.resource;
     const result = createDeferred<AnalysisExecutionResult>();
     const coordinator = new AnalysisRunCoordinator();
     const deps = args.dependencies;
