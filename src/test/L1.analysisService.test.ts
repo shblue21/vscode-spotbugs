@@ -206,9 +206,7 @@ describe('analysisService', () => {
     const getProjectScope = async () => {
       const result = await service.analyzeFileDetailed(
         { getAnalysisSettings: () => ({ effort: 'default' }) } as any,
-        project,
-        undefined,
-        'project',
+        { kind: 'project', resource: project },
       );
       const scope = result.context.diagnosticScope;
       assert.ok(scope?.kind === 'source-roots');
@@ -253,7 +251,7 @@ describe('analysisService', () => {
 
     const detailed = await service.analyzeFileDetailed(
       { getAnalysisSettings: () => ({ effort: 'default' }) } as any,
-      vscode.Uri.file('/workspace/src/Foo.java') as any,
+      { kind: 'source', resource: vscode.Uri.file('/workspace/src/Foo.java') as any },
     );
     assert.deepStrictEqual(
       detailed.context.resolutionIssues.map((issue) => issue.code),
@@ -299,7 +297,11 @@ describe('analysisService', () => {
       });
     }) as typeof spotbugsClient.runSpotBugsAnalysis;
 
-    const result = await service.analyzeFileDetailed(config, fileUri, token);
+    const result = await service.analyzeFileDetailed(
+      config,
+      { kind: 'source', resource: fileUri },
+      token,
+    );
 
     assert.strictEqual(receivedToken, token);
     assert.strictEqual(result.context.diagnosticScope?.kind, 'file');
@@ -314,7 +316,11 @@ describe('analysisService', () => {
     assert.strictEqual(run.findings[0].type, ruleId);
     assert.strictEqual(run.findings[0], result.outcome.findings[0]);
 
-    const folderResult = await service.analyzeFileDetailed(config, folderUri, token);
+    const folderResult = await service.analyzeFileDetailed(
+      config,
+      { kind: 'source', resource: folderUri },
+      token,
+    );
     assert.strictEqual(folderResult.reportRuns[0].analysisIncomplete, undefined);
     assert.strictEqual(folderResult.context.diagnosticScope?.kind, 'folder');
     assert.strictEqual(folderResult.context.diagnosticScope?.uri.fsPath, folderUri.fsPath);
@@ -375,7 +381,10 @@ describe('analysisService', () => {
     spotbugsClient.runSpotBugsAnalysis = async () =>
       JSON.stringify({ results: [], stats: { targetCount: 0 } });
 
-    const single = await service.analyzeFileDetailed(config, project, undefined, 'project');
+    const single = await service.analyzeFileDetailed(config, {
+      kind: 'project',
+      resource: project,
+    });
     assert.strictEqual(single.outcome.failure?.code, NO_CLASS_TARGETS_CODE);
     assert.strictEqual(single.outcome.failure?.message, NO_CLASS_TARGETS_MESSAGE);
     assert.strictEqual(single.outcome.stats?.targetCount, 0);
@@ -388,7 +397,7 @@ describe('analysisService', () => {
     assert.strictEqual(projectReportRun(workspace.results[0]).analysisStatus, 'skipped');
 
     for (const kind of ['source', 'artifact'] as const) {
-      const direct = await service.analyzeFileDetailed(config, project, undefined, kind);
+      const direct = await service.analyzeFileDetailed(config, { kind, resource: project });
       assert.strictEqual(direct.outcome.failure, undefined);
     }
 
@@ -408,7 +417,7 @@ describe('analysisService', () => {
       },
       issues: [],
     });
-    const deferred = await service.analyzeFileDetailed(config, file);
+    const deferred = await service.analyzeFileDetailed(config, { kind: 'source', resource: file });
     assert.strictEqual(deferred.outcome.failure?.code, NO_CLASS_TARGETS_CODE);
     assert.match(
       deferred.outcome.failure?.message ?? '',
@@ -416,7 +425,7 @@ describe('analysisService', () => {
     );
     assert.strictEqual(deferred.reportRuns[0].analysisStatus, 'skipped');
 
-    const empty = await service.analyzeFileDetailed(config, folder);
+    const empty = await service.analyzeFileDetailed(config, { kind: 'source', resource: folder });
     assert.strictEqual(empty.outcome.failure?.code, NO_CLASS_TARGETS_CODE);
     assert.strictEqual(empty.outcome.failure?.message, NO_CLASS_TARGETS_MESSAGE);
     assert.strictEqual(empty.reportRuns[0].analysisStatus, 'skipped');
@@ -424,7 +433,7 @@ describe('analysisService', () => {
     for (const stats of [{ targetCount: 1 }, {}]) {
       spotbugsClient.runSpotBugsAnalysis = async () => JSON.stringify({ results: [], stats });
       for (const resource of [file, folder]) {
-        const clean = await service.analyzeFileDetailed(config, resource);
+        const clean = await service.analyzeFileDetailed(config, { kind: 'source', resource });
         assert.strictEqual(clean.outcome.failure, undefined);
       }
     }
@@ -603,7 +612,7 @@ describe('analysisService', () => {
 
     const result = await service.analyzeFileDetailed(
       { getAnalysisSettings: () => ({ effort: 'default' }) } as any,
-      vscode.Uri.file('/workspace/src/Foo.java') as any,
+      { kind: 'source', resource: vscode.Uri.file('/workspace/src/Foo.java') as any },
     );
 
     assert.deepStrictEqual(

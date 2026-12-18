@@ -115,7 +115,7 @@ describe('analysisRunner', () => {
         release(pendingStage === 'lookup' ? ['/project'] : { uri: vscode.Uri.file('/project') });
         await project;
         assert.strictEqual(delegated.length, 1);
-        assert.strictEqual(newer.analysisKind, 'source');
+        assert.strictEqual(newer.selection.kind, 'source');
         assert.strictEqual(newer.lease.isCurrent(), true);
       } finally {
         release(undefined);
@@ -279,12 +279,13 @@ describe('analysisRunner', () => {
         error: () => undefined,
       };
 
+      const selection = { kind: 'source' as const, resource: uri };
       await runner.runResourceAnalysis({
         config,
         tree,
         diagnostics,
         lease: coordinator.begin(),
-        selection: { kind: 'source', resource: uri },
+        selection,
         notifier,
       });
 
@@ -295,7 +296,7 @@ describe('analysisRunner', () => {
       assert.strictEqual(args.tree, tree);
       assert.strictEqual(args.diagnostics, diagnostics);
       assert.strictEqual(args.notifier, notifier);
-      assert.strictEqual(args.uri, uri);
+      assert.strictEqual(args.selection, selection);
       assert.ok(args.startedAtMs >= earliestStart && args.startedAtMs <= Date.now());
       const now = args.dependencies.now();
       assert.ok(now >= args.startedAtMs && now <= Date.now());
@@ -315,7 +316,7 @@ describe('analysisRunner', () => {
         tree,
         diagnostics,
         lease: coordinator.begin(),
-        selection: { kind: 'source', resource: uri },
+        selection,
       });
       assert.strictEqual(delegated.length, 2);
       assert.strictEqual(delegated[1].notifier, require('../core/notifier').defaultNotifier);
@@ -346,9 +347,9 @@ describe('analysisRunner', () => {
       for (const [kind, name] of inputs) {
         await analyzeResource({ ...args, kind, uri: mock.Uri.file('/workspace/' + name) as any });
       }
-      assert.strictEqual(delegated[0].uri, active);
+      assert.strictEqual(delegated[0].selection.resource, active);
       assert.deepStrictEqual(
-        delegated.slice(1).map((s) => [s.analysisKind, s.uri.fsPath]),
+        delegated.slice(1).map((s) => [s.selection.kind, s.selection.resource.fsPath]),
         inputs.map(([kind, name]) => [kind, '/workspace/' + name]),
       );
     } finally {
@@ -451,7 +452,7 @@ describe('analysisRunner', () => {
       await pending;
       assert.strictEqual(clears, 2);
       assert.deepStrictEqual(
-        delegated.map((args) => args.uri.fsPath),
+        delegated.map((args) => args.selection.resource.fsPath),
         ['/new.java', '/slow.java'],
       );
     } finally {
