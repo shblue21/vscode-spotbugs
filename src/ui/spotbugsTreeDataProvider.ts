@@ -12,8 +12,8 @@ import {
 } from './findingTreeItem';
 import * as path from 'path';
 import {
+  projectFailureStatus,
   projectReportRun,
-  projectReportStatus,
   type ProjectResult,
 } from '../services/projectResult';
 import type { AnalysisReportRun } from '../model/analysisReport';
@@ -295,7 +295,7 @@ export class SpotBugsTreeDataProvider implements TreeDataProvider<TreeItem> {
     const items: ProjectStatusItem[] = [];
     for (const result of projectResults) {
       const status =
-        projectReportStatus(result) ?? (result.analysisIncomplete ? 'incomplete' : undefined);
+        projectFailureStatus(result) ?? (result.analysisIncomplete ? 'incomplete' : undefined);
       if (!status) continue;
       const item = new ProjectStatusItem(result.projectUri, this.toDisplayName(result.projectUri));
       item.setStatus(status, { error: result.error });

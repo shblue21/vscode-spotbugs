@@ -855,12 +855,11 @@ describe('analysisRunSession workspace analysis', () => {
     ]);
   });
 
-  it('publishes successful findings when another project has no class targets', async () => {
+  it('publishes successful findings when another project is skipped without an error message', async () => {
     const project = { projectUri: 'file:///workspace/a', findings: [createFinding()] };
     const skipped = {
       projectUri: 'file:///workspace/b',
       findings: [],
-      error: 'No classes',
       errorCode: 'no-class-targets',
     };
     const harness = createWorkspaceHarness({
@@ -878,6 +877,9 @@ describe('analysisRunSession workspace analysis', () => {
 
     assert.deepStrictEqual(harness.workspaceResults, [[project, skipped]]);
     assert.deepStrictEqual(harness.partialUpdates, [[project]]);
+    assert.deepStrictEqual(harness.warnings, [
+      'Skipped 1 of 2 projects because no compiled classes were found. Run a manual build, then try again.',
+    ]);
     assert.deepStrictEqual(harness.calls, ['progress:2', 'workspaceResults:2', 'replaceProjects']);
   });
 
@@ -897,7 +899,6 @@ describe('analysisRunSession workspace analysis', () => {
     const skipped = {
       projectUri: complete.projectUri,
       findings: [],
-      error: 'No classes',
       errorCode: 'no-class-targets',
     };
 

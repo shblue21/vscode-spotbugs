@@ -97,7 +97,6 @@ describe('spotbugsTreeDataProvider', () => {
         {
           ...partial,
           projectUri: 'file:///workspace/skipped',
-          error: 'No classes',
           errorCode: 'no-class-targets',
         },
         partial,
@@ -111,12 +110,16 @@ describe('spotbugsTreeDataProvider', () => {
       rows.map(({ label, description }) => [label, description]),
       [
         ['broken', 'Failed: Build failed'],
-        ['skipped', 'Skipped: No classes'],
+        ['skipped', 'Skipped'],
         ['partial', 'Analysis may be incomplete.'],
       ],
     );
     assert.deepStrictEqual(provider.getFindingsForNode(rows[2]), []);
     assert.deepStrictEqual(provider.getAllFindings(), []);
+    const [, skipped, incomplete] = provider.getReportRuns();
+    assert.strictEqual(skipped.analysisStatus, 'skipped');
+    assert.strictEqual(skipped.analysisIncomplete, undefined);
+    assert.strictEqual(incomplete.analysisIncomplete, true);
   });
 
   it('renders workspace project failures before successful finding groups', async () => {
