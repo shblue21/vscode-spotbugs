@@ -1,6 +1,7 @@
 import { CancellationToken, Uri } from 'vscode';
 import type { Config } from '../core/config';
 import type { AnalysisResolutionIssue } from '../lsp/javaLsOutcome';
+import { isIncompleteAnalysisWarning } from '../model/analysisErrors';
 import type { AnalysisOutcome } from '../model/analysisOutcome';
 import type { AnalysisWarning } from '../model/analysisProtocol';
 import type { DiagnosticUpdateScope } from '../model/diagnosticScope';
@@ -158,6 +159,9 @@ export function summarizeResourceResults(
     reportRuns: outcomes.map((entry) => ({
       projectUri: uri.toString(),
       findings: entry.findings,
+      ...(!entry.failure && entry.warnings?.some(isIncompleteAnalysisWarning)
+        ? { analysisIncomplete: true }
+        : {}),
       ...(entry.failure
         ? {
             analysisStatus:

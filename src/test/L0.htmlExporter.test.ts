@@ -23,13 +23,18 @@ describe('htmlExporter', () => {
           analyzedPackageCount: 1,
         },
       },
-      { projectUri: 'file:///workspace/project-b', findings: [finding()] },
+      {
+        projectUri: 'file:///workspace/project-b',
+        findings: [finding()],
+        analysisIncomplete: true,
+      },
     ];
 
     const html = buildSpotBugsHtmlReport(scopeAnalysisReportRuns(runs, [selected]));
 
     assert.ok(html.includes('Project: project-a'));
     assert.ok(!html.includes('project-b'));
+    assert.ok(!html.includes('Analysis may be incomplete'));
     assert.ok(html.includes('1000 lines of code analyzed, in 2 classes, in 1 packages.'));
     assert.ok(html.includes('Null value reaches &lt;sink&gt;'));
     assert.ok(html.includes('Method &lt;init&gt;'));
@@ -40,6 +45,23 @@ describe('htmlExporter', () => {
     assert.ok(!html.includes('<script'));
     assert.ok(html.includes('src/Example.java, lines 10 to 12'));
     assert.ok(!html.includes('/workspace/project-a/src/Example.java'));
+  });
+
+  it('warns only on incomplete runs and keeps their findings and summaries', () => {
+    const selected = finding({ longMessage: 'Keep this warning' });
+    const runs: AnalysisReportRun[] = [
+      { projectUri: 'file:///workspace/partial', findings: [selected], analysisIncomplete: true },
+      { projectUri: 'file:///workspace/clean', findings: [] },
+      { projectUri: 'file:///workspace/empty', findings: [], analysisIncomplete: true },
+    ];
+    const html = buildSpotBugsHtmlReport(scopeAnalysisReportRuns(runs, [selected], true));
+    const [, partial, clean, empty] = html.split('<section class="project-report"');
+    assert.ok(partial.includes('Analysis may be incomplete'));
+    assert.ok(partial.includes('Keep this warning'));
+    assert.ok(!clean.includes('Analysis may be incomplete'));
+    assert.ok(empty.includes('Analysis may be incomplete'));
+    assert.ok(empty.includes('<h2>Summary</h2>'));
+    assert.ok(!html.includes('Analysis status: Failed'));
   });
 
   it('keeps multi-project summaries separate', () => {

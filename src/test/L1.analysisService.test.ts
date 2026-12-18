@@ -289,7 +289,14 @@ describe('analysisService', () => {
     spotbugsClient.runSpotBugsAnalysis = (async (request, actualToken) => {
       receivedToken = actualToken;
       assert.strictEqual(request.payload.includeBaselineXml, undefined);
-      return JSON.stringify({ results: [{ type: ruleId, fullPath: fileUri.fsPath }], nativeSarif });
+      return JSON.stringify({
+        results: [{ type: ruleId, fullPath: fileUri.fsPath }],
+        nativeSarif,
+        warnings:
+          request.targetPath === folderUri.fsPath
+            ? [{ code: 'PLUGIN_CLEANUP_FAILED', message: 'Could not delete plugin jar' }]
+            : [{ code: 'ANALYSIS_INCOMPLETE', message: 'Missing class' }],
+      });
     }) as typeof spotbugsClient.runSpotBugsAnalysis;
 
     const result = await service.analyzeFileDetailed(config, fileUri, token);
@@ -300,12 +307,15 @@ describe('analysisService', () => {
     assert.strictEqual(result.reportRuns.length, 1);
     const [run] = result.reportRuns;
     assert.strictEqual(run.projectUri, fileUri.toString());
+    assert.strictEqual(run.analysisIncomplete, true);
+    assert.strictEqual(run.analysisStatus, undefined);
     assert.strictEqual(run.nativeSarif, nativeSarif);
     assert.strictEqual(run.findings.length, 1);
     assert.strictEqual(run.findings[0].type, ruleId);
     assert.strictEqual(run.findings[0], result.outcome.findings[0]);
 
     const folderResult = await service.analyzeFileDetailed(config, folderUri, token);
+    assert.strictEqual(folderResult.reportRuns[0].analysisIncomplete, undefined);
     assert.strictEqual(folderResult.context.diagnosticScope?.kind, 'folder');
     assert.strictEqual(folderResult.context.diagnosticScope?.uri.fsPath, folderUri.fsPath);
   });
@@ -420,7 +430,7 @@ describe('analysisService', () => {
     }
   });
 
-  it('keeps project warnings in the workspace context without changing project results', async () => {
+  it('keeps workspace warnings and marks only incomplete projects in reports', async () => {
     resolverModule.resolveProjectAnalysisTargetDetailed = (async (projectUri) => ({
       resolution: {
         status: 'ok',
@@ -440,12 +450,12 @@ describe('analysisService', () => {
       { code: 'PLUGIN_CLEANUP_FAILED', message: 'Could not delete plugin jar' },
       { code: 'ANALYSIS_INCOMPLETE', message: 'Missing class' },
     ];
-    spotbugsClient.runSpotBugsAnalysis = (async () =>
+    spotbugsClient.runSpotBugsAnalysis = (async (request) =>
       JSON.stringify({
         results: [],
-        warnings,
+        warnings: request.targetPath.includes('project-a') ? warnings : [warnings[0]],
         stats: {
-          target: '/workspace/project-a/target/classes',
+          target: request.targetPath,
           durationMs: 4,
         },
       })) as typeof spotbugsClient.runSpotBugsAnalysis;
@@ -453,19 +463,25 @@ describe('analysisService', () => {
     const result = await service.analyzeWorkspaceFromProjectsDetailed(
       { getAnalysisSettings: () => ({ effort: 'default' }) } as any,
       vscode.Uri.file('/workspace') as any,
-      ['file:///workspace/project-a'],
+      ['file:///workspace/project-a', 'file:///workspace/project-b'],
     );
 
-    assert.deepStrictEqual(
-      result.context.projectWarnings,
-      warnings.map((warning) => ({ projectUri: 'file:///workspace/project-a', warning })),
-    );
+    assert.deepStrictEqual(result.context.projectWarnings, [
+      ...warnings.map((warning) => ({ projectUri: 'file:///workspace/project-a', warning })),
+      { projectUri: 'file:///workspace/project-b', warning: warnings[0] },
+    ]);
     assert.deepStrictEqual(result.results, [
       {
         projectUri: 'file:///workspace/project-a',
         findings: [],
+        analysisIncomplete: true,
       },
+      { projectUri: 'file:///workspace/project-b', findings: [] },
     ]);
+    const [partial, complete] = result.results.map(projectReportRun);
+    assert.strictEqual(partial.analysisIncomplete, true);
+    assert.strictEqual(partial.analysisStatus, undefined);
+    assert.strictEqual(complete.analysisIncomplete, undefined);
   });
 
   it('snapshots analysis settings for every project before a workspace run', async () => {
