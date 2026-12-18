@@ -46,11 +46,13 @@ interface TargetResolutionFailure {
   status: 'no-class-targets';
   errorCode: string;
   message: string;
+  reason?: 'test-only' | 'no-usable-output';
+  declaredOutputPaths?: readonly string[];
 }
 
 type TargetResolution = TargetResolutionOk | TargetResolutionFailure;
 
-interface TargetResolutionResult {
+export interface TargetResolutionResult {
   resolution: TargetResolution;
   issues: AnalysisResolutionIssue[];
 }
@@ -605,9 +607,12 @@ export function createTargetResolver(overrides: Partial<TargetResolverDeps> = {}
     });
     if (projectSourceInfo && !projectSourceInfo.hasRuntimeSources) {
       return {
-        resolution: noClassTargets(
-          `Skipping SpotBugs analysis for ${projectUriString}: only test sources registered.`,
-        ),
+        resolution: {
+          ...noClassTargets(
+            `Skipping SpotBugs analysis for ${projectUriString}: only test sources registered.`,
+          ),
+          reason: 'test-only',
+        },
         issues,
       };
     }
@@ -624,20 +629,19 @@ export function createTargetResolver(overrides: Partial<TargetResolverDeps> = {}
           : undefined,
       },
     );
-    if (!outputResolution.outputPath) {
+    if (
+      !outputResolution.outputPath ||
+      !(await deps.hasClassTargets(outputResolution.outputPath))
+    ) {
+      const logReason = outputResolution.outputPath
+        ? `no compiled classes in ${outputResolution.outputPath}`
+        : 'no output folder.';
       return {
-        resolution: noClassTargets(
-          `Skipping SpotBugs analysis for ${projectUriString}: no output folder.`,
-        ),
-        issues: resolutionIssues,
-      };
-    }
-
-    if (!(await deps.hasClassTargets(outputResolution.outputPath))) {
-      return {
-        resolution: noClassTargets(
-          `Skipping SpotBugs analysis for ${projectUriString}: no compiled classes in ${outputResolution.outputPath}`,
-        ),
+        resolution: {
+          ...noClassTargets(`Skipping SpotBugs analysis for ${projectUriString}: ${logReason}`),
+          reason: 'no-usable-output',
+          declaredOutputPaths: targetResolutionRoots,
+        },
         issues: resolutionIssues,
       };
     }

@@ -62,6 +62,14 @@ class MockUri {
     return new MockUri(`file://${encodedPath}`, 'file', fsPath);
   }
 
+  static joinPath(base: MockUri, ...segments: string[]): MockUri {
+    return MockUri.file([base.fsPath, ...segments].join('/')).with({ scheme: base.scheme });
+  }
+
+  with({ scheme }: { scheme: string }): MockUri {
+    return new MockUri(this.value.replace(/^[^:]+:/, `${scheme}:`), scheme, this.fsPath);
+  }
+
   toString(): string {
     return this.value;
   }
@@ -133,6 +141,11 @@ type VscodeMock = {
       listener: (event: { affectsConfiguration: (section: string) => boolean }) => unknown,
     ) => { dispose: () => void };
     onDidOpenTextDocument: (listener: (document: unknown) => unknown) => { dispose: () => void };
+    onDidCloseTextDocument: (listener: (document: unknown) => unknown) => { dispose: () => void };
+    registerTextDocumentContentProvider: (
+      scheme: string,
+      provider: unknown,
+    ) => { dispose: () => void };
     fs: {
       stat: (uri: MockUri) => Promise<unknown>;
     };
@@ -296,6 +309,9 @@ function updateVscodeMock(target: VscodeMock, source: VscodeMock): void {
   target.workspace.getWorkspaceFolder = source.workspace.getWorkspaceFolder;
   target.workspace.onDidChangeConfiguration = source.workspace.onDidChangeConfiguration;
   target.workspace.onDidOpenTextDocument = source.workspace.onDidOpenTextDocument;
+  target.workspace.onDidCloseTextDocument = source.workspace.onDidCloseTextDocument;
+  target.workspace.registerTextDocumentContentProvider =
+    source.workspace.registerTextDocumentContentProvider;
   Object.assign(target.window, source.window);
   Object.assign(target.commands, source.commands);
   Object.assign(target.env.clipboard, source.env.clipboard);
@@ -326,6 +342,11 @@ function createVscodeMock(overrides: Partial<VscodeMock> = {}): VscodeMock {
       overrides.workspace?.onDidChangeConfiguration ?? (() => ({ dispose: () => undefined })),
     onDidOpenTextDocument:
       overrides.workspace?.onDidOpenTextDocument ?? (() => ({ dispose: () => undefined })),
+    onDidCloseTextDocument:
+      overrides.workspace?.onDidCloseTextDocument ?? (() => ({ dispose: () => undefined })),
+    registerTextDocumentContentProvider:
+      overrides.workspace?.registerTextDocumentContentProvider ??
+      (() => ({ dispose: () => undefined })),
     fs: {
       stat: overrides.workspace?.fs?.stat ?? (async () => ({})),
     },
