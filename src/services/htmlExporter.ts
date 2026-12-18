@@ -25,7 +25,7 @@ export function scopeAnalysisReportRuns(
 
 export function buildSpotBugsHtmlReport(runs: AnalysisReportRun[]): string {
   const reportRuns = runs.length > 0 ? runs : [{ projectUri: 'workspace', findings: [] }];
-  const incomplete = reportRuns.some((run) => run.analysisStatus);
+  const hasFailedOrSkippedRuns = reportRuns.some((run) => run.analysisStatus);
   return `<!DOCTYPE html>
 <html lang="en"><head>
   <meta charset="UTF-8">
@@ -40,7 +40,7 @@ export function buildSpotBugsHtmlReport(runs: AnalysisReportRun[]): string {
   </style>
 </head><body data-spotbugs-report-format="plain">
   <h1>SpotBugs Report</h1>
-  ${incomplete ? '<p><b>Incomplete report:</b> One or more projects were not analyzed successfully.</p>' : ''}
+  ${hasFailedOrSkippedRuns ? '<p><b>Incomplete report:</b> One or more projects were not analyzed successfully.</p>' : ''}
   ${reportRuns.map((run, index) => renderRun(run, index, reportRuns.length)).join('\n')}
 </body></html>`;
 }
@@ -61,12 +61,15 @@ function renderRun(run: AnalysisReportRun, index: number, runCount: number): str
   </section>`;
   }
   const version = run.spotbugsVersion ? ` ${escapeHtml(run.spotbugsVersion)}` : '';
+  const warning = run.analysisIncomplete
+    ? '<p><b>Analysis may be incomplete.</b> Some required classes were missing or SpotBugs encountered recoverable errors.</p>'
+    : '';
 
   return `<section class="project-report" id="${prefix}">
     ${runCount > 1 ? `<h2>Project: ${project}</h2>` : ''}
     <p>Produced using <a href="https://spotbugs.github.io">SpotBugs</a>${version}.</p>
     ${runCount === 1 ? `<p>Project: ${project}</p>` : ''}
-    ${renderMetrics(run)}
+    ${warning}${renderMetrics(run)}
     ${renderSummary(categories, run.findings.length, prefix)}
     ${renderWarnings(categories, ruleAnchors, prefix)}
     ${renderRules(rules, ruleAnchors)}

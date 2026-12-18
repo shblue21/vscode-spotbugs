@@ -1,4 +1,4 @@
-import { formatAnalysisErrors } from '../model/analysisErrors';
+import { formatAnalysisErrors, isIncompleteAnalysisWarning } from '../model/analysisErrors';
 import type { AnalysisOutcome } from '../model/analysisOutcome';
 import type { Finding } from '../model/finding';
 import { NO_CLASS_TARGETS_CODE } from '../workspace/analysisTargetCodes';
@@ -9,6 +9,7 @@ export interface ProjectResult {
   findings: Finding[];
   error?: string;
   errorCode?: string;
+  analysisIncomplete?: boolean;
   spotbugsVersion?: string;
   reportSummary?: AnalysisReportSummary;
   nativeSarif?: string;
@@ -44,6 +45,9 @@ export function projectResultFromOutcome(
     findings: outcome.findings,
     ...(outcome.baselineXml ? { baselineXml: outcome.baselineXml } : {}),
   };
+  if (outcome.warnings?.some(isIncompleteAnalysisWarning)) {
+    result.analysisIncomplete = true;
+  }
   if (outcome.stats?.spotbugsVersion) {
     result.spotbugsVersion = outcome.stats.spotbugsVersion;
   }
@@ -66,6 +70,7 @@ export function projectReportRun(result: ProjectResult): AnalysisReportRun {
     projectUri: result.projectUri,
     findings: result.findings,
     analysisStatus: projectReportStatus(result),
+    ...(result.analysisIncomplete ? { analysisIncomplete: true } : {}),
     spotbugsVersion: result.spotbugsVersion,
     summary: result.reportSummary,
     nativeSarif: result.nativeSarif,
