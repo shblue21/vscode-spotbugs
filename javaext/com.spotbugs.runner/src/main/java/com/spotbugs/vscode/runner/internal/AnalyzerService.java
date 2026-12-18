@@ -1,5 +1,6 @@
 package com.spotbugs.vscode.runner.internal;
 
+import java.nio.file.Path;
 import java.util.List;
 import java.util.Objects;
 
@@ -12,12 +13,18 @@ import org.eclipse.core.runtime.IProgressMonitor;
 public class AnalyzerService {
 
     private final AnalysisConfig config;
+    private final InputMaterializer materializer;
     private int lastTargetCount = 0;
     private int lastTargetResolutionRootCount = 0;
     private int lastAuxClasspathCount = 0;
 
     public AnalyzerService(AnalysisConfig config) {
+        this(config, new InputMaterializer());
+    }
+
+    AnalyzerService(AnalysisConfig config, InputMaterializer materializer) {
         this.config = Objects.requireNonNull(config, "config");
+        this.materializer = Objects.requireNonNull(materializer, "materializer");
     }
 
     public AnalysisPreparationStats getPreparationStats() {
@@ -39,7 +46,7 @@ public class AnalyzerService {
                 prepared, config.getExecutionOptions(), monitor, includeBaselineXml);
         checkCanceled(monitor);
         List<BugInfo> bugs = result.getBugs();
-        applyFullPaths(bugs, monitor, selectedInputs);
+        applyFullPaths(bugs, monitor, selectedInputs, prepared);
         return result;
     }
 
@@ -55,11 +62,11 @@ public class AnalyzerService {
         ClasspathConfigurer cpCfg = new ClasspathConfigurer();
         List<java.io.File> targetResolutionRootDirs = cpCfg.directoriesFrom(config.getTargetResolutionRoots());
         this.lastTargetResolutionRootCount = targetResolutionRootDirs.size();
-        List<String> targets = new InputMaterializer().resolveTargets(
+        ResolvedTargets targets = materializer.resolveTargets(
                 inputs, targetResolutionRootDirs, config.getTargetSourceRoots(),
                 config.getSourceOutputs(), monitor);
-        this.lastTargetCount = targets.size();
-        if (targets.isEmpty()) {
+        this.lastTargetCount = targets.paths.size();
+        if (targets.paths.isEmpty()) {
             return null;
         }
         checkCanceled(monitor);
@@ -69,11 +76,12 @@ public class AnalyzerService {
         return new PreparedAnalysisInput(targets, config.getSourceLookupPaths(), auxClasspaths);
     }
 
-    private void applyFullPaths(List<BugInfo> bugs, IProgressMonitor monitor, AnalysisInput[] inputs) {
+    private void applyFullPaths(List<BugInfo> bugs, IProgressMonitor monitor, AnalysisInput[] inputs,
+            PreparedAnalysisInput prepared) {
         if (bugs == null || bugs.isEmpty()) {
             return;
         }
-        List<String> sourceLookupPaths = config.getSourceLookupPaths();
+        List<String> sourceLookupPaths = prepared.getSourceLookupPaths();
         SourcePathResolver resolver = new SourcePathResolver();
         for (BugInfo bug : bugs) {
             checkCanceled(monitor);
@@ -83,8 +91,10 @@ public class AnalyzerService {
             if (bug.getFullPath() != null && !bug.getFullPath().isEmpty()) {
                 continue;
             }
+            Path verifiedSource = prepared.verifiedSource(bug.getLocationClassName());
             for (AnalysisInput input : inputs) {
-                String fullPath = resolver.resolve(bug.getRealSourcePath(), sourceLookupPaths, input.path, monitor);
+                String fullPath = resolver.resolve(
+                        bug.getRealSourcePath(), sourceLookupPaths, input.path, verifiedSource, monitor);
                 if (fullPath != null && !fullPath.isEmpty()) {
                     bug.setFullPath(fullPath);
                     break;

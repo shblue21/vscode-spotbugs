@@ -1,6 +1,7 @@
 package com.spotbugs.vscode.runner.internal;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 
 import org.junit.Test;
 
@@ -22,10 +23,12 @@ public class BugInfoLocationOriginTest {
 
     @Test
     public void classifiesSupportedLocationOrigins() {
-        assertEquals(
-                "directSourceLine",
-                origin(info(bug().addClass(CLASS_NAME).addSourceLine(source(10, 10))))
-        );
+        SourceLineAnnotation line = new SourceLineAnnotation("com.acme.Other", SOURCE_FILE, 10, 10, 0, 0);
+        BugInfo direct = info(bug().addClass(CLASS_NAME).addSourceLine(line));
+        assertEquals("directSourceLine", origin(direct));
+        assertEquals(CLASS_NAME, direct.getClassName());
+        assertEquals("com.acme.Other", direct.getLocationClassName());
+        assertFalse(new Gson().toJsonTree(direct).getAsJsonObject().has("locationClassName"));
 
         MethodAnnotation method = new MethodAnnotation(CLASS_NAME, "run", "()V", false);
         method.setSourceLines(source(20, 24));

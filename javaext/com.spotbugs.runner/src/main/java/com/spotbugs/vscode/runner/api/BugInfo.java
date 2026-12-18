@@ -42,6 +42,8 @@ public class BugInfo {
     private final String methodSignature;
     private final String fieldName;
     private final LocationOrigin locationOrigin;
+    // A finding's primary source line may belong to a different class than its primary class.
+    private final transient String locationClassName;
     private String fullPath;
 
     public BugInfo(BugInstance bugInstance) {
@@ -89,6 +91,7 @@ public class BugInfo {
         this.fieldName = optionalString(fieldAnnotation != null ? fieldAnnotation.getFieldName() : null);
 
         SourceLineAnnotation sla = bugInstance.getPrimarySourceLineAnnotation();
+        this.locationClassName = sla == null ? null : sla.getClassName();
         this.locationOrigin = classifyLocationOrigin(bugInstance, sla);
         if (sla != null) {
             String safeSourceFile = SourcePathPolicy.sourceFileName(sla.getSourceFile());
@@ -208,6 +211,10 @@ public class BugInfo {
 
     public LocationOrigin getLocationOrigin() {
         return locationOrigin;
+    }
+
+    public String getLocationClassName() {
+        return locationClassName;
     }
 
     public String getFullPath() {

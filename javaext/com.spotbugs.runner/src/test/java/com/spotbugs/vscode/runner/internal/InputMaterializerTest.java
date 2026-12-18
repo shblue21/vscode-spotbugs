@@ -3,8 +3,11 @@ package com.spotbugs.vscode.runner.internal;
 import static org.junit.Assert.*;
 import java.io.File;
 import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import org.eclipse.core.runtime.NullProgressMonitor;
 import org.junit.Rule;
 import org.junit.Test;
@@ -17,16 +20,23 @@ public class InputMaterializerTest {
     public void explicitArtifactDirectoryDoesNotResolveJavaSources() throws Exception {
         File source = temporary.newFolder("src");
         File output = temporary.newFolder("bin");
-        Files.createFile(new File(source, "Example.java").toPath());
+        Path javaFile = Files.createFile(source.toPath().resolve("Example.java"));
         File compiled = new File(output, "Example.class");
         Files.createFile(compiled.toPath());
         InputMaterializer materializer = new InputMaterializer();
-        assertTrue(materializer.resolveTargets(new AnalysisInput[] {
-                new AnalysisInput(AnalysisInput.Kind.ARTIFACT, source.getPath())
-        }, List.of(output), List.of(source.getPath()), Map.of(source.getPath(), output.getPath()), null).isEmpty());
-        assertEquals(List.of(compiled.getAbsolutePath()), materializer.resolveTargets(new AnalysisInput[] {
-                new AnalysisInput(AnalysisInput.Kind.SOURCE, new File(source, "Example.java").getPath())
-        }, List.of(output), List.of(source.getPath()), Map.of(source.getPath(), output.getPath()), null));
+        var outputs = List.of(output);
+        var roots = List.of(source.getPath());
+        var mappings = Map.of(source.getPath(), output.getPath());
+
+        var artifact = new AnalysisInput(AnalysisInput.Kind.ARTIFACT, source.getPath());
+        var artifactTargets = materializer.resolveTargets(
+                new AnalysisInput[] { artifact }, outputs, roots, mappings, null);
+        assertTrue(artifactTargets.paths.isEmpty());
+
+        var javaSource = new AnalysisInput(AnalysisInput.Kind.SOURCE, javaFile.toString());
+        var sourceTargets = materializer.resolveTargets(
+                new AnalysisInput[] { javaSource }, outputs, roots, mappings, null);
+        assertEquals(List.of(compiled.getAbsolutePath()), sourceTargets.paths);
     }
 
     @Test
@@ -61,20 +71,41 @@ public class InputMaterializerTest {
         var materializer = new InputMaterializer();
         var actualTargets = materializer.resolveTargets(
                 inputs, List.of(output), List.of(primary.getPath()), mappings, null);
-        assertEquals(List.of(app.getAbsolutePath(), broken.getAbsolutePath(), keep.toString()), actualTargets);
+        assertEquals(List.of(app.getAbsolutePath(), broken.getAbsolutePath(), keep.toString()), actualTargets.paths);
         var targetsWithoutOutput = materializer.resolveTargets(new AnalysisInput[] { sharedInput },
                 List.of(), List.of(primary.getPath()), mappings, null);
-        assertTrue(targetsWithoutOutput.isEmpty());
+        assertTrue(targetsWithoutOutput.paths.isEmpty());
     }
 
     @Test
     public void multipleExplicitInputsAreDeduplicatedInOrder() throws Exception {
         File a = temporary.newFile("A.class");
         File b = temporary.newFile("B.jar");
-        assertEquals(List.of(a.getAbsolutePath(), b.getAbsolutePath()), new InputMaterializer().resolveTargets(
-                new AnalysisInput[] { new AnalysisInput(AnalysisInput.Kind.ARTIFACT, a.getPath()),
-                    new AnalysisInput(AnalysisInput.Kind.ARTIFACT, b.getPath()), new AnalysisInput(AnalysisInput.Kind.ARTIFACT, a.getPath()) },
-                List.of(), List.of(), Map.of(), null));
+        var inputs = new AnalysisInput[] {
+                new AnalysisInput(AnalysisInput.Kind.ARTIFACT, a.getPath()),
+                new AnalysisInput(AnalysisInput.Kind.ARTIFACT, b.getPath()),
+                new AnalysisInput(AnalysisInput.Kind.ARTIFACT, a.getPath())
+        };
+
+        var result = new InputMaterializer().resolveTargets(inputs, List.of(), List.of(), Map.of(), null);
+        assertEquals(List.of(a.getAbsolutePath(), b.getAbsolutePath()), result.paths);
+    }
+
+    @Test
+    public void conflictingSourcesStayUnverifiedWhenAnInputRepeats() {
+        Path local = Path.of("src", "Definitions.java");
+        Path shared = Path.of("shared", "Definitions.java");
+        var localTargets = new ResolvedTargets(List.of(), Map.of("demo.A", Optional.of(local)));
+        var sharedTargets = new ResolvedTargets(List.of(), Map.of("demo.A", Optional.of(shared)));
+        Map<String, Optional<Path>> sources = new HashMap<>();
+
+        localTargets.mergeSourcesInto(sources);
+        localTargets.mergeSourcesInto(sources);
+        assertEquals(Optional.of(local), sources.get("demo.A"));
+
+        sharedTargets.mergeSourcesInto(sources);
+        localTargets.mergeSourcesInto(sources);
+        assertEquals(Optional.empty(), sources.get("demo.A"));
     }
 
     @Test(expected = java.util.concurrent.CancellationException.class)

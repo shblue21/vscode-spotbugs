@@ -63,10 +63,12 @@ public class SourceInputMaterializer {
             Map<String, String> sourceOutputs,
             IProgressMonitor monitor
     ) throws IOException {
-        return resolveTargets(inputs, targetResolutionRootDirs, sourcepaths, sourceOutputs, List.of(), monitor);
+        ResolvedTargets resolved = resolveTargetsWithSources(
+                inputs, targetResolutionRootDirs, sourcepaths, sourceOutputs, List.of(), monitor);
+        return new ArrayList<>(resolved.paths);
     }
 
-    List<String> resolveTargets(String[] inputs, List<File> targetResolutionRootDirs,
+    ResolvedTargets resolveTargetsWithSources(String[] inputs, List<File> targetResolutionRootDirs,
             List<String> sourcepaths, Map<String, String> sourceOutputs, List<String> nestedSourceRoots,
             IProgressMonitor monitor) throws IOException {
         List<String> targets = new ArrayList<>();
@@ -74,7 +76,7 @@ public class SourceInputMaterializer {
         SourceMetadataCache metadata = new SourceMetadataCache();
         List<SourceRoot> sourceRoots = normalizeSourceRoots(sourcepaths, sourceOutputs);
         if (inputs == null) {
-            return targets;
+            return new ResolvedTargets(targets, metadata.verifiedSources);
         }
         for (String inputPath : inputs) {
             checkCanceled(monitor);
@@ -129,7 +131,7 @@ public class SourceInputMaterializer {
                 else if (inputFile.isDirectory()) collectTargetsRecursively(inputFile, targetResolutionRootDirs, sourceRoots, targets, seen, metadata, monitor);
             }
         }
-        return targets;
+        return new ResolvedTargets(targets, metadata.verifiedSources);
     }
 
     private static boolean isSelectedOutput(Path mappedOutput, List<File> outputRoots) {
@@ -464,9 +466,12 @@ public class SourceInputMaterializer {
         String type = owner.className;
         if (owner.sourceFile.equals(unqualifiedClassName(type) + ".java")) return true;
 
-        return metadata.declaredTypes(source.toPath(), outputRoot.toPath(), monitor)
-                .map(types -> types.contains(type))
-                .orElse(true);
+        // A fallback may allow analysis without proving which file owns the class.
+        Optional<Set<String>> declared = metadata.declaredTypes(source.toPath(), outputRoot.toPath(), monitor);
+        if (declared.isEmpty()) return true;
+        if (!declared.get().contains(type)) return false;
+        metadata.recordVerifiedSource(info.className, source.toPath());
+        return true;
     }
 
     private static String unqualifiedClassName(String className) {
@@ -585,6 +590,12 @@ public class SourceInputMaterializer {
     private final class SourceMetadataCache {
         private final Map<Path, Optional<ClassMetadata>> classes = new HashMap<>();
         private final Map<List<Path>, Optional<Set<String>>> declarations = new HashMap<>();
+        private final Map<String, Optional<Path>> verifiedSources = new HashMap<>();
+
+        void recordVerifiedSource(String className, Path file) {
+            verifiedSources.merge(className, Optional.of(file.toAbsolutePath().normalize()),
+                    ResolvedTargets::mergeVerifiedSource);
+        }
 
         Optional<Set<String>> declaredTypes(Path source, Path output, IProgressMonitor monitor) {
             checkCanceled(monitor);

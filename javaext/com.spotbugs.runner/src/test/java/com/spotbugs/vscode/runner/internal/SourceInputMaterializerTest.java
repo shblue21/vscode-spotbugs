@@ -1,6 +1,7 @@
 package com.spotbugs.vscode.runner.internal;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 
@@ -33,6 +34,10 @@ import org.eclipse.jdt.core.IType;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
+
+import com.google.gson.Gson;
+import com.spotbugs.vscode.runner.internal.config.ConfigParser;
+import com.spotbugs.vscode.runner.internal.config.ConfigValidator;
 
 public class SourceInputMaterializerTest {
 
@@ -221,11 +226,64 @@ public class SourceInputMaterializerTest {
 
         lookups.clear();
         reads.clear();
-        List<String> both = materializer.resolveTargets(new String[] { src.getPath(), shared.getPath() },
-                List.of(out), roots, mappings, null);
-        assertEquals(sortedPaths(classes.listFiles()), sorted(both));
+        ResolvedTargets both = materializer.resolveTargetsWithSources(
+                new String[] { src.getPath(), shared.getPath() }, List.of(out), roots, mappings, List.of(), null);
+        assertEquals(sortedPaths(classes.listFiles()), sorted(both.paths));
+        assertEquals(localSource, both.verifiedSource("demo.Keep$Member"));
+        assertEquals(localSource, both.verifiedSource("demo.Cash$Flow"));
+        assertEquals(sharedSource, both.verifiedSource("demo.Keep$Foreign$Part"));
+
+        SourcePathResolver resolver = new SourcePathResolver();
+        Path owner = both.verifiedSource("demo.Outside");
+        assertEquals(sharedSource, owner);
+        String relative = "demo/Definitions.java";
+        assertEquals(sharedSource.toString(), resolver.resolve(relative, roots, null, owner, null));
+        assertEquals(localSource.toString(), resolver.resolve(relative, roots, null));
+        assertNull(resolver.resolve(relative, List.of(), null, owner, null));
         assertEquals(Map.of(localSource, 1, sharedSource, 1), lookups);
         assertTrue(reads.values().stream().allMatch(count -> count == 1));
+    }
+
+    @Test
+    public void projectAnalysisUsesTheVerifiedSourceFromTheSecondInput() throws Exception {
+        Path local = temporaryFolder.newFolder("src").toPath();
+        Path shared = temporaryFolder.newFolder("shared").toPath();
+        Path output = temporaryFolder.newFolder("bin").toPath();
+        Path first = Files.createDirectory(local.resolve("demo")).resolve("Definitions.java");
+        Path owner = Files.createDirectory(shared.resolve("demo")).resolve("Definitions.java");
+        Files.writeString(first, "package demo; class Keep {}");
+        Files.writeString(owner,
+                "package demo; class Outside { int fail() { Object o = null; return o.hashCode(); } }");
+        assertEquals(0, ToolProvider.getSystemJavaCompiler().run(null, null, null,
+                "-proc:none", "-d", output.toString(), first.toString(), owner.toString()));
+
+        String json = new Gson().toJson(Map.of(
+                "targetResolutionRoots", List.of(output.toString()),
+                "sourcepaths", List.of(local.toString()),
+                "sourceLookupPaths", List.of(local.toString(), shared.toString()),
+                "sourceOutputs", Map.of(local.toString(), output.toString(), shared.toString(), output.toString())));
+        var config = new ConfigValidator().validate(new ConfigParser().parse(json).getSchema()).getConfig();
+        AnalysisInput[] inputs = {
+                new AnalysisInput(AnalysisInput.Kind.SOURCE, local.toString()),
+                new AnalysisInput(AnalysisInput.Kind.SOURCE, shared.toString())
+        };
+
+        SourceInputMaterializer source = new SourceInputMaterializer() {
+            @Override
+            ICompilationUnit findCompilationUnit(Path path, Path root, IProgressMonitor monitor) {
+                assertEquals(output, root);
+                if (path.equals(first)) return stubCompilationUnit(stubType("demo.Keep", null));
+                assertEquals(owner, path);
+                return stubCompilationUnit(stubType("demo.Outside", null));
+            }
+        };
+        var analyzer = new AnalyzerService(config, new InputMaterializer(source));
+        var result = analyzer.analyzeToBugsWithWarnings(null, false, inputs);
+        var bug = result.getBugs().stream()
+                .filter(item -> "NP_ALWAYS_NULL".equals(item.getType()))
+                .findFirst().orElseThrow();
+        assertEquals("demo.Outside", bug.getClassName());
+        assertEquals(owner.toString(), bug.getFullPath());
     }
 
     @Test
@@ -317,7 +375,11 @@ public class SourceInputMaterializerTest {
 
         // Incomplete declarations and invalid UTF-8 both leave ownership unknown.
         Files.writeString(source.toPath(), "package demo; class Saved {} class ");
-        assertEquals(sortedPaths(saved, outside), sorted(materializer.resolveTargets(inputs, outputs, roots, null)));
+        ResolvedTargets fallback = materializer.resolveTargetsWithSources(
+                inputs, outputs, roots, Map.of(), List.of(), null);
+        assertEquals(sortedPaths(saved, outside), sorted(fallback.paths));
+        assertNull(fallback.verifiedSource("demo.Saved"));
+        assertNull(fallback.verifiedSource("demo.Outside"));
         Files.write(source.toPath(), new byte[] { (byte) 0xff });
         assertEquals(sortedPaths(saved, outside), sorted(materializer.resolveTargets(inputs, outputs, roots, null)));
     }
