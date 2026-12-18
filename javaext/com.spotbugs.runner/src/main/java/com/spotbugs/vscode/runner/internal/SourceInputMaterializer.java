@@ -464,8 +464,9 @@ public class SourceInputMaterializer {
         String type = owner.className;
         if (owner.sourceFile.equals(unqualifiedClassName(type) + ".java")) return true;
 
-        Set<String> declared = metadata.declaredTypes(source.toPath(), outputRoot.toPath(), monitor);
-        return declared.isEmpty() || declared.contains(type);
+        return metadata.declaredTypes(source.toPath(), outputRoot.toPath(), monitor)
+                .map(types -> types.contains(type))
+                .orElse(true);
     }
 
     private static String unqualifiedClassName(String className) {
@@ -499,19 +500,23 @@ public class SourceInputMaterializer {
     }
 
     // External compilers may produce valid classes without a JDT build state.
-    private Set<String> declaredTopLevelTypes(Path source, Path outputDir, IProgressMonitor monitor) {
+    private Optional<Set<String>> declaredTopLevelTypes(Path source, Path outputDir, IProgressMonitor monitor) {
         try {
             ICompilationUnit unit = findCompilationUnit(source, outputDir, monitor);
-            if (unit == null) return Set.of();
+            if (unit == null) return Optional.empty();
             if (unit.hasUnsavedChanges()) return savedTopLevelTypeNames(unit, monitor);
-            return topLevelTypeNames(unit, monitor);
+
+            // JDT can return no types when syntax errors prevent structure recovery.
+            Set<String> names = topLevelTypeNames(unit, monitor);
+            if (names.isEmpty() && !unit.isStructureKnown()) return Optional.empty();
+            return Optional.of(names);
         } catch (CancellationException cancelled) {
             throw cancelled;
         } catch (OperationCanceledException cancelled) {
             throw new CancellationException(cancelled.getMessage());
         } catch (CoreException | IOException | IllegalStateException
                 | IllegalCharsetNameException | UnsupportedCharsetException unavailable) {
-            return Set.of();
+            return Optional.empty();
         }
     }
 
@@ -525,10 +530,10 @@ public class SourceInputMaterializer {
         return names;
     }
 
-    private static Set<String> savedTopLevelTypeNames(ICompilationUnit unit, IProgressMonitor monitor)
+    private static Optional<Set<String>> savedTopLevelTypeNames(ICompilationUnit unit, IProgressMonitor monitor)
             throws CoreException, IOException {
         IResource resource = unit.getResource();
-        if (!(resource instanceof IFile)) return Set.of();
+        if (!(resource instanceof IFile)) return Optional.empty();
         checkCanceled(monitor);
         String savedSource = readSavedSource((IFile) resource);
         checkCanceled(monitor);
@@ -551,16 +556,16 @@ public class SourceInputMaterializer {
 
         // A recovered AST may omit valid types. Only trust a complete declaration list.
         for (IProblem problem : ast.getProblems()) {
-            if (problem.isError()) return Set.of();
+            if (problem.isError()) return Optional.empty();
         }
         Set<String> names = new HashSet<>();
         for (Object node : ast.types()) {
             checkCanceled(monitor);
-            if (!(node instanceof AbstractTypeDeclaration)) return Set.of();
+            if (!(node instanceof AbstractTypeDeclaration)) return Optional.empty();
             String name = ((AbstractTypeDeclaration) node).getName().getIdentifier();
             names.add(unit.getType(name).getFullyQualifiedName('$'));
         }
-        return names;
+        return Optional.of(names);
     }
 
     private static String readSavedSource(IFile file) throws CoreException, IOException {
@@ -579,13 +584,13 @@ public class SourceInputMaterializer {
     /** Cache facts for this input, never a selection decision shared between source roots. */
     private final class SourceMetadataCache {
         private final Map<Path, Optional<ClassMetadata>> classes = new HashMap<>();
-        private final Map<List<Path>, Set<String>> declarations = new HashMap<>();
+        private final Map<List<Path>, Optional<Set<String>>> declarations = new HashMap<>();
 
-        Set<String> declaredTypes(Path source, Path output, IProgressMonitor monitor) {
+        Optional<Set<String>> declaredTypes(Path source, Path output, IProgressMonitor monitor) {
             checkCanceled(monitor);
             Path path = source.toAbsolutePath().normalize();
             Path root = output.toAbsolutePath().normalize();
-            Set<String> names = declarations.computeIfAbsent(List.of(path, root),
+            Optional<Set<String>> names = declarations.computeIfAbsent(List.of(path, root),
                     key -> declaredTopLevelTypes(path, root, monitor));
             checkCanceled(monitor);
             return names;

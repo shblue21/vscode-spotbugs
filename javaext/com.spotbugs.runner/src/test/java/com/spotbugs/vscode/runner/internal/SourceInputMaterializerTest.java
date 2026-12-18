@@ -229,6 +229,23 @@ public class SourceInputMaterializerTest {
     }
 
     @Test
+    public void distinguishesEmptyDeclarationsFromUnavailableSourceInfo() throws Exception {
+        File src = temporaryFolder.newFolder("src");
+        File output = temporaryFolder.newFolder("bin");
+        File source = touch(mkdirs(src, "demo"), "Definitions.java");
+        Files.writeString(source.toPath(), "package demo;");
+        File outside = writeClass(mkdirs(output, "demo"), "demo.Outside", source.getName());
+
+        ICompilationUnit knownEmpty = stubCompilationUnit(true);
+        ICompilationUnit unknownStructure = stubCompilationUnit(false);
+        List<String> fallback = List.of(outside.getPath());
+
+        assertEquals(List.of(), resolveWithUnit(src, output, knownEmpty));
+        assertEquals(fallback, resolveWithUnit(src, output, unknownStructure));
+        assertEquals(fallback, resolveWithUnit(src, output, null));
+    }
+
+    @Test
     public void selectsSecondaryTypesUsingSavedSourceWhenEditorIsDirty() throws Exception {
         File src = temporaryFolder.newFolder("src");
         File output = temporaryFolder.newFolder("bin");
@@ -294,6 +311,9 @@ public class SourceInputMaterializerTest {
 
         Files.writeString(source.toPath(), "package demo; class Outside {}");
         assertEquals(List.of(outside.getPath()), materializer.resolveTargets(inputs, outputs, roots, null));
+
+        Files.writeString(source.toPath(), "package demo;");
+        assertTrue(materializer.resolveTargets(inputs, outputs, roots, null).isEmpty());
 
         // Incomplete declarations and invalid UTF-8 both leave ownership unknown.
         Files.writeString(source.toPath(), "package demo; class Saved {} class ");
@@ -397,9 +417,14 @@ public class SourceInputMaterializerTest {
     }
 
     private static ICompilationUnit stubCompilationUnit(IType... types) {
+        return stubCompilationUnit(true, types);
+    }
+
+    private static ICompilationUnit stubCompilationUnit(boolean structureKnown, IType... types) {
         return (ICompilationUnit) Proxy.newProxyInstance(ICompilationUnit.class.getClassLoader(),
                 new Class<?>[] { ICompilationUnit.class }, (proxy, method, args) -> {
                     if ("hasUnsavedChanges".equals(method.getName())) return false;
+                    if ("isStructureKnown".equals(method.getName())) return structureKnown;
                     if ("getAllTypes".equals(method.getName())) return types;
                     if ("getTypes".equals(method.getName())) {
                         return Arrays.stream(types)
@@ -757,6 +782,17 @@ public class SourceInputMaterializerTest {
                 null
         ).getJavaClass().dump(file);
         return file;
+    }
+
+    private List<String> resolveWithUnit(File src, File output, ICompilationUnit unit) throws Exception {
+        SourceInputMaterializer materializer = new SourceInputMaterializer() {
+            @Override
+            ICompilationUnit findCompilationUnit(Path path, Path root, IProgressMonitor monitor) {
+                return unit;
+            }
+        };
+        return materializer.resolveTargets(new String[] { src.getPath() },
+                List.of(output), List.of(src.getPath()), null);
     }
 
     private List<String> resolve(File input, File outputRoot, File sourceRoot) throws Exception {
