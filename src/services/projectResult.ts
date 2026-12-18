@@ -59,12 +59,32 @@ export function projectReportRun(result: ProjectResult): AnalysisReportRun {
   const analysisStatus = projectFailureStatus(result);
   return {
     projectUri: result.projectUri,
-    findings: result.findings,
+    ...reportFields(result),
+    spotbugsVersion: result.spotbugsVersion,
     analysisStatus,
     ...(!analysisStatus && result.analysisIncomplete ? { analysisIncomplete: true } : {}),
-    spotbugsVersion: result.spotbugsVersion,
-    summary: result.reportSummary,
-    nativeSarif: result.nativeSarif,
-    baselineXml: result.baselineXml,
   };
+}
+
+export function resourceReportRun(projectUri: string, outcome: AnalysisOutcome): AnalysisReportRun {
+  const run: AnalysisReportRun = {
+    projectUri,
+    ...reportFields(outcome),
+    spotbugsVersion: outcome.stats?.spotbugsVersion,
+  };
+  if (outcome.failure) {
+    run.analysisStatus = outcome.failure.code === NO_CLASS_TARGETS_CODE ? 'skipped' : 'failed';
+  } else if (outcome.warnings?.some(isIncompleteAnalysisWarning)) {
+    run.analysisIncomplete = true;
+  }
+  return run;
+}
+
+function reportFields(source: AnalysisOutcome | ProjectResult) {
+  return {
+    findings: source.findings,
+    summary: source.reportSummary,
+    nativeSarif: source.nativeSarif,
+    baselineXml: source.baselineXml,
+  } satisfies Partial<AnalysisReportRun>;
 }
