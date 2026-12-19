@@ -1,4 +1,11 @@
 # Changelog
+## [0.16.0](https://github.com/shblue21/vscode-spotbugs/compare/v0.15.2...v0.16.0) (2026-12-19)
+
+
+### Features
+
+* inspect the SpotBugs analysis environment ([#262](https://github.com/shblue21/vscode-spotbugs/issues/262)) ([56903a6](https://github.com/shblue21/vscode-spotbugs/commit/56903a6a3c09188eccee151325b760537ac8cfae)), refs [#72](https://github.com/shblue21/vscode-spotbugs/issues/72)
+
 ## [0.15.2](https://github.com/shblue21/vscode-spotbugs/compare/v0.15.1...v0.15.2) (2026-12-18)
 
 
