@@ -547,7 +547,7 @@
       "explorer/context": [
         {
           "submenu": "spotbugs.context",
-          "when": "resourceLangId == java || resourceExtname == .jar || explorerResourceIsFolder"
+          "when": "resourceLangId == java || resourceExtname == .class || resourceExtname == .jar || resourceExtname == .zip || explorerResourceIsFolder"
         }
       ],
       "view/item/context": [

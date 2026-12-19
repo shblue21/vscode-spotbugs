@@ -17,7 +17,10 @@ type PackageJson = {
       >;
     }>;
     commands: Array<{ command: string }>;
-    menus: Record<string, Array<{ command?: string; when?: string; group?: string }>>;
+    menus: Record<
+      string,
+      Array<{ command?: string; submenu?: string; when?: string; group?: string }>
+    >;
   };
 };
 
@@ -113,6 +116,26 @@ describe('package contributions', () => {
     assert.strictEqual(setting.type, 'boolean');
     assert.strictEqual(setting.default, true);
     assert.strictEqual(setting.scope, 'window');
+  });
+
+  it('exposes the SpotBugs Explorer submenu for every supported artifact type', () => {
+    const { menus } = manifest.contributes;
+    const submenu = menus['explorer/context'].find((entry) => entry.submenu === 'spotbugs.context');
+    const artifacts = menus['spotbugs.context'].find(
+      (entry) => entry.command === 'spotbugs.analyzeArtifacts',
+    );
+    const artifactConditions = [
+      'explorerResourceIsFolder',
+      'resourceExtname == .class',
+      'resourceExtname == .jar',
+      'resourceExtname == .zip',
+    ];
+
+    assert.deepStrictEqual(
+      new Set(submenu?.when?.split(' || ')),
+      new Set(['resourceLangId == java', ...artifactConditions]),
+    );
+    assert.deepStrictEqual(new Set(artifacts?.when?.split(' || ')), new Set(artifactConditions));
   });
 
   it('adds finding leaf context fallbacks for source and details', () => {
