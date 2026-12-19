@@ -124,6 +124,7 @@ describe('source-less project target selection', () => {
       fs.writeFileSync(path.join(mainOutput, 'Shared.class'), '');
       const testOnly = await resolveProjectAnalysisTargetDetailed(projectUri, projectUri);
       assert.strictEqual(testOnly.resolution.status, 'no-class-targets');
+      assert.strictEqual(testOnly.resolution.reason, 'test-only');
       assert.ok(!testOnly.issues.some((issue) => issue.code === 'OUTPUT_FALLBACK_USED'));
 
       const runtime = { kind: 3, path: sharedSource, output: mainOutput };

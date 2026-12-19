@@ -1,4 +1,4 @@
-import { FileType, Uri, window, workspace, l10n } from 'vscode';
+import { FileType, Uri, window, workspace, l10n, type CancellationToken } from 'vscode';
 import * as path from 'path';
 import { getProjectRootPaths } from '../workspace/projectDiscovery';
 import { isPathInsideOrEqual } from '../workspace/pathIdentity';
@@ -66,29 +66,17 @@ export async function analyzeResource({
       token: lease.token,
     });
     if (!lease.isCurrent()) return;
-    const owner = resource
-      ? projects
-          .filter((root) => isPathInsideOrEqual(root, resource.fsPath))
-          .sort((a, b) => b.length - a.length)[0]
-      : undefined;
-    if (owner) {
-      target = Uri.file(owner);
-    } else {
-      const selected = await window.showQuickPick(
-        projects.map((root) => ({
-          label: path.basename(root),
-          description: root,
-          uri: Uri.file(root),
-        })),
-        { placeHolder: l10n.t('Select a Java project to analyze') },
-      );
-      if (!lease.isCurrent()) return;
-      if (!selected) {
-        tree.showAnalysisFailure(l10n.t('Analysis cancelled'), 'ANALYSIS_CANCELLED');
-        return;
-      }
-      target = selected.uri;
+    const selected = await selectJavaProject(
+      projects,
+      resource,
+      l10n.t('Select a Java project to analyze'),
+    );
+    if (!lease.isCurrent()) return;
+    if (!selected) {
+      tree.showAnalysisFailure(l10n.t('Analysis cancelled'), 'ANALYSIS_CANCELLED');
+      return;
     }
+    target = selected;
   } else {
     const pending = coordinator.prepare();
     if (!resource || !(await supportsInput(kind, resource))) {
@@ -132,4 +120,29 @@ export async function runWorkspaceAnalysis(
     diagnostics,
     coordinator,
   });
+}
+
+export async function selectJavaProject(
+  projects: readonly string[],
+  resource: Uri | undefined,
+  placeHolder: string,
+  token?: CancellationToken,
+): Promise<Uri | undefined> {
+  const owner = resource
+    ? projects
+        .filter((root) => isPathInsideOrEqual(root, resource.fsPath))
+        .sort((a, b) => b.length - a.length)[0]
+    : undefined;
+  if (owner) return Uri.file(owner);
+
+  const selected = await window.showQuickPick(
+    projects.map((root) => ({
+      label: path.basename(root),
+      description: root,
+      uri: Uri.file(root),
+    })),
+    { placeHolder },
+    token,
+  );
+  return selected?.uri;
 }

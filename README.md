@@ -49,6 +49,7 @@ SpotBugs checks compiled Java classes. Workspace and project analysis build thro
 | Command | Purpose |
 | --- | --- |
 | **Analyze SpotBugs Workspace** | Analyze the Java projects loaded in your workspace. |
+| **SpotBugs: Inspect Analysis Environment** | Show the current project’s analysis inputs, build output and settings without building or running SpotBugs. |
 | **SpotBugs: Analyze Java Project** | Analyze the current project, or choose one from the list. |
 | **SpotBugs: Analyze Java Sources** | Analyze compiled classes for a Java source file or folder. |
 | **SpotBugs: Analyze Artifacts** | Analyze class files, JARs, ZIPs, or bytecode directories. |
@@ -130,6 +131,10 @@ Use `spotbugs.diagnostics.severity.*` to change how findings appear in the edito
 Choose `error`, `warning`, or `information`. Changes apply immediately and can be set per workspace folder.
 
 ## Troubleshooting
+
+If results are missing, run **SpotBugs: Inspect Analysis Environment** from the Command Palette. Compare the declared source mappings with the output directories SpotBugs found on disk. The report distinguishes projects with only test sources from projects with no usable build output. Run the command again to refresh the same read-only report.
+
+Inspection reports the first file access problem for each filter type (include, exclude, baseline) and for enabled plugins. It does not parse XML or load plugins. Review local paths before sharing the report.
 
 Check **Output → SpotBugs** for analysis logs and missing class names. Make sure your Java project is loaded and builds successfully. Add missing dependencies to your project or use `spotbugs.analysis.extraAuxClasspaths`.
 

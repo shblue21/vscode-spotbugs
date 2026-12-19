@@ -431,6 +431,10 @@
         "enablement": "java:serverMode != LightWeight"
       },
       {
+        "command": "spotbugs.inspectAnalysisEnvironment",
+        "title": "%contributes.commands.spotbugs.inspectAnalysisEnvironment.title%"
+      },
+      {
         "command": "spotbugs.analyzeProject",
         "title": "%contributes.commands.spotbugs.analyzeProject.title%",
         "enablement": "java:serverMode != LightWeight"
