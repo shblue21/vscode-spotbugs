@@ -1,5 +1,6 @@
 import {
   CancellationTokenSource,
+  commands,
   type ExtensionContext,
   languages,
   l10n,
@@ -7,6 +8,7 @@ import {
   type Uri,
   workspace,
 } from 'vscode';
+import * as path from 'path';
 import { SETTINGS_SECTION } from './constants/settings';
 import { SpotBugsTreeDataProvider } from './ui/spotbugsTreeDataProvider';
 import { PluginInventoryTreeDataProvider } from './ui/pluginInventoryTreeDataProvider';
@@ -109,6 +111,17 @@ async function doActivate(_operationId: string, context: ExtensionContext): Prom
     const spotbugsTreeView = window.createTreeView('spotbugs-view', {
       treeDataProvider: spotbugsTreeDataProvider,
     });
+    let lastImportedReportUri: Uri | undefined;
+    const syncReportContext = () => {
+      const scope = spotbugsTreeDataProvider.getResultScope();
+      const reportUri = scope?.kind === 'imported' ? scope.reportUri : undefined;
+      if (reportUri === lastImportedReportUri) return;
+      lastImportedReportUri = reportUri;
+      spotbugsTreeView.description = reportUri
+        ? l10n.t('Imported: {0}', path.basename(reportUri.fsPath))
+        : undefined;
+      void commands.executeCommand('setContext', 'spotbugs.importedReport', !!reportUri);
+    };
     const filterTreeView = window.createTreeView('spotbugs-filters-view', {
       treeDataProvider: filterTreeDataProvider,
     });
@@ -139,6 +152,7 @@ async function doActivate(_operationId: string, context: ExtensionContext): Prom
 
     context.subscriptions.push(
       spotbugsTreeView,
+      spotbugsTreeDataProvider.onDidChangeTreeData(syncReportContext),
       filterTreeView,
       pluginInventoryTreeView,
       diagnosticsManager,

@@ -341,10 +341,12 @@
       },
       {
         "command": "spotbugs.suppressFindings",
+        "enablement": "!spotbugs.importedReport",
         "title": "%contributes.commands.spotbugs.suppressFindings.title%"
       },
       {
         "command": "spotbugs.createBaseline",
+        "enablement": "!spotbugs.importedReport",
         "title": "%contributes.commands.spotbugs.createBaseline.title%"
       },
       {
@@ -354,6 +356,7 @@
       },
       {
         "command": "spotbugs.exportSarif",
+        "enablement": "!spotbugs.importedReport",
         "title": "%contributes.commands.spotbugs.exportSarif.title%",
         "icon": "$(file-code)"
       },

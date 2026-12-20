@@ -160,6 +160,18 @@ export class SpotBugsTreeDataProvider implements TreeDataProvider<TreeItem> {
   }
 
   public showResults(findings: Finding[], resource: Uri, reportRuns: AnalysisReportRun[]): void {
+    this.showReportResults(findings, reportRuns, { kind: 'resource', resource });
+  }
+
+  public showImportedReport(reportUri: Uri, report: AnalysisReportRun): void {
+    this.showReportResults(report.findings, [report], { kind: 'imported', reportUri });
+  }
+
+  private showReportResults(
+    findings: Finding[],
+    reportRuns: AnalysisReportRun[],
+    scope: Exclude<AnalysisResultScope, { kind: 'workspace' }>,
+  ): void {
     const cachedFindings = findings ? findings.slice() : [];
     const statusItems: TreeItem[] = [];
     if (reportRuns.some((run) => run.analysisIncomplete)) {
@@ -177,7 +189,7 @@ export class SpotBugsTreeDataProvider implements TreeDataProvider<TreeItem> {
       findings: cachedFindings,
       reportRuns: reportRuns.map((run) => ({ ...run, findings: run.findings.slice() })),
       statusItems,
-      scope: { kind: 'resource', resource },
+      scope,
     });
   }
 

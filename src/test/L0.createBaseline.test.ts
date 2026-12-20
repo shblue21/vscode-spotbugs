@@ -106,6 +106,9 @@ describe('create baseline command', () => {
           resource: vscode.Uri.file(workspaceRoot) as unknown as Uri,
         },
       }),
+      readyProvider({
+        scope: { kind: 'imported', reportUri: vscode.Uri.file('/ci.xml') as unknown as Uri },
+      }),
       readyProvider({ findings: [] }),
       readyProvider({ runs: [] }),
       readyProvider({ runs: [{ ...baseRun, analysisStatus: 'failed' }] }),

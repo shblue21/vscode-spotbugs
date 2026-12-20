@@ -10,6 +10,12 @@ export async function exportSarifReport(
   provider: SpotBugsTreeDataProvider,
   element: unknown,
 ): Promise<void> {
+  if (provider.getResultScope()?.kind === 'imported') {
+    await window.showInformationMessage(
+      l10n.t('SARIF export is unavailable for imported XML reports.'),
+    );
+    return;
+  }
   const findings = resolveSpotBugsSelection(provider, element);
   const reportRuns = provider.getReportRuns();
   if (findings.length === 0) {
