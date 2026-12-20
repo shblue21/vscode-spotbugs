@@ -11,6 +11,7 @@ import org.eclipse.jdt.ls.core.internal.IDelegateCommandHandler;
 import com.google.gson.Gson;
 import com.spotbugs.vscode.runner.api.CommandResponse;
 import com.spotbugs.vscode.runner.internal.command.AbstractCommandAction;
+import com.spotbugs.vscode.runner.internal.command.ImportXmlReportAction;
 import com.spotbugs.vscode.runner.internal.command.PluginInventoryAction;
 import com.spotbugs.vscode.runner.internal.command.ProjectSettingsAction;
 import com.spotbugs.vscode.runner.internal.command.ResolveProjectSourcesAction;
@@ -46,6 +47,7 @@ public class DelegateCommandHandler implements IDelegateCommandHandler {
         register(map, new PluginInventoryAction());
         register(map, new ProjectSettingsAction());
         register(map, new ResolveProjectSourcesAction());
+        register(map, new ImportXmlReportAction());
         return Collections.unmodifiableMap(map);
     }
 
