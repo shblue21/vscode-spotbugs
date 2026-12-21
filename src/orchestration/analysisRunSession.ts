@@ -1,10 +1,4 @@
-import {
-  l10n,
-  type CancellationToken,
-  type Disposable,
-  type Uri,
-  type WorkspaceFolder,
-} from 'vscode';
+import { l10n, type CancellationToken, type Disposable, type Uri } from 'vscode';
 import type { Config } from '../core/config';
 import type { AnalysisResolutionIssue } from '../lsp/javaLsOutcome';
 import type { Notifier } from '../core/notifier';
@@ -78,9 +72,9 @@ export interface AnalysisSessionDependencies {
     token?: CancellationToken,
   ): Promise<WorkspaceExecutionResult>;
   buildWorkspaceAuto(token?: CancellationToken): Promise<number | undefined>;
-  getPrimaryWorkspaceFolder(): WorkspaceFolder | undefined;
+  getWorkspaceFolderUris(): readonly Uri[];
   getWorkspaceProjectDiscovery(
-    workspaceFolder: Uri,
+    workspaceFolderUris: readonly Uri[],
     token?: CancellationToken,
   ): Promise<WorkspaceProjectDiscoveryResult>;
   logger: AnalysisLogger;
@@ -200,16 +194,16 @@ async function runWorkspaceBody(args: RunWorkspaceAnalysisSessionArgs): Promise<
       );
     }
 
-    const wsFolder = dependencies.getPrimaryWorkspaceFolder();
-    if (!wsFolder) {
+    const workspaceFolderUris = dependencies.getWorkspaceFolderUris();
+    workspaceFolderUri = workspaceFolderUris[0];
+    if (!workspaceFolderUri) {
       dependencies.logger.error('No workspace folder found.');
       throw new Error(l10n.t('No workspace folder found.'));
     }
-    workspaceFolderUri = wsFolder.uri;
 
     let discovery: WorkspaceProjectDiscoveryResult;
     try {
-      discovery = await dependencies.getWorkspaceProjectDiscovery(wsFolder.uri, token);
+      discovery = await dependencies.getWorkspaceProjectDiscovery(workspaceFolderUris, token);
     } catch (error) {
       if (token.isCancellationRequested) {
         cancelled = true;
@@ -228,7 +222,7 @@ async function runWorkspaceBody(args: RunWorkspaceAnalysisSessionArgs): Promise<
 
     const res = await dependencies.analyzeWorkspaceFromProjectsDetailed(
       args.config,
-      wsFolder.uri,
+      workspaceFolderUri,
       discovery.projectUris,
       {
         onStart: (selectionIndex, { uri, current, total }) => {

@@ -1,7 +1,8 @@
-import { Uri, workspace, type CancellationToken } from 'vscode';
+import { Uri, type CancellationToken } from 'vscode';
 import { Logger } from '../core/logger';
 import type { AnalysisResolutionIssue } from '../lsp/javaLsOutcome';
 import { JavaLsClient } from '../services/javaLsClient';
+import { getWorkspaceFolderUris } from './workspaceRoots';
 
 export interface WorkspaceProjectDiscoveryResult {
   projectUris: string[];
@@ -9,7 +10,7 @@ export interface WorkspaceProjectDiscoveryResult {
 }
 
 export async function getWorkspaceProjectDiscovery(
-  workspaceFolder: Uri,
+  workspaceFolderUris: readonly Uri[],
   token?: CancellationToken,
 ): Promise<WorkspaceProjectDiscoveryResult> {
   const outcome = await JavaLsClient.getAllProjectsOutcome(token);
@@ -25,7 +26,7 @@ export async function getWorkspaceProjectDiscovery(
 
   Logger.log('No Java projects from LS; falling back to workspace folder analysis.');
   return {
-    projectUris: [workspaceFolder.toString()],
+    projectUris: workspaceFolderUris.map((uri) => uri.toString()),
     issues: [
       ...outcome.issues,
       {
@@ -63,13 +64,8 @@ export async function getProjectRootPaths(
     token?: CancellationToken;
   } = {},
 ): Promise<string[]> {
-  const rootCandidates = (await getJavaProjectRoots(options.token)) ?? [];
-  if (rootCandidates.length === 0 && options.includeWorkspaceFallback !== false) {
-    const folders = workspace.workspaceFolders ?? [];
-    for (const f of folders) {
-      rootCandidates.push(f.uri.fsPath);
-    }
-  }
+  const roots = (await getJavaProjectRoots(options.token)) ?? [];
+  if (roots.length > 0 || options.includeWorkspaceFallback === false) return roots;
 
-  return rootCandidates;
+  return getWorkspaceFolderUris().map((uri) => uri.fsPath);
 }

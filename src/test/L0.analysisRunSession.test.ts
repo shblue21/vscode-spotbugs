@@ -71,10 +71,7 @@ function createBaseDependencies(
       },
     }),
     buildWorkspaceAuto: async () => 0,
-    getPrimaryWorkspaceFolder: () =>
-      ({
-        uri: vscode.Uri.file('/workspace') as unknown as Uri,
-      }) as any,
+    getWorkspaceFolderUris: () => [vscode.Uri.file('/workspace') as unknown as Uri],
     getWorkspaceProjectDiscovery: async () => ({
       projectUris: [],
       issues: [],
@@ -671,18 +668,20 @@ describe('analysisRunSession workspace analysis', () => {
   });
 
   it('passes workspace request inputs and progress token to backend analysis', async () => {
-    const workspaceFolder = { uri: { fsPath: '/workspace' } } as any;
+    const vscode = installVscodeMock();
+    const folders = [vscode.Uri.file('/workspace'), vscode.Uri.file('/other')] as unknown as Uri[];
+    let discoveredFolders: readonly Uri[] | undefined;
     const projectUris = ['file:///workspace/project-a'];
     let receivedConfig: unknown;
     let receivedWorkspace: unknown;
     let receivedProjectUris: unknown;
     let receivedToken: unknown;
     const harness = createWorkspaceHarness({
-      getPrimaryWorkspaceFolder: () => workspaceFolder,
-      getWorkspaceProjectDiscovery: async () => ({
-        projectUris,
-        issues: [],
-      }),
+      getWorkspaceFolderUris: () => folders,
+      getWorkspaceProjectDiscovery: async (uris) => {
+        discoveredFolders = uris;
+        return { projectUris, issues: [] };
+      },
       analyzeWorkspaceFromProjectsDetailed: async (
         config,
         workspace,
@@ -706,7 +705,9 @@ describe('analysisRunSession workspace analysis', () => {
     await runWorkspaceAnalysisSession(harness.args);
 
     assert.strictEqual(receivedConfig, harness.args.config);
-    assert.strictEqual(receivedWorkspace, workspaceFolder.uri);
+    assert.deepStrictEqual(discoveredFolders, folders);
+    assert.strictEqual(receivedWorkspace, folders[0]);
+    assert.deepStrictEqual(harness.workspaceResultUris, [folders[0].toString()]);
     assert.strictEqual(receivedProjectUris, projectUris);
     assert.strictEqual(receivedToken, harness.token);
   });
@@ -1041,7 +1042,7 @@ describe('analysisRunSession workspace analysis', () => {
     ['backend', 'analyzeWorkspaceFromProjectsDetailed', 'backend boom', ['progress:1'], []],
     [
       'missing workspace',
-      'getPrimaryWorkspaceFolder',
+      'getWorkspaceFolderUris',
       'No workspace folder found.',
       [],
       ['No workspace folder found.'],
@@ -1057,7 +1058,7 @@ describe('analysisRunSession workspace analysis', () => {
           projectUris: ['file:///workspace/project-a'],
           issues: [],
         }),
-        [dependency]: dependency === 'getPrimaryWorkspaceFolder' ? () => undefined : fail,
+        [dependency]: dependency === 'getWorkspaceFolderUris' ? () => [] : fail,
         logger: { log: () => undefined, error: (text) => loggedErrors.push(text) },
       });
 

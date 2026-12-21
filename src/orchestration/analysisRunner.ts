@@ -12,7 +12,7 @@ import type { SpotBugsDiagnosticsManager } from '../services/diagnosticsManager'
 import { buildWorkspaceAuto } from '../services/workspaceBuildService';
 import type { SpotBugsTreeDataProvider } from '../ui/spotbugsTreeDataProvider';
 import { getWorkspaceProjectDiscovery } from '../workspace/projectDiscovery';
-import { getPrimaryWorkspaceFolder } from '../workspace/workspaceRoots';
+import { getWorkspaceFolderUris } from '../workspace/workspaceRoots';
 import * as analysisRunSession from './analysisRunSession';
 import type { AnalysisRunCoordinator, AnalysisRunLease } from './analysisRunCoordinator';
 
@@ -106,7 +106,7 @@ function createAnalysisSessionDependencies(): analysisRunSession.AnalysisSession
     analyzeFileDetailed,
     analyzeWorkspaceFromProjectsDetailed,
     buildWorkspaceAuto,
-    getPrimaryWorkspaceFolder,
+    getWorkspaceFolderUris,
     getWorkspaceProjectDiscovery,
     logger: Logger,
     now: () => Date.now(),
