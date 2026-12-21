@@ -92,35 +92,82 @@ describe('SpotBugs diagnostic explanations', () => {
     const manager = new SpotBugsDiagnosticsManager();
     try {
       const document = await openTempJavaDocument();
-      manager.updateForFile(document.uri, [createFinding(document.uri, { detailHtml, helpUri })]);
+      const finding = createFinding(document.uri, { detailHtml, helpUri });
+      manager.updateForFile(document.uri, [finding]);
       const [diagnostic] = spotbugsDiagnostics(document.uri);
       assert.ok(diagnostic);
 
       const provider = new SpotBugsDiagnosticCodeActionProvider(manager);
-      const tokenSource = new vscode.CancellationTokenSource();
-      const actions = provider.provideCodeActions(
-        document,
-        diagnostic.range,
-        {
-          diagnostics: [diagnostic],
-          only: vscode.CodeActionKind.QuickFix,
-          triggerKind: vscode.CodeActionTriggerKind.Invoke,
-        },
-        tokenSource.token,
-      );
-      tokenSource.dispose();
+      const actions = quickFixes(provider, document, [diagnostic]);
 
       assert.strictEqual(actions.length, 2);
       assert.strictEqual(actions[0].title, 'Show SpotBugs details');
       assert.strictEqual(actions[0].command?.command, SpotBugsCommands.OPEN_FINDING_DETAILS);
-      assert.deepStrictEqual(actions[0].command?.arguments, [
-        createFinding(document.uri, { detailHtml, helpUri }),
-      ]);
+      assert.strictEqual(actions[0].command?.arguments?.length, 1);
+      assert.strictEqual(actions[0].command?.arguments?.[0], finding);
       assert.deepStrictEqual(actions[0].diagnostics, [diagnostic]);
       assert.strictEqual(actions[1].title, 'Open SpotBugs rule docs');
       assert.strictEqual(actions[1].command?.command, 'vscode.open');
       assert.strictEqual(actions[1].command?.arguments?.[0].toString(), rewrittenHelpUri);
       assert.deepStrictEqual(actions[1].diagnostics, [diagnostic]);
+
+      // Exercise the diagnostic objects VS Code actually passes to a registered provider.
+      const registration = vscode.languages.registerCodeActionsProvider(
+        { language: 'java' },
+        provider,
+        { providedCodeActionKinds: SpotBugsDiagnosticCodeActionProvider.providedCodeActionKinds },
+      );
+      try {
+        const offered = await vscode.commands.executeCommand<vscode.CodeAction[]>(
+          'vscode.executeCodeActionProvider',
+          document.uri,
+          document.lineAt(0).range,
+          vscode.CodeActionKind.QuickFix.value,
+        );
+        for (const action of actions) {
+          assert.ok(
+            offered.some((item) => item.title === action.title),
+            action.title,
+          );
+        }
+      } finally {
+        registration.dispose();
+      }
+    } finally {
+      manager.dispose();
+    }
+  });
+
+  it('links rule docs and local details to their own diagnostics at the same location', async () => {
+    const manager = new SpotBugsDiagnosticsManager();
+    try {
+      const document = await openTempJavaDocument();
+      const withDocs = createFinding(document.uri, { helpUri, methodSignature: '(I)I' });
+      const withDetails = createFinding(document.uri, {
+        detailHtml,
+        methodSignature: '(Ljava/lang/String;)I',
+      });
+      manager.updateForFile(document.uri, [withDocs, withDetails]);
+      const diagnostics = spotbugsDiagnostics(document.uri);
+      const [docsDiagnostic, detailsDiagnostic] = diagnostics;
+      assert.ok(docsDiagnostic.range.isEqual(detailsDiagnostic.range));
+      assert.strictEqual(
+        diagnosticCodeValue(docsDiagnostic),
+        diagnosticCodeValue(detailsDiagnostic),
+      );
+      assert.strictEqual(docsDiagnostic.message, detailsDiagnostic.message);
+
+      const provider = new SpotBugsDiagnosticCodeActionProvider(manager);
+      const actions = quickFixes(provider, document, diagnostics);
+      assert.strictEqual(actions.length, 2);
+      const docs = actions.find((action) => action.command?.command === 'vscode.open');
+      const details = actions.find(
+        (action) => action.command?.command === SpotBugsCommands.OPEN_FINDING_DETAILS,
+      );
+      assert.strictEqual(docs?.diagnostics?.[0], docsDiagnostic);
+      assert.strictEqual(docs?.command?.arguments?.[0].toString(), rewrittenHelpUri);
+      assert.strictEqual(details?.diagnostics?.[0], detailsDiagnostic);
+      assert.strictEqual(details?.command?.arguments?.[0], withDetails);
     } finally {
       manager.dispose();
     }
@@ -151,7 +198,8 @@ describe('SpotBugs diagnostic explanations', () => {
       const document = await openTempJavaDocument();
       manager.updateForFile(document.uri, [createFinding(document.uri, { helpUri })]);
 
-      const [finding] = manager.getFindingsAt(document.uri, new vscode.Position(0, 0));
+      const [diagnostic] = spotbugsDiagnostics(document.uri);
+      const finding = manager.getFindingForDiagnostic(document.uri, diagnostic);
       assert.ok(finding);
       assert.strictEqual(finding.helpUri, helpUri);
     } finally {
@@ -168,18 +216,7 @@ describe('SpotBugs diagnostic explanations', () => {
       assert.ok(diagnostic);
 
       const provider = new SpotBugsDiagnosticCodeActionProvider(manager);
-      const tokenSource = new vscode.CancellationTokenSource();
-      const actions = provider.provideCodeActions(
-        document,
-        diagnostic.range,
-        {
-          diagnostics: [diagnostic],
-          only: vscode.CodeActionKind.QuickFix,
-          triggerKind: vscode.CodeActionTriggerKind.Invoke,
-        },
-        tokenSource.token,
-      );
-      tokenSource.dispose();
+      const actions = quickFixes(provider, document, [diagnostic]);
 
       assert.strictEqual(actions.length, 0);
     } finally {
@@ -245,25 +282,26 @@ describe('SpotBugs scoped diagnostics', () => {
       await vscode.workspace.openTextDocument(fileUri);
       const position = new vscode.Position(0, 4);
       assert.strictEqual(spotbugsDiagnostics(fileUri)[0].range.start.character, 4);
+      assert.deepStrictEqual(publishedFindingsAt(manager, fileUri, position), [current, other]);
       manager.replaceForScope(scope, []);
-      assert.deepStrictEqual(manager.getFindingsAt(fileUri, position), [other]);
+      assert.deepStrictEqual(publishedFindingsAt(manager, fileUri, position), [other]);
       assert.deepStrictEqual(spotbugsDiagnostics(fileUri).map(diagnosticCodeValue), ['OTHER']);
 
       manager.replaceForScope(scope, [current, createFinding(ignored)]);
       assert.deepStrictEqual(spotbugsDiagnostics(ignored), []);
       manager.replaceForScope(scope, [current]);
-      assert.deepStrictEqual(manager.getFindingsAt(fileUri, position), [current, other]);
+      assert.deepStrictEqual(publishedFindingsAt(manager, fileUri, position), [current, other]);
       assert.strictEqual(spotbugsDiagnostics(fileUri).length, 2);
 
       const replacement = vscode.Uri.joinPath(rootUri, 'replacement');
       const moved = vscode.Uri.joinPath(replacement, 'Broken.java');
       manager.replaceForScope({ ...scope, externalRoots: undefined }, []);
-      assert.deepStrictEqual(manager.getFindingsAt(fileUri, position), [current, other]);
+      assert.deepStrictEqual(publishedFindingsAt(manager, fileUri, position), [current, other]);
       manager.replaceForScope({ ...scope, externalRoots: [{ path: replacement.fsPath }] }, [
         current,
         createFinding(moved),
       ]);
-      assert.deepStrictEqual(manager.getFindingsAt(fileUri, position), [other]);
+      assert.deepStrictEqual(publishedFindingsAt(manager, fileUri, position), [other]);
       assert.deepStrictEqual(spotbugsDiagnostics(fileUri).map(diagnosticCodeValue), ['OTHER']);
       assertPublishedFinding(manager, moved, 'NP_ALWAYS_NULL');
     } finally {
@@ -353,8 +391,12 @@ describe('SpotBugs scoped diagnostics', () => {
         'NP_ALWAYS_NULL',
         'C',
       ]);
-      assert.deepStrictEqual(manager.getFindingsAt(fileUri, new vscode.Position(0, 0)), [retained]);
-      assert.deepStrictEqual(manager.getFindingsAt(fileUri, new vscode.Position(1, 0)), [moved]);
+      assert.deepStrictEqual(publishedFindingsAt(manager, fileUri, new vscode.Position(0, 0)), [
+        retained,
+      ]);
+      assert.deepStrictEqual(publishedFindingsAt(manager, fileUri, new vscode.Position(1, 0)), [
+        moved,
+      ]);
 
       manager.replaceProjects([{ projectUri: a, findings: [] }]);
       assertPublishedFinding(manager, fileUri, 'C');
@@ -481,7 +523,8 @@ describe('SpotBugs scoped diagnostics', () => {
           findings: [createFinding(staleUri), createFinding(siblingUri)],
         },
       ]);
-      assert.strictEqual(spotbugsDiagnostics(staleUri).length, 1);
+      const stale = spotbugsDiagnostics(staleUri);
+      assert.strictEqual(stale.length, 1);
       assert.strictEqual(spotbugsDiagnostics(siblingUri).length, 1);
 
       manager.replaceForScope({ kind: 'folder', uri: rootUri }, [
@@ -493,14 +536,11 @@ describe('SpotBugs scoped diagnostics', () => {
       ]);
 
       assert.strictEqual(spotbugsDiagnostics(staleUri).length, 0);
+      assert.strictEqual(manager.getFindingForDiagnostic(staleUri, stale[0]), undefined);
+      await vscode.workspace.openTextDocument(staleUri);
+      assert.deepStrictEqual(spotbugsDiagnostics(staleUri), []);
       assertPublishedFinding(manager, currentUri, 'CURRENT_FOLDER_SCOPE');
-      const siblingDiagnostics = spotbugsDiagnostics(siblingUri);
-      assert.strictEqual(siblingDiagnostics.length, 1);
-      assert.strictEqual(diagnosticCodeValue(siblingDiagnostics[0]), 'NP_ALWAYS_NULL');
-      assert.deepStrictEqual(manager.getFindingsAt(staleUri, new vscode.Position(0, 0)), []);
-      const siblingFindings = manager.getFindingsAt(siblingUri, new vscode.Position(0, 0));
-      assert.strictEqual(siblingFindings.length, 1);
-      assert.strictEqual(siblingFindings[0].patternId, 'NP_ALWAYS_NULL');
+      assertPublishedFinding(manager, siblingUri, 'NP_ALWAYS_NULL');
     } finally {
       manager.dispose();
     }
@@ -538,13 +578,46 @@ describe('SpotBugs scoped diagnostics', () => {
       manager.replaceForScope({ kind: 'returned-files', uri: childTargetUri }, [
         createFinding(childOwnedUri),
       ]);
+      const [second] = spotbugsDiagnostics(secondUri);
+      const [child] = spotbugsDiagnostics(childOwnedUri);
+      assert.ok(second && child);
       manager.replaceForScope({ kind: 'returned-files', uri: parentTargetUri }, [newFirstFinding]);
 
       assertPublishedFinding(manager, firstUri, 'NEW_RETURNED_FILES');
       assert.strictEqual(spotbugsDiagnostics(secondUri).length, 0);
-      assert.deepStrictEqual(manager.getFindingsAt(secondUri, new vscode.Position(0, 0)), []);
+      assert.strictEqual(manager.getFindingForDiagnostic(secondUri, second), undefined);
       assert.strictEqual(spotbugsDiagnostics(childOwnedUri).length, 0);
-      assert.deepStrictEqual(manager.getFindingsAt(childOwnedUri, new vscode.Position(0, 0)), []);
+      assert.strictEqual(manager.getFindingForDiagnostic(childOwnedUri, child), undefined);
+    } finally {
+      manager.dispose();
+    }
+  });
+
+  it('resolves only current diagnostics even with identical code, range and summary', async () => {
+    const manager = new SpotBugsDiagnosticsManager();
+    try {
+      const { fileUri } = await createTempJavaFile('src/Overloads.java');
+      const intOverload = createFinding(fileUri, { methodName: 'fail', methodSignature: '(I)I' });
+      const stringOverload = createFinding(fileUri, {
+        methodName: 'fail',
+        methodSignature: '(Ljava/lang/String;)I',
+      });
+      manager.updateForFile(fileUri, [intOverload, stringOverload]);
+
+      const [first, second] = spotbugsDiagnostics(fileUri);
+      assert.notStrictEqual(first, second);
+      assert.deepStrictEqual(first, second);
+      assert.strictEqual(manager.getFindingForDiagnostic(fileUri, first), intOverload);
+      assert.strictEqual(manager.getFindingForDiagnostic(fileUri, second), stringOverload);
+
+      manager.updateForFile(fileUri, [stringOverload]);
+      assert.strictEqual(manager.getFindingForDiagnostic(fileUri, first), undefined);
+      assert.strictEqual(manager.getFindingForDiagnostic(fileUri, second), undefined);
+      const [current] = spotbugsDiagnostics(fileUri);
+      assert.strictEqual(manager.getFindingForDiagnostic(fileUri, current), stringOverload);
+
+      manager.clearAll();
+      assert.strictEqual(manager.getFindingForDiagnostic(fileUri, current), undefined);
     } finally {
       manager.dispose();
     }
@@ -605,6 +678,38 @@ async function createTempJavaFile(
   };
 }
 
+function quickFixes(
+  provider: SpotBugsDiagnosticCodeActionProvider,
+  document: vscode.TextDocument,
+  diagnostics: vscode.Diagnostic[],
+) {
+  const source = new vscode.CancellationTokenSource();
+  try {
+    return provider.provideCodeActions(
+      document,
+      diagnostics[0].range,
+      {
+        diagnostics,
+        only: vscode.CodeActionKind.QuickFix,
+        triggerKind: vscode.CodeActionTriggerKind.Invoke,
+      },
+      source.token,
+    );
+  } finally {
+    source.dispose();
+  }
+}
+
+function publishedFindingsAt(
+  manager: SpotBugsDiagnosticsManager,
+  uri: vscode.Uri,
+  position: vscode.Position,
+) {
+  return spotbugsDiagnostics(uri)
+    .filter((diagnostic) => diagnostic.range.contains(position))
+    .map((diagnostic) => manager.getFindingForDiagnostic(uri, diagnostic));
+}
+
 function assertPublishedFinding(
   manager: SpotBugsDiagnosticsManager,
   uri: vscode.Uri,
@@ -614,9 +719,8 @@ function assertPublishedFinding(
   assert.strictEqual(diagnostics.length, 1);
   assert.strictEqual(diagnosticCodeValue(diagnostics[0]), patternId);
 
-  const findings = manager.getFindingsAt(uri, new vscode.Position(0, 0));
-  assert.strictEqual(findings.length, 1);
-  assert.strictEqual(findings[0].patternId, patternId);
+  assert.ok(diagnostics[0].range.contains(new vscode.Position(0, 0)));
+  assert.strictEqual(manager.getFindingForDiagnostic(uri, diagnostics[0])?.patternId, patternId);
 }
 
 function diagnosticCodeValue(diagnostic: vscode.Diagnostic): unknown {

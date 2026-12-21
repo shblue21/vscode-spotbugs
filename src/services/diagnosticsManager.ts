@@ -5,7 +5,6 @@ import {
   DiagnosticSeverity,
   Disposable,
   languages,
-  Position,
   Range,
   Uri,
   workspace,
@@ -28,6 +27,7 @@ import {
 type FindingRange = {
   range: Range;
   finding: Finding;
+  diagnostic?: Diagnostic;
   projectKey?: string;
 };
 
@@ -145,10 +145,9 @@ export class SpotBugsDiagnosticsManager {
     this.publishFile(targetUri, entries);
   }
 
-  getFindingsAt(uri: Uri, position: Position): Finding[] {
+  getFindingForDiagnostic(uri: Uri, diagnostic: Diagnostic): Finding | undefined {
     const entries = this.findingsByFile.get(uri.toString());
-    if (!entries) return [];
-    return entries.filter(({ range }) => range.contains(position)).map(({ finding }) => finding);
+    return entries?.find((entry) => entry.diagnostic === diagnostic)?.finding;
   }
 
   private groupProjectFindings(projects: readonly ProjectFindings[]) {
@@ -401,10 +400,12 @@ export class SpotBugsDiagnosticsManager {
   }
 
   private publishFile(uri: Uri, entries: FindingRange[]): void {
-    this.collection.set(
-      uri,
-      entries.map(({ range, finding }) => this.createDiagnostic(range, finding, uri)),
-    );
+    // Different findings can share the same range, rule and displayed message.
+    const diagnostics = entries.map((entry) => {
+      entry.diagnostic = this.createDiagnostic(entry.range, entry.finding, uri);
+      return entry.diagnostic;
+    });
+    this.collection.set(uri, diagnostics);
     this.findingsByFile.set(uri.toString(), entries);
   }
 

@@ -4,16 +4,12 @@ import {
   CodeActionContext,
   CodeActionKind,
   CodeActionProvider,
-  Diagnostic,
   Range,
   TextDocument,
 } from 'vscode';
 import { SpotBugsCommands } from '../constants/commands';
-import { formatFindingSummary } from '../formatters/findingFormatting';
-import { Finding } from '../model/finding';
 import { SpotBugsDiagnosticsManager } from './diagnosticsManager';
 import {
-  getDiagnosticCodeValue,
   getFindingDiagnosticCodeValue,
   getFindingRuleDocumentationUri,
   hasFindingLocalDescription,
@@ -47,7 +43,7 @@ export class SpotBugsDiagnosticCodeActionProvider implements CodeActionProvider 
         continue;
       }
 
-      const finding = this.findMatchingFinding(document, diagnostic);
+      const finding = this.diagnostics.getFindingForDiagnostic(document.uri, diagnostic);
       if (!finding) {
         continue;
       }
@@ -87,54 +83,5 @@ export class SpotBugsDiagnosticCodeActionProvider implements CodeActionProvider 
     }
 
     return actions;
-  }
-
-  private findMatchingFinding(document: TextDocument, diagnostic: Diagnostic): Finding | undefined {
-    const findings = this.diagnostics.getFindingsAt(document.uri, diagnostic.range.start);
-    if (findings.length === 0) {
-      return undefined;
-    }
-
-    const diagnosticCode = getDiagnosticCodeValue(diagnostic.code);
-    const exactMatch = findings.find((finding) =>
-      this.matchesDiagnostic(finding, diagnostic, diagnosticCode),
-    );
-    if (exactMatch) {
-      return exactMatch;
-    }
-
-    const codeMatch = findings.find(
-      (finding) =>
-        this.canExplainFinding(finding) &&
-        diagnosticCode !== undefined &&
-        getFindingDiagnosticCodeValue(finding) === diagnosticCode,
-    );
-    if (codeMatch) {
-      return codeMatch;
-    }
-
-    return findings.find((finding) => this.canExplainFinding(finding));
-  }
-
-  private matchesDiagnostic(
-    finding: Finding,
-    diagnostic: Diagnostic,
-    diagnosticCode: string | number | undefined,
-  ): boolean {
-    if (!this.canExplainFinding(finding)) {
-      return false;
-    }
-
-    if (diagnosticCode !== undefined && getFindingDiagnosticCodeValue(finding) !== diagnosticCode) {
-      return false;
-    }
-
-    return formatFindingSummary(finding) === diagnostic.message;
-  }
-
-  private canExplainFinding(finding: Finding): boolean {
-    return (
-      hasFindingLocalDescription(finding) || getFindingRuleDocumentationUri(finding) !== undefined
-    );
   }
 }
