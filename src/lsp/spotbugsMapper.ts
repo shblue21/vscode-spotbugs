@@ -34,6 +34,7 @@ export function mapBugToFinding(bug: Bug): Finding {
     cweId: bug.cweId,
     instanceHash: bug.instanceHash,
     className: bug.className,
+    methodClassName: bug.methodClassName,
     methodName: bug.methodName,
     methodSignature: bug.methodSignature,
     fieldName: bug.fieldName,

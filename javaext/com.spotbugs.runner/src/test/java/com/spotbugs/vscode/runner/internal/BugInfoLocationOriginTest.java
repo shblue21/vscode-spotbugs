@@ -32,7 +32,9 @@ public class BugInfoLocationOriginTest {
 
         MethodAnnotation method = new MethodAnnotation(CLASS_NAME, "run", "()V", false);
         method.setSourceLines(source(20, 24));
-        assertEquals("primaryMethod", origin(info(bug().addClass(CLASS_NAME).addMethod(method))));
+        BugInfo methodInfo = info(bug().addClass(CLASS_NAME).addMethod(method));
+        assertEquals("primaryMethod", origin(methodInfo));
+        assertEquals(CLASS_NAME, methodInfo.getMethodClassName());
 
         FieldAnnotation field = new FieldAnnotation(CLASS_NAME, "value", "I", false);
         field.setSourceLines(source(30, 30));
@@ -44,7 +46,20 @@ public class BugInfoLocationOriginTest {
         assertEquals("primaryClass", origin(classInfo));
         assertEquals(34, classInfo.getStartLine());
         assertEquals(289, classInfo.getEndLine());
+        assertFalse(new Gson().toJsonTree(classInfo).getAsJsonObject().has("methodClassName"));
         assertEquals("\"unknown\"", new Gson().toJson(BugInfo.LocationOrigin.UNKNOWN));
+    }
+
+    @Test
+    public void preservesMethodOwnerWhenItDiffersFromPrimaryClass() {
+        MethodAnnotation method = new MethodAnnotation("com.acme.Other", "run", "()V", false);
+        BugInfo info = info(bug().addClass(CLASS_NAME).addMethod(method));
+        var json = new Gson().toJsonTree(info).getAsJsonObject();
+
+        assertEquals(CLASS_NAME, info.getClassName());
+        assertEquals("com.acme.Other", json.get("methodClassName").getAsString());
+        assertEquals("run", info.getMethodName());
+        assertEquals("()V", info.getMethodSignature());
     }
 
     @Test
