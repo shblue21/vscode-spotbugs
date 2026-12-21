@@ -7,13 +7,6 @@ import {
 
 export const SPOTBUGS_DIAGNOSTIC_SOURCE = 'SpotBugs';
 
-export function getDiagnosticCodeValue(code: Diagnostic['code']): string | number | undefined {
-  if (typeof code === 'string' || typeof code === 'number') {
-    return code;
-  }
-  return code?.value;
-}
-
 export function getFindingDiagnosticCodeValue(finding: Finding): string {
   return finding.type || finding.abbrev || SPOTBUGS_DIAGNOSTIC_SOURCE;
 }
