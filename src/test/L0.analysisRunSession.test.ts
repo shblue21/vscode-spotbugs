@@ -128,6 +128,8 @@ function createFileHarness() {
         },
         replaceAll: () => calls.push('replaceAll'),
         replaceProjects: () => calls.push('replaceProjects'),
+        hasStandaloneDiagnosticsForEditedFiles: () =>
+          assert.fail('Unexpected workspace diagnostic check'),
       },
       notifier: {
         info: (message) => infos.push(message),
@@ -465,6 +467,7 @@ function createWorkspaceHarness(overrides: Partial<AnalysisSessionDependencies> 
           assert.deepStrictEqual(projects, workspaceResults.at(-1));
           calls.push(`replaceAll:${projects.flatMap((project) => project.findings).length}`);
         },
+        hasStandaloneDiagnosticsForEditedFiles: (): boolean => false,
         replaceProjects: (projects) => {
           tracking.push('publish');
           partialUpdates.push(projects);
@@ -855,6 +858,10 @@ describe('analysisRunSession workspace analysis', () => {
       },
     });
 
+    harness.args.diagnostics.hasStandaloneDiagnosticsForEditedFiles = () => {
+      assert.strictEqual(harness.partialUpdates.length, 1);
+      return true;
+    };
     await runWorkspaceAnalysisSession(harness.args);
 
     assert.deepStrictEqual(harness.tracking, ['start', 'publish', 'end']);
@@ -869,7 +876,7 @@ describe('analysisRunSession workspace analysis', () => {
       'replaceProjects',
     ]);
     assert.deepStrictEqual(harness.warnings, [
-      'SpotBugs: Analysis completed. Failed projects: 1. Successful projects produced no findings.',
+      'SpotBugs: Analysis completed. Failed projects: 1. Successful projects produced no findings. Earlier diagnostics remain in Problems. Reanalyze the original files, folders, or artifacts to refresh them.',
     ]);
   });
 

@@ -221,6 +221,7 @@
   "SpotBugs: Workspace analysis completed - No issues found.": "SpotBugs: Workspace analysis completed - No issues found.",
   "SpotBugs: Workspace analysis completed. Findings: {0}.": "SpotBugs: Workspace analysis completed. Findings: {0}.",
   "Projects with warnings: {0}. See the SpotBugs output for details.": "Projects with warnings: {0}. See the SpotBugs output for details.",
+  "Earlier diagnostics remain in Problems. Reanalyze the original files, folders, or artifacts to refresh them.": "Earlier diagnostics remain in Problems. Reanalyze the original files, folders, or artifacts to refresh them.",
   "SpotBugs analysis failed: {0}": "SpotBugs analysis failed: {0}",
   "SpotBugs analysis completed with warnings: {0}": "SpotBugs analysis completed with warnings: {0}",
   "SpotBugs: No compiled classes found (target-resolution roots unavailable). Make sure the target is inside a Java project and build the workspace.": "SpotBugs: No compiled classes found (target-resolution roots unavailable). Make sure the target is inside a Java project and build the workspace.",

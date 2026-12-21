@@ -658,6 +658,7 @@ describe('SpotBugs scoped diagnostics', () => {
         { projectUri: b, findings: [] },
       ]);
 
+      assert.strictEqual(manager.hasStandaloneDiagnosticsForEditedFiles(), false);
       const [updated, previous] = spotbugsDiagnostics(fileUri);
       assert.strictEqual(manager.getFindingForSourceEdit(fileUri, updated), moved);
       assert.strictEqual(manager.getFindingForSourceEdit(fileUri, previous), undefined);
@@ -712,6 +713,10 @@ describe('SpotBugs scoped diagnostics', () => {
       };
       const standalone = createFinding(fileUri, { patternId: 'NEW', type: 'NEW' });
       const projectUri = project.projectUri.toString();
+      const document = await vscode.workspace.openTextDocument(fileUri);
+      // The edited file is not the first file with diagnostics.
+      const other = vscode.Uri.joinPath(rootUri, 'Other.java');
+      manager.updateForFile(other, [createFinding(other)]);
       for (const scope of [
         { kind: 'file', uri: fileUri },
         { kind: 'folder', uri: folder },
@@ -720,6 +725,9 @@ describe('SpotBugs scoped diagnostics', () => {
         manager.replaceForScope(project, [createFinding(fileUri)]);
         assertPublishedFinding(manager, fileUri, 'NP_ALWAYS_NULL');
         manager.replaceForScope(scope, [standalone]);
+        assert.strictEqual(manager.hasStandaloneDiagnosticsForEditedFiles(), false);
+        await editDocument(document);
+        await document.save();
         manager.replaceForScope(output, []);
         assertPublishedFinding(manager, fileUri, 'NEW');
         manager.replaceForScope(project, []);
@@ -727,6 +735,7 @@ describe('SpotBugs scoped diagnostics', () => {
         manager.replaceForScope({ ...project, externalRoots: [] }, []);
         assertPublishedFinding(manager, fileUri, 'NEW');
         manager.replaceProjects([{ projectUri, findings: [] }]);
+        assert.strictEqual(manager.hasStandaloneDiagnosticsForEditedFiles(), true);
         assertPublishedFinding(manager, fileUri, 'NEW');
       }
 
@@ -744,7 +753,10 @@ describe('SpotBugs scoped diagnostics', () => {
       assertPublishedFinding(manager, fileUri, 'NP_ALWAYS_NULL');
 
       manager.replaceForScope(artifact, [standalone]);
+      await editDocument(document);
       manager.replaceProjects([{ projectUri, findings: [createFinding(fileUri)] }]);
+      assert.strictEqual(manager.hasStandaloneDiagnosticsForEditedFiles(), false);
+      await document.save();
       manager.replaceForScope(artifact, []);
       assertPublishedFinding(manager, fileUri, 'NP_ALWAYS_NULL');
 

@@ -127,6 +127,15 @@ export class SpotBugsDiagnosticsManager {
     this.publishGrouped(grouped);
   }
 
+  hasStandaloneDiagnosticsForEditedFiles(): boolean {
+    for (const entries of this.findingsByFile.values()) {
+      if (entries.some((entry) => entry.projectKey === undefined && entry.sourceChanged)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   replaceForScope(scope: DiagnosticUpdateScope, findings: Finding[]): void {
     if (scope.kind === 'source-roots' || scope.kind === 'project-output') {
       this.replaceProjectFindings(scope, findings);
