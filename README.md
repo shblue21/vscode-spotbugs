@@ -67,9 +67,11 @@ The view shows **Imported** and the report name. Imported results replace the tr
 
 ### Suppression and baselines
 
+For a method warning in a Java file, open **Quick Fix** and choose **Suppress … with @SuppressFBWarnings…**. The annotation must be available on the project's classpath. Enter a justification or review the existing one. The preview shows the edit and warns when `DEFAULT` prefix matching could suppress other rules. After applying, save the file and rerun analysis.
+
 Right-click a finding or group and choose **Suppress Findings...** to add an XML exclusion rule.
 
-To ignore existing findings in future runs, use **SpotBugs: Create Baseline from Current Workspace Results...** after a successful, complete workspace analysis. This includes all findings, even those hidden by view filters. Both suppression and baseline creation require a single-folder workspace.
+To ignore existing findings in future runs, use **SpotBugs: Create Baseline from Current Workspace Results...** after a successful, complete workspace analysis. This includes all findings, even those hidden by view filters. Both XML suppression and baseline creation require a single-folder workspace.
 
 ## Settings
 
