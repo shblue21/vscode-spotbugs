@@ -77,6 +77,7 @@ describe('package contributions', () => {
 
     for (const command of [
       'spotbugs.analyzeWorkspace',
+      'spotbugs.importXmlReport',
       'spotbugs.analyzeSource',
       'spotbugs.analyzeArtifacts',
       'spotbugs.analyzeProject',
@@ -205,6 +206,7 @@ describe('package contributions', () => {
       commandIdsForView(titleMenus, 'spotbugs-view'),
       [
         'spotbugs.analyzeWorkspace',
+        'spotbugs.importXmlReport',
         'spotbugs.searchResults',
         'spotbugs.openSettings',
         'spotbugs.exportSarif',

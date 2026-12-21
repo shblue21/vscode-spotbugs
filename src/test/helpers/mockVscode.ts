@@ -181,6 +181,7 @@ type VscodeMock = {
     showWarningMessage: (message: string) => Promise<string | undefined>;
     showErrorMessage: (message: string) => Promise<string | undefined>;
     showInputBox: (options?: unknown) => Promise<string | undefined>;
+    showOpenDialog: () => Promise<MockUri[] | undefined>;
     showQuickPick: <T>(items: T[] | PromiseLike<T[]>, options?: unknown) => Promise<T | undefined>;
     activeTextEditor?: { document: { uri: MockUri } };
     registerWebviewViewProvider: (
@@ -378,6 +379,7 @@ function createVscodeMock(overrides: Partial<VscodeMock> = {}): VscodeMock {
     showWarningMessage: overrides.window?.showWarningMessage ?? (async () => undefined),
     showErrorMessage: overrides.window?.showErrorMessage ?? (async () => undefined),
     showInputBox: overrides.window?.showInputBox ?? (async () => undefined),
+    showOpenDialog: overrides.window?.showOpenDialog ?? (async () => undefined),
     showQuickPick: overrides.window?.showQuickPick ?? (async () => undefined),
     showTextDocument: overrides.window?.showTextDocument ?? (async () => undefined),
     activeTextEditor: overrides.window?.activeTextEditor,

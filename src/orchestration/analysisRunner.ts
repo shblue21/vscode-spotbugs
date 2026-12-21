@@ -113,6 +113,6 @@ function createAnalysisSessionDependencies(): analysisRunSession.AnalysisSession
   };
 }
 
-async function focusSpotbugsTree(): Promise<void> {
+export async function focusSpotbugsTree(): Promise<void> {
   await commands.executeCommand('spotbugs-view.focus');
 }

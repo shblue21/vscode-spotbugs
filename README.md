@@ -48,6 +48,7 @@ SpotBugs checks compiled Java classes. Workspace and project analysis build thro
 
 | Command | Purpose |
 | --- | --- |
+| **SpotBugs: Open XML Report...** | View a saved SpotBugs report without building or running analysis. |
 | **Analyze SpotBugs Workspace** | Analyze the Java projects loaded in your workspace. |
 | **SpotBugs: Inspect Analysis Environment** | Show the current project’s analysis inputs, build output and settings without building or running SpotBugs. |
 | **SpotBugs: Analyze Java Project** | Analyze the current project, or choose one from the list. |
@@ -55,6 +56,16 @@ SpotBugs checks compiled Java classes. Workspace and project analysis build thro
 | **SpotBugs: Analyze Artifacts** | Analyze class files, JARs, ZIPs, or bytecode directories. |
 | **Export SpotBugs Results (SARIF)** / **Export SpotBugs Results (HTML)** | Export results matching the current search and filters. |
 | **Reset SpotBugs Results** | Clear results and editor diagnostics. |
+
+### Open a saved XML report
+
+Choose **SpotBugs: Open XML Report...** and select a native SpotBugs XML file, such as Maven's `target/spotbugsXml.xml` or Gradle's `build/reports/spotbugs/main.xml`. The Maven site summary (`target/spotbugs.xml`) is unsupported. The Java language server must be running.
+
+Choose **Open without linking sources** to inspect findings, or select the Java project that produced the report. Only unique matches in that project open in the editor. Line numbers refer to the revision analyzed in CI. If no project is available, the report opens without source links.
+
+The view shows **Imported** and the report name. Imported results replace the tree and leave local editor diagnostics unchanged. Search, filters, the Inspector and HTML export remain available. Run a local analysis to use suppression or native SARIF export, or a complete workspace analysis to create a baseline.
+
+### Suppression and baselines
 
 Right-click a finding or group and choose **Suppress Findings...** to add an XML exclusion rule.
 

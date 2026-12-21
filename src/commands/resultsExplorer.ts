@@ -1,4 +1,13 @@
-import { QuickPickItem, l10n, window } from 'vscode';
+import * as path from 'path';
+import {
+  commands,
+  QuickPickItem,
+  l10n,
+  type TreeView,
+  type TreeItem,
+  type Uri,
+  window,
+} from 'vscode';
 import { FindingGroupKind } from '../ui/findingFacets';
 import { FindingSortKind } from '../ui/resultViewModel';
 import { SpotBugsTreeDataProvider } from '../ui/spotbugsTreeDataProvider';
@@ -20,6 +29,23 @@ const SORT_ITEMS: SortPickItem[] = [
   { label: l10n.t('Path / Line'), value: 'pathLine' },
   { label: l10n.t('Rule'), value: 'rule' },
 ];
+
+export function bindReportContext(
+  provider: SpotBugsTreeDataProvider,
+  view: Pick<TreeView<TreeItem>, 'description'>,
+) {
+  let lastImportedReportUri: Uri | undefined;
+  return provider.onDidChangeTreeData(() => {
+    const scope = provider.getResultScope();
+    const reportUri = scope?.kind === 'imported' ? scope.reportUri : undefined;
+    if (reportUri === lastImportedReportUri) return;
+    lastImportedReportUri = reportUri;
+    view.description = reportUri
+      ? l10n.t('Imported: {0}', path.basename(reportUri.fsPath))
+      : undefined;
+    void commands.executeCommand('setContext', 'spotbugs.importedReport', !!reportUri);
+  });
+}
 
 export async function searchResults(provider: SpotBugsTreeDataProvider): Promise<void> {
   if (provider.getCachedFindings().length === 0) {
