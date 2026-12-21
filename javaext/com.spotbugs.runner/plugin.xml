@@ -9,6 +9,7 @@
       <command id="java.spotbugs.project.settings"/>
       <command id="java.spotbugs.resolveProjectSources"/>
       <command id="java.spotbugs.importXmlReport"/>
+      <command id="java.spotbugs.prepareSuppression"/>
     </delegateCommandHandler>
   </extension>
 </plugin>

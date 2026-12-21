@@ -16,6 +16,7 @@ export interface Bug {
   cweId?: number;
   instanceHash?: string;
   className?: string;
+  methodClassName?: string;
   methodName?: string;
   methodSignature?: string;
   fieldName?: string;

@@ -29,6 +29,21 @@ describe('spotbugsMapper', () => {
     assert.strictEqual(finding.location.locationOrigin, 'primaryClass');
   });
 
+  it('preserves the method owner independently of the primary class', () => {
+    const finding = mapBugToFinding({
+      className: 'demo.Example',
+      methodClassName: 'demo.Other$Nested',
+      methodName: 'run',
+      methodSignature: '(I)V',
+    });
+
+    assert.strictEqual(finding.className, 'demo.Example');
+    assert.strictEqual(finding.methodClassName, 'demo.Other$Nested');
+    assert.strictEqual(finding.methodName, 'run');
+    assert.strictEqual(finding.methodSignature, '(I)V');
+    assert.strictEqual(mapBugToFinding({ className: 'demo.Example' }).methodClassName, undefined);
+  });
+
   it('drops unsupported source location origins', () => {
     const finding = mapBugToFinding({ locationOrigin: 'futureOrigin' });
 

@@ -38,6 +38,7 @@ public class BugInfo {
     private final Integer cweId;
     private final String instanceHash;
     private final String className;
+    private final String methodClassName;
     private final String methodName;
     private final String methodSignature;
     private final String fieldName;
@@ -82,6 +83,7 @@ public class BugInfo {
         this.className = optionalString(classAnnotation != null ? classAnnotation.getClassName() : null);
 
         MethodAnnotation methodAnnotation = bugInstance.getPrimaryMethod();
+        this.methodClassName = optionalString(methodAnnotation != null ? methodAnnotation.getClassName() : null);
         this.methodName = optionalString(methodAnnotation != null ? methodAnnotation.getMethodName() : null);
         this.methodSignature = optionalString(
                 methodAnnotation != null ? methodAnnotation.getMethodSignature() : null
@@ -195,6 +197,10 @@ public class BugInfo {
 
     public String getClassName() {
         return className;
+    }
+
+    public String getMethodClassName() {
+        return methodClassName;
     }
 
     public String getMethodName() {

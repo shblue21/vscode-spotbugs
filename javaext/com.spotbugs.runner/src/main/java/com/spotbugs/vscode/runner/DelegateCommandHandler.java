@@ -13,6 +13,7 @@ import com.spotbugs.vscode.runner.api.CommandResponse;
 import com.spotbugs.vscode.runner.internal.command.AbstractCommandAction;
 import com.spotbugs.vscode.runner.internal.command.ImportXmlReportAction;
 import com.spotbugs.vscode.runner.internal.command.PluginInventoryAction;
+import com.spotbugs.vscode.runner.internal.command.PrepareSuppressionAction;
 import com.spotbugs.vscode.runner.internal.command.ProjectSettingsAction;
 import com.spotbugs.vscode.runner.internal.command.ResolveProjectSourcesAction;
 import com.spotbugs.vscode.runner.internal.command.RunAnalysisAction;
@@ -48,6 +49,7 @@ public class DelegateCommandHandler implements IDelegateCommandHandler {
         register(map, new ProjectSettingsAction());
         register(map, new ResolveProjectSourcesAction());
         register(map, new ImportXmlReportAction());
+        register(map, new PrepareSuppressionAction());
         return Collections.unmodifiableMap(map);
     }
 

@@ -35,6 +35,7 @@ export interface Finding {
   cweId?: number;
   instanceHash?: string;
   className?: string;
+  methodClassName?: string;
   methodName?: string;
   methodSignature?: string;
   fieldName?: string;
