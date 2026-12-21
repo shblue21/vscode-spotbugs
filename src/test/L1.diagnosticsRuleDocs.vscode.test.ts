@@ -40,9 +40,17 @@ describe('SpotBugs diagnostic explanations', () => {
         ].flatMap((severity) => [severity, severity]),
       );
       const values = ['warning', 'information', 'error', 'warning'];
+      const [original] = spotbugsDiagnostics(document.uri);
+      assert.strictEqual(manager.getFindingForSourceEdit(document.uri, original), findings[0]);
+      await editDocument(document);
+      await document.save();
       for (let i = 0; i < keys.length; i++) {
         await config.update(keys[i], values[i], vscode.ConfigurationTarget.Global);
       }
+      const [republished] = spotbugsDiagnostics(document.uri);
+      assert.notStrictEqual(republished, original);
+      assert.strictEqual(manager.getFindingForDiagnostic(document.uri, republished), findings[0]);
+      assert.strictEqual(manager.getFindingForSourceEdit(document.uri, republished), undefined);
       assert.deepStrictEqual(
         spotbugsDiagnostics(document.uri).map((d) => d.severity),
         [
@@ -365,6 +373,42 @@ describe('SpotBugs scoped diagnostics', () => {
     }
   });
 
+  it('protects edits made during analysis even if a superseded run finishes first', async () => {
+    const manager = new SpotBugsDiagnosticsManager();
+    try {
+      const document = await openTempJavaDocument();
+      const { uri } = document;
+      const finding = createFinding(uri);
+      const editableFinding = () =>
+        manager.getFindingForSourceEdit(uri, spotbugsDiagnostics(uri)[0]);
+      const previous = manager.trackSourceChanges();
+      const current = manager.trackSourceChanges();
+      previous.dispose();
+      await editDocument(document);
+      await document.save();
+      manager.updateForFile(uri, [finding]);
+      current.dispose();
+      assertPublishedFinding(manager, uri, finding.patternId);
+      assert.strictEqual(editableFinding(), undefined);
+
+      manager.updateForFile(uri, [finding]);
+      assert.strictEqual(editableFinding(), finding);
+      await editDocument(document);
+      manager.updateForFile(uri, [finding]);
+      assertPublishedFinding(manager, uri, finding.patternId);
+      assert.strictEqual(editableFinding(), undefined);
+
+      const dirtyStart = manager.trackSourceChanges();
+      await document.save();
+      manager.replaceAll([{ projectUri: uri.toString(), findings: [finding] }]);
+      dirtyStart.dispose();
+      assertPublishedFinding(manager, uri, finding.patternId);
+      assert.strictEqual(editableFinding(), undefined);
+    } finally {
+      manager.dispose();
+    }
+  });
+
   it('refreshes successful workspace projects together on a file shared with a failed project', async () => {
     const manager = new SpotBugsDiagnosticsManager();
     try {
@@ -382,11 +426,17 @@ describe('SpotBugs scoped diagnostics', () => {
         { projectUri: c, findings: [retained] },
       ]);
 
+      const document = await vscode.workspace.openTextDocument(fileUri);
+      await editDocument(document);
+      await document.save();
       manager.replaceProjects([
         { projectUri: a, findings: [moved] },
         { projectUri: b, findings: [] },
       ]);
 
+      const [updated, previous] = spotbugsDiagnostics(fileUri);
+      assert.strictEqual(manager.getFindingForSourceEdit(fileUri, updated), moved);
+      assert.strictEqual(manager.getFindingForSourceEdit(fileUri, previous), undefined);
       assert.deepStrictEqual(spotbugsDiagnostics(fileUri).map(diagnosticCodeValue), [
         'NP_ALWAYS_NULL',
         'C',
@@ -397,6 +447,15 @@ describe('SpotBugs scoped diagnostics', () => {
       assert.deepStrictEqual(publishedFindingsAt(manager, fileUri, new vscode.Position(1, 0)), [
         moved,
       ]);
+
+      // Switching languages triggers close/open without waiting for VS Code to unload the file.
+      const plain = await vscode.languages.setTextDocumentLanguage(document, 'plaintext');
+      await vscode.languages.setTextDocumentLanguage(plain, 'java');
+      const [fresh, stale] = spotbugsDiagnostics(fileUri);
+      assert.notStrictEqual(stale, previous);
+      assert.strictEqual(manager.getFindingForDiagnostic(fileUri, stale), retained);
+      assert.strictEqual(manager.getFindingForSourceEdit(fileUri, fresh), moved);
+      assert.strictEqual(manager.getFindingForSourceEdit(fileUri, stale), undefined);
 
       manager.replaceProjects([{ projectUri: a, findings: [] }]);
       assertPublishedFinding(manager, fileUri, 'C');
@@ -650,6 +709,12 @@ describe('SpotBugs scoped diagnostics', () => {
     }
   });
 });
+
+async function editDocument(document: vscode.TextDocument): Promise<void> {
+  const edit = new vscode.WorkspaceEdit();
+  edit.insert(document.uri, document.lineAt(0).range.end, ' // changed');
+  assert.ok(await vscode.workspace.applyEdit(edit));
+}
 
 async function openTempJavaDocument(contents = 'class Example {}\n'): Promise<vscode.TextDocument> {
   const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), 'spotbugs-diagnostic-docs-'));

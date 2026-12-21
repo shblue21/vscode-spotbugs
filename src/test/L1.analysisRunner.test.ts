@@ -35,6 +35,7 @@ function createNoopTree() {
 
 function createNoopDiagnostics() {
   return {
+    trackSourceChanges: () => ({ dispose: () => undefined }),
     replaceForScope: () => undefined,
     replaceAll: () => undefined,
     replaceProjects: () => undefined,
