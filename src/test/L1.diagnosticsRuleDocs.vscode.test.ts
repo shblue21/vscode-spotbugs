@@ -3,11 +3,19 @@ import * as fs from 'fs/promises';
 import * as os from 'os';
 import * as path from 'path';
 import * as vscode from 'vscode';
-import { SpotBugsCommands } from '../constants/commands';
+import { suppressWithAnnotation } from '../commands/suppressWithAnnotation';
+import {
+  JavaLanguageServerCommands,
+  SpotBugsCommands,
+  SpotBugsLSCommands,
+} from '../constants/commands';
 import { Finding } from '../model/finding';
 import { SpotBugsDiagnosticsManager } from '../services/diagnosticsManager';
 import { SpotBugsDiagnosticCodeActionProvider } from '../services/spotbugsDiagnosticCodeActionProvider';
-import { isSpotBugsDiagnostic } from '../services/spotbugsDiagnosticSupport';
+import {
+  isSpotBugsDiagnostic,
+  type SuppressionTarget,
+} from '../services/spotbugsDiagnosticSupport';
 
 const cleanupPaths = new Set<string>();
 const helpUri = 'https://spotbugs.readthedocs.io/en/latest/bugDescriptions.html#NP_ALWAYS_NULL';
@@ -179,6 +187,125 @@ describe('SpotBugs diagnostic explanations', () => {
     } finally {
       manager.dispose();
     }
+  });
+
+  describe('annotation quick fixes', () => {
+    const method = { className: 'Example', methodClassName: 'Example', methodName: 'fail' };
+    const isSuppression = (action: vscode.CodeAction) =>
+      action.command?.command === SpotBugsCommands.SUPPRESS_WITH_ANNOTATION;
+    let manager: SpotBugsDiagnosticsManager;
+    let document: vscode.TextDocument;
+    let stub: vscode.Disposable;
+    let calls: unknown[][];
+    let onRequest: (() => Promise<void>) | undefined;
+
+    beforeEach(async () => {
+      document = await openTempJavaDocument();
+      manager = new SpotBugsDiagnosticsManager();
+      calls = [];
+      onRequest = undefined;
+      stub = vscode.commands.registerCommand(
+        JavaLanguageServerCommands.EXECUTE_WORKSPACE_COMMAND,
+        async (...args) => {
+          calls.push(args);
+          await onRequest?.();
+          return JSON.stringify({ results: [{ requiresJustification: true, edits: [] }] });
+        },
+      );
+    });
+
+    afterEach(() => {
+      stub.dispose();
+      manager.dispose();
+    });
+
+    function suppressionTarget(action: vscode.CodeAction | undefined): SuppressionTarget {
+      const target = action?.command?.arguments?.[0];
+      assert.ok(target);
+      return target;
+    }
+
+    function fixes() {
+      const provider = new SpotBugsDiagnosticCodeActionProvider(manager);
+      return quickFixes(provider, document, spotbugsDiagnostics(document.uri));
+    }
+
+    it('offers one action per rule and declaration and prepares only the selected overload', async () => {
+      const { uri } = document;
+      const first = createFinding(uri, { ...method, methodSignature: '(I)I' });
+      const second = createFinding(uri, {
+        ...method,
+        methodSignature: '(J)I',
+        detailHtml,
+        helpUri,
+      });
+      manager.updateForFile(uri, [
+        first,
+        { ...first },
+        second,
+        { ...first, methodClassName: 'Other' },
+        { ...first, methodName: '<init>' },
+        { ...first, type: 'US_USELESS_SUPPRESSION_ON_METHOD', abbrev: 'US' },
+      ]);
+      const offered = fixes().filter(isSuppression);
+      assert.strictEqual(offered.length, 2);
+      assert.notStrictEqual(offered[0].title, offered[1].title);
+      assert.strictEqual(calls.length, 0);
+      const target = suppressionTarget(offered[1]);
+      assert.deepStrictEqual(await suppressWithAnnotation(manager, target), {
+        requiresJustification: true,
+      });
+      assert.strictEqual(calls.length, 1);
+      assert.deepStrictEqual(calls[0].slice(0, 3), [
+        SpotBugsLSCommands.PREPARE_SUPPRESSION,
+        uri.fsPath,
+        document.getText(),
+      ]);
+      assert.deepStrictEqual(JSON.parse(String(calls[0][3])), {
+        ...method,
+        type: second.type,
+        methodSignature: second.methodSignature,
+      });
+    });
+
+    it('drops stale requests and responses while keeping details and rule docs', async () => {
+      const { uri } = document;
+      const finding = createFinding(uri, {
+        ...method,
+        methodSignature: '(J)I',
+        detailHtml,
+        helpUri,
+      });
+      const currentTarget = () => suppressionTarget(fixes().find(isSuppression));
+      manager.updateForFile(uri, [finding]);
+      const target = currentTarget();
+      manager.updateForFile(uri, [finding]);
+      assert.strictEqual(await suppressWithAnnotation(manager, target), undefined);
+      assert.strictEqual(calls.length, 0);
+
+      const current = currentTarget();
+      const oldVersion = { ...current, version: document.version - 1 };
+      assert.strictEqual(await suppressWithAnnotation(manager, oldVersion), undefined);
+      assert.strictEqual(calls.length, 0);
+
+      // Reposting the same finding replaces its diagnostic without changing the document.
+      onRequest = async () => manager.updateForFile(uri, [finding]);
+      assert.strictEqual(await suppressWithAnnotation(manager, current), undefined);
+      assert.strictEqual(calls.length, 1);
+
+      const active = currentTarget();
+      onRequest = () => editDocument(document);
+      assert.strictEqual(await suppressWithAnnotation(manager, active), undefined);
+      assert.strictEqual(calls.length, 2);
+      await document.save();
+      assert.deepStrictEqual(
+        fixes().map((action) => action.command?.command),
+        [SpotBugsCommands.OPEN_FINDING_DETAILS, 'vscode.open'],
+      );
+      const stale = { ...active, version: document.version };
+      assert.strictEqual(await suppressWithAnnotation(manager, stale), undefined);
+      assert.strictEqual(calls.length, 2);
+    });
   });
 
   it('uses finding-specific helpUri for diagnostic links when local HTML is missing', async () => {

@@ -24,6 +24,7 @@ export namespace SpotBugsCommands {
   export const REVEAL_FINDING_SOURCE: string = 'spotbugs.revealFindingSource';
   export const OPEN_FINDING_DETAILS: string = 'spotbugs.openFindingDetails';
   export const SUPPRESS_FINDINGS: string = 'spotbugs.suppressFindings';
+  export const SUPPRESS_WITH_ANNOTATION: string = 'spotbugs.suppressWithAnnotation';
   export const CREATE_BASELINE: string = 'spotbugs.createBaseline';
   export const FILTER_RESULTS: string = 'spotbugs.filterResults';
   export const EXPORT_SARIF: string = 'spotbugs.exportSarif';
@@ -46,6 +47,7 @@ export namespace SpotBugsCommands {
 
 // Java Language Server delegate command IDs (handled by the JDT LS plugin)
 export namespace SpotBugsLSCommands {
+  export const PREPARE_SUPPRESSION: string = 'java.spotbugs.prepareSuppression';
   export const IMPORT_XML_REPORT: string = 'java.spotbugs.importXmlReport';
   export const PROJECT_SETTINGS: string = 'java.spotbugs.project.settings';
   export const RESOLVE_PROJECT_SOURCES: string = 'java.spotbugs.resolveProjectSources';
