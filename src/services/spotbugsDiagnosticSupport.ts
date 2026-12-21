@@ -1,4 +1,4 @@
-import { Diagnostic, Uri } from 'vscode';
+import { Diagnostic, type TextDocument, Uri } from 'vscode';
 import { Finding } from '../model/finding';
 import {
   GENERIC_SPOTBUGS_DOCS_URI,
@@ -6,6 +6,36 @@ import {
 } from './spotbugsDocumentationLinks';
 
 export const SPOTBUGS_DIAGNOSTIC_SOURCE = 'SpotBugs';
+
+export interface SuppressionTarget {
+  document: TextDocument;
+  diagnostic: Diagnostic;
+  version: number;
+}
+
+type SuppressibleFinding = Finding &
+  Required<
+    Pick<Finding, 'type' | 'className' | 'methodClassName' | 'methodName' | 'methodSignature'>
+  >;
+
+export function canSuppressWithAnnotation(
+  document: TextDocument,
+  finding: Finding,
+): finding is SuppressibleFinding {
+  return Boolean(
+    document.uri.scheme === 'file' &&
+      document.uri.fsPath.endsWith('.java') &&
+      document.languageId === 'java' &&
+      finding.type &&
+      finding.abbrev !== 'US' &&
+      finding.className &&
+      finding.className === finding.methodClassName &&
+      finding.methodName &&
+      finding.methodName !== '<init>' &&
+      finding.methodName !== '<clinit>' &&
+      finding.methodSignature,
+  );
+}
 
 export function getFindingDiagnosticCodeValue(finding: Finding): string {
   return finding.type || finding.abbrev || SPOTBUGS_DIAGNOSTIC_SOURCE;

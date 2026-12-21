@@ -1,4 +1,10 @@
-import { l10n, type CancellationToken, type Uri, type WorkspaceFolder } from 'vscode';
+import {
+  l10n,
+  type CancellationToken,
+  type Disposable,
+  type Uri,
+  type WorkspaceFolder,
+} from 'vscode';
 import type { Config } from '../core/config';
 import type { AnalysisResolutionIssue } from '../lsp/javaLsOutcome';
 import type { Notifier } from '../core/notifier';
@@ -52,6 +58,7 @@ interface WorkspaceAnalysisSessionTree {
 }
 
 interface AnalysisSessionDiagnostics {
+  trackSourceChanges(): Disposable;
   replaceForScope(scope: DiagnosticUpdateScope, findings: Finding[]): void;
   replaceAll(projects: ProjectResult[]): void;
   replaceProjects(projects: ProjectResult[]): void;
@@ -339,6 +346,7 @@ async function runAnalysisSession(
 ): Promise<void> {
   const value = args.value;
   if (!value.lease.isCurrent()) return;
+  const tracking = value.diagnostics.trackSourceChanges();
   try {
     if (args.kind === 'resource') await runFileBody(args.value);
     else await runWorkspaceBody(args.value);
@@ -352,6 +360,8 @@ async function runAnalysisSession(
     if (!value.lease.isCurrent()) return;
     value.notifier.error(failureMessage);
     value.tree.showAnalysisFailure(failureMessage, 'ANALYSIS_FAILED');
+  } finally {
+    tracking.dispose();
   }
 }
 

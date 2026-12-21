@@ -3,9 +3,10 @@ import {
   Diagnostic,
   DiagnosticCollection,
   DiagnosticSeverity,
-  Disposable,
+  type Disposable,
   languages,
   Range,
+  type TextDocument,
   Uri,
   workspace,
 } from 'vscode';
@@ -28,6 +29,7 @@ type FindingRange = {
   range: Range;
   finding: Finding;
   diagnostic?: Diagnostic;
+  sourceChanged: boolean;
   projectKey?: string;
 };
 
@@ -41,9 +43,11 @@ type ProjectFindings = Pick<ProjectResult, 'projectUri' | 'findings'>;
 export class SpotBugsDiagnosticsManager {
   private readonly collection: DiagnosticCollection;
   private readonly documentOpenSubscription: Disposable;
+  private readonly documentChangeSubscription: Disposable;
   private readonly configurationSubscription: Disposable;
   private readonly findingsByFile = new Map<string, FindingRange[]>();
   private readonly filesByReturnedScope = new Map<string, Set<string>>();
+  private changedDuringAnalysis?: Set<string>;
 
   constructor() {
     this.collection = languages.createDiagnosticCollection('spotbugs');
@@ -57,11 +61,20 @@ export class SpotBugsDiagnosticsManager {
         }
       }
     });
+    this.documentChangeSubscription = workspace.onDidChangeTextDocument((event) => {
+      if (event.contentChanges.length === 0 || event.document.uri.scheme !== 'file') return;
+      const key = event.document.uri.toString();
+      this.changedDuringAnalysis?.add(key);
+      for (const entry of this.findingsByFile.get(key) ?? []) {
+        entry.sourceChanged = true;
+      }
+    });
     this.documentOpenSubscription = workspace.onDidOpenTextDocument((document) => {
       const entries = this.findingsByFile.get(document.uri.toString());
       if (entries) {
         for (const entry of entries) {
-          entry.range = this.createRange(entry.finding) ?? entry.range;
+          if (document.isDirty) entry.sourceChanged = true;
+          entry.range = this.createRange(entry.finding, document) ?? entry.range;
         }
         this.publishFile(document.uri, entries);
       }
@@ -69,11 +82,29 @@ export class SpotBugsDiagnosticsManager {
   }
 
   dispose(): void {
+    this.changedDuringAnalysis = undefined;
+    this.documentChangeSubscription.dispose();
     this.documentOpenSubscription.dispose();
     this.configurationSubscription.dispose();
     this.collection.dispose();
     this.findingsByFile.clear();
     this.filesByReturnedScope.clear();
+  }
+
+  trackSourceChanges(): Disposable {
+    // Include unsaved sources even if they are saved before analysis finishes.
+    const changedUris = new Set(
+      workspace.textDocuments
+        .filter((document) => document.uri.scheme === 'file' && document.isDirty)
+        .map((document) => document.uri.toString()),
+    );
+    this.changedDuringAnalysis = changedUris;
+    return {
+      dispose: () => {
+        // A superseded run can finish after its replacement has started.
+        if (this.changedDuringAnalysis === changedUris) this.changedDuringAnalysis = undefined;
+      },
+    };
   }
 
   clearAll(): void {
@@ -124,16 +155,12 @@ export class SpotBugsDiagnosticsManager {
   updateForFile(targetUri: Uri, findings: Finding[]): void {
     this.revokeReturnedOwnership(targetUri.toString());
     const filePath = targetUri.fsPath;
-    const filtered = findings.filter((finding) => {
-      const uri = this.resolveFileUri(finding);
-      return uri?.fsPath === filePath;
-    });
-
     const entries: FindingRange[] = [];
-    for (const finding of filtered) {
-      const range = this.createRange(finding);
-      if (!range) continue;
-      entries.push({ range, finding });
+    for (const finding of findings) {
+      const uri = this.resolveFileUri(finding);
+      if (uri?.fsPath !== filePath) continue;
+      const entry = this.createEntry(targetUri, finding);
+      if (entry) entries.push(entry);
     }
 
     if (entries.length === 0) {
@@ -146,8 +173,19 @@ export class SpotBugsDiagnosticsManager {
   }
 
   getFindingForDiagnostic(uri: Uri, diagnostic: Diagnostic): Finding | undefined {
-    const entries = this.findingsByFile.get(uri.toString());
-    return entries?.find((entry) => entry.diagnostic === diagnostic)?.finding;
+    return this.findEntry(uri, diagnostic)?.finding;
+  }
+
+  getFindingForSourceEdit(uri: Uri, diagnostic: Diagnostic): Finding | undefined {
+    const entry = this.findEntry(uri, diagnostic);
+    if (!entry || entry.sourceChanged) return undefined;
+    return entry.finding;
+  }
+
+  private findEntry(uri: Uri, diagnostic: Diagnostic): FindingRange | undefined {
+    return this.findingsByFile
+      .get(uri.toString())
+      ?.find((entry) => entry.diagnostic === diagnostic);
   }
 
   private groupProjectFindings(projects: readonly ProjectFindings[]) {
@@ -256,8 +294,8 @@ export class SpotBugsDiagnosticsManager {
   ): void {
     const key = uri.toString();
     const bucket = grouped.get(key) ?? { uri, entries: [] };
-    const range = this.createRange(finding);
-    if (range) bucket.entries.push({ range, finding, projectKey });
+    const entry = this.createEntry(uri, finding, projectKey);
+    if (entry) bucket.entries.push(entry);
     // Artifacts still replace the file's previous diagnostics when no line is available.
     grouped.set(key, bucket);
   }
@@ -300,16 +338,22 @@ export class SpotBugsDiagnosticsManager {
     return diagnostic;
   }
 
-  private createRange(finding: Finding): Range | undefined {
+  private createEntry(uri: Uri, finding: Finding, projectKey?: string): FindingRange | undefined {
+    const key = uri.toString();
+    const document = workspace.textDocuments.find((candidate) => candidate.uri.toString() === key);
+    const range = this.createRange(finding, document);
+    if (!range) return undefined;
+    const sourceChanged =
+      document?.isDirty === true || this.changedDuringAnalysis?.has(key) === true;
+    return { range, finding, projectKey, sourceChanged };
+  }
+
+  private createRange(finding: Finding, document?: TextDocument): Range | undefined {
     const startLine = normalizeLineNumber(finding.location.startLine);
     const endLine = normalizeLineNumber(finding.location.endLine ?? finding.location.startLine);
     if (startLine === undefined || endLine === undefined) {
       return undefined;
     }
-    const uri = this.resolveFileUri(finding);
-    const document = uri
-      ? workspace.textDocuments.find((candidate) => candidate.uri.toString() === uri.toString())
-      : undefined;
     const startCharacter =
       document && startLine < document.lineCount
         ? document.lineAt(startLine).firstNonWhitespaceCharacterIndex

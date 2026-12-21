@@ -1,4 +1,5 @@
 import * as assert from 'assert';
+import type { CancellationToken } from 'vscode';
 import { buildAnalysisRequestPayload } from '../lsp/analysisRequestBuilder';
 import type { AnalysisRequest } from '../model/analysisProtocol';
 import { installVscodeMock, resetVscodeMock } from './helpers/mockVscode';
@@ -19,6 +20,73 @@ describe('analysis command boundaries', () => {
   beforeEach(() => {
     installVscodeMock();
     resetVscodeMock();
+  });
+
+  it('distinguishes suppression plans, unavailable edits and cancellation', async () => {
+    const vscode = resetVscodeMock();
+    const { prepareSuppression } =
+      require('../lsp/spotbugsClient') as typeof import('../lsp/spotbugsClient');
+    const finding = {
+      patternId: 'EI',
+      type: 'EI_EXPOSE_REP',
+      className: 'Example',
+      methodClassName: 'Example',
+      methodName: 'values',
+      methodSignature: '()[I',
+      location: {},
+    };
+    const edit = { offset: 3, length: 2, newText: 'replacement' };
+    const plan = {
+      requiresJustification: false,
+      edits: [edit],
+      matchType: 'DEFAULT',
+      additionalPatternTypes: ['EI_EXPOSE_REP2'],
+      existingJustification: 'reviewed',
+    };
+    const request = (results: unknown[], errors: unknown[] = [], justification?: string) => {
+      const token = { isCancellationRequested: false } as CancellationToken;
+      vscode.commands.executeCommand = async (...args) => {
+        assert.deepStrictEqual(
+          args.slice(5),
+          justification === undefined ? [token] : [justification, token],
+        );
+        return JSON.stringify({ results, errors });
+      };
+      return prepareSuppression('/Example.java', 'abcde', finding, justification, token);
+    };
+    const ready = await request([plan]);
+    assert.ok(ready && !ready.requiresJustification);
+    assert.strictEqual(ready.matchType, 'DEFAULT');
+    assert.deepStrictEqual(ready.edit, edit);
+    assert.strictEqual(ready.existingJustification, 'reviewed');
+    assert.deepStrictEqual(ready.additionalPatternTypes, ['EI_EXPOSE_REP2']);
+    for (const existingJustification of [undefined, '', '   ']) {
+      await assert.rejects(
+        request([{ ...plan, existingJustification }]),
+        /Invalid SpotBugs suppression plan/,
+      );
+    }
+    const newPlan = await request(
+      [
+        {
+          ...plan,
+          matchType: 'EXACT',
+          additionalPatternTypes: [],
+          existingJustification: undefined,
+        },
+      ],
+      [],
+      'new reason',
+    );
+    assert.ok(newPlan && !newPlan.requiresJustification);
+    assert.strictEqual(newPlan.matchType, 'EXACT');
+    assert.strictEqual(newPlan.existingJustification, undefined);
+    assert.strictEqual(await request([]), null);
+    assert.strictEqual(await request([], [{ code: 'ANALYSIS_CANCELLED' }]), undefined);
+    await assert.rejects(request([], [{ code: 'COMMAND_FAILED' }]), /COMMAND_FAILED/);
+    for (const edits of [[], [edit, edit], [{ ...edit, offset: 4 }], [{ ...edit, length: -1 }]]) {
+      await assert.rejects(request([{ ...plan, edits }]), /Invalid SpotBugs suppression plan/);
+    }
   });
 
   for (const kind of ['source', 'artifact'] as const) {

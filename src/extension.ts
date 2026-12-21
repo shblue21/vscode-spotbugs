@@ -46,6 +46,7 @@ import {
 } from './commands/resultsExplorer';
 import { resolveFindingCommandTarget } from './commands/findingCommandTarget';
 import { suppressFindings } from './commands/suppressFindings';
+import { suppressWithAnnotation } from './commands/suppressWithAnnotation';
 import { importXmlReport } from './commands/importReport';
 import { createBaseline } from './commands/createBaseline';
 import {
@@ -239,6 +240,9 @@ async function doActivate(_operationId: string, context: ExtensionContext): Prom
 
       instrumentOperationAsVsCodeCommand(SpotBugsCommands.SUPPRESS_FINDINGS, (item: unknown) =>
         suppressFindings(spotbugsTreeDataProvider, item),
+      ),
+      instrumentOperationAsVsCodeCommand(SpotBugsCommands.SUPPRESS_WITH_ANNOTATION, (target) =>
+        suppressWithAnnotation(diagnosticsManager, target),
       ),
 
       instrumentOperationAsVsCodeCommand(SpotBugsCommands.CREATE_BASELINE, () =>

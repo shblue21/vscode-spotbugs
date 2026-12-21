@@ -3,11 +3,19 @@ import * as fs from 'fs/promises';
 import * as os from 'os';
 import * as path from 'path';
 import * as vscode from 'vscode';
-import { SpotBugsCommands } from '../constants/commands';
+import { suppressWithAnnotation } from '../commands/suppressWithAnnotation';
+import {
+  JavaLanguageServerCommands,
+  SpotBugsCommands,
+  SpotBugsLSCommands,
+} from '../constants/commands';
 import { Finding } from '../model/finding';
 import { SpotBugsDiagnosticsManager } from '../services/diagnosticsManager';
 import { SpotBugsDiagnosticCodeActionProvider } from '../services/spotbugsDiagnosticCodeActionProvider';
-import { isSpotBugsDiagnostic } from '../services/spotbugsDiagnosticSupport';
+import {
+  isSpotBugsDiagnostic,
+  type SuppressionTarget,
+} from '../services/spotbugsDiagnosticSupport';
 
 const cleanupPaths = new Set<string>();
 const helpUri = 'https://spotbugs.readthedocs.io/en/latest/bugDescriptions.html#NP_ALWAYS_NULL';
@@ -40,9 +48,17 @@ describe('SpotBugs diagnostic explanations', () => {
         ].flatMap((severity) => [severity, severity]),
       );
       const values = ['warning', 'information', 'error', 'warning'];
+      const [original] = spotbugsDiagnostics(document.uri);
+      assert.strictEqual(manager.getFindingForSourceEdit(document.uri, original), findings[0]);
+      await editDocument(document);
+      await document.save();
       for (let i = 0; i < keys.length; i++) {
         await config.update(keys[i], values[i], vscode.ConfigurationTarget.Global);
       }
+      const [republished] = spotbugsDiagnostics(document.uri);
+      assert.notStrictEqual(republished, original);
+      assert.strictEqual(manager.getFindingForDiagnostic(document.uri, republished), findings[0]);
+      assert.strictEqual(manager.getFindingForSourceEdit(document.uri, republished), undefined);
       assert.deepStrictEqual(
         spotbugsDiagnostics(document.uri).map((d) => d.severity),
         [
@@ -171,6 +187,222 @@ describe('SpotBugs diagnostic explanations', () => {
     } finally {
       manager.dispose();
     }
+  });
+
+  describe('annotation quick fixes', () => {
+    const method = { className: 'Example', methodClassName: 'Example', methodName: 'fail' };
+    const isSuppression = (action: vscode.CodeAction) =>
+      action.command?.command === SpotBugsCommands.SUPPRESS_WITH_ANNOTATION;
+    let manager: SpotBugsDiagnosticsManager;
+    let document: vscode.TextDocument;
+    let stub: vscode.Disposable;
+    let calls: unknown[][];
+    const needsJustification = { requiresJustification: true, edits: [] };
+    let responseFor: (justification?: string) => object;
+    const unexpectedPrompts = {
+      askJustification: async () => assert.fail('Unexpected justification prompt'),
+      confirm: async () => assert.fail('Unexpected preview'),
+    };
+    let onRequest: (() => Promise<void>) | undefined;
+
+    beforeEach(async () => {
+      document = await openTempJavaDocument();
+      manager = new SpotBugsDiagnosticsManager();
+      calls = [];
+      responseFor = () => needsJustification;
+      onRequest = undefined;
+      stub = vscode.commands.registerCommand(
+        JavaLanguageServerCommands.EXECUTE_WORKSPACE_COMMAND,
+        async (...args) => {
+          calls.push(args);
+          await onRequest?.();
+          const justification = typeof args[4] === 'string' ? args[4] : undefined;
+          return JSON.stringify({ results: [responseFor(justification)] });
+        },
+      );
+    });
+
+    afterEach(() => {
+      stub.dispose();
+      manager.dispose();
+    });
+
+    function suppressionTarget(action: vscode.CodeAction | undefined): SuppressionTarget {
+      const target = action?.command?.arguments?.[0];
+      assert.ok(target);
+      return target;
+    }
+
+    function fixes() {
+      const provider = new SpotBugsDiagnosticCodeActionProvider(manager);
+      return quickFixes(provider, document, spotbugsDiagnostics(document.uri));
+    }
+
+    it('offers one action per rule and declaration and prepares only the selected overload', async () => {
+      const { uri } = document;
+      const first = createFinding(uri, { ...method, methodSignature: '(I)I' });
+      const second = createFinding(uri, {
+        ...method,
+        methodSignature: '(J)I',
+        detailHtml,
+        helpUri,
+      });
+      manager.updateForFile(uri, [
+        first,
+        { ...first },
+        second,
+        { ...first, methodClassName: 'Other' },
+        { ...first, methodName: '<init>' },
+        { ...first, type: 'US_USELESS_SUPPRESSION_ON_METHOD', abbrev: 'US' },
+      ]);
+      const offered = fixes().filter(isSuppression);
+      assert.strictEqual(offered.length, 2);
+      assert.notStrictEqual(offered[0].title, offered[1].title);
+      assert.strictEqual(calls.length, 0);
+      const target = suppressionTarget(offered[1]);
+      let requestedRule: string | undefined;
+      await suppressWithAnnotation(manager, target, {
+        ...unexpectedPrompts,
+        askJustification: async (rule) => {
+          requestedRule = rule;
+          return undefined;
+        },
+      });
+      assert.strictEqual(requestedRule, second.type);
+      assert.ok(!document.isDirty);
+      assert.strictEqual(calls.length, 1);
+      assert.deepStrictEqual(calls[0].slice(0, 3), [
+        SpotBugsLSCommands.PREPARE_SUPPRESSION,
+        uri.fsPath,
+        document.getText(),
+      ]);
+      assert.deepStrictEqual(JSON.parse(String(calls[0][3])), {
+        ...method,
+        type: second.type,
+        methodSignature: second.methodSignature,
+      });
+    });
+
+    it('previews the full edit and applies it only after approval without saving', async () => {
+      const { uri } = document;
+      const source = document.getText();
+      const justification = 'Reviewed by the team after checking all callers';
+      const annotation = `@SuppressFBWarnings(\n  value = "NP_ALWAYS_NULL",\n  justification = "${justification}")\n`;
+      responseFor = (entered) =>
+        entered
+          ? {
+              requiresJustification: false,
+              edits: [{ offset: 0, length: 0, newText: annotation }],
+              matchType: 'EXACT',
+              additionalPatternTypes: [],
+            }
+          : needsJustification;
+      manager.updateForFile(uri, [createFinding(uri, { ...method, methodSignature: '()I' })]);
+      const target = suppressionTarget(fixes().find(isSuppression));
+      let approved = false;
+      let previews = 0;
+      const askJustification = async () => `  ${justification}  `;
+      const confirm = async (_message: string, detail: string) => {
+        previews++;
+        assert.ok(detail.includes(annotation + source.trimEnd()));
+        assert.ok(!detail.includes('DEFAULT'));
+        assert.strictEqual(document.getText(), source);
+        return approved;
+      };
+      await suppressWithAnnotation(manager, target, { askJustification, confirm });
+      assert.strictEqual(previews, 1);
+      assert.strictEqual(calls[1][4], justification);
+      assert.strictEqual(document.getText(), source);
+
+      approved = true;
+      await suppressWithAnnotation(manager, target, { askJustification, confirm });
+      assert.strictEqual(previews, 2);
+      assert.strictEqual(document.getText(), annotation + source);
+      assert.strictEqual(await fs.readFile(uri.fsPath, 'utf8'), source);
+      await document.save();
+    });
+
+    it('shows the reused reason and DEFAULT matches but ignores approval after reposting', async () => {
+      const { uri } = document;
+      const finding = createFinding(uri, { ...method, methodSignature: '()I' });
+      manager.updateForFile(uri, [finding]);
+      const target = suppressionTarget(fixes().find(isSuppression));
+      responseFor = () => ({
+        requiresJustification: false,
+        existingJustification: 'Reviewed by team',
+        edits: [{ offset: 6, length: 7, newText: 'Changed' }],
+        matchType: 'DEFAULT',
+        additionalPatternTypes: ['NP_ALWAYS_NULL_OTHER'],
+      });
+      let preview = '';
+      await suppressWithAnnotation(manager, target, {
+        ...unexpectedPrompts,
+        confirm: async (_message, detail, applyLabel) => {
+          assert.strictEqual(applyLabel, vscode.l10n.t('Apply and Reuse Justification'));
+          preview = detail;
+          manager.updateForFile(uri, [finding]);
+          return true;
+        },
+      });
+      assert.strictEqual(calls.length, 1);
+      for (const text of [
+        'Reviewed by team',
+        'DEFAULT',
+        'NP_ALWAYS_NULL_OTHER',
+        'class Example {}',
+        'class Changed {}',
+      ]) {
+        assert.ok(preview.includes(text), text);
+      }
+      assert.ok(!document.isDirty);
+
+      const current = suppressionTarget(fixes().find(isSuppression));
+      await suppressWithAnnotation(manager, current, {
+        ...unexpectedPrompts,
+        confirm: async () => true,
+      });
+      assert.strictEqual(document.getText(), 'class Changed {}\n');
+      await document.save();
+    });
+
+    it('drops stale requests and responses while keeping details and rule docs', async () => {
+      const { uri } = document;
+      const finding = createFinding(uri, {
+        ...method,
+        methodSignature: '(J)I',
+        detailHtml,
+        helpUri,
+      });
+      const currentTarget = () => suppressionTarget(fixes().find(isSuppression));
+      manager.updateForFile(uri, [finding]);
+      const target = currentTarget();
+      manager.updateForFile(uri, [finding]);
+      await suppressWithAnnotation(manager, target, unexpectedPrompts);
+      assert.strictEqual(calls.length, 0);
+
+      const current = currentTarget();
+      const oldVersion = { ...current, version: document.version - 1 };
+      await suppressWithAnnotation(manager, oldVersion, unexpectedPrompts);
+      assert.strictEqual(calls.length, 0);
+
+      // Reposting the same finding replaces its diagnostic without changing the document.
+      onRequest = async () => manager.updateForFile(uri, [finding]);
+      await suppressWithAnnotation(manager, current, unexpectedPrompts);
+      assert.strictEqual(calls.length, 1);
+
+      const active = currentTarget();
+      onRequest = () => editDocument(document);
+      await suppressWithAnnotation(manager, active, unexpectedPrompts);
+      assert.strictEqual(calls.length, 2);
+      await document.save();
+      assert.deepStrictEqual(
+        fixes().map((action) => action.command?.command),
+        [SpotBugsCommands.OPEN_FINDING_DETAILS, 'vscode.open'],
+      );
+      const stale = { ...active, version: document.version };
+      await suppressWithAnnotation(manager, stale, unexpectedPrompts);
+      assert.strictEqual(calls.length, 2);
+    });
   });
 
   it('uses finding-specific helpUri for diagnostic links when local HTML is missing', async () => {
@@ -365,6 +597,42 @@ describe('SpotBugs scoped diagnostics', () => {
     }
   });
 
+  it('protects edits made during analysis even if a superseded run finishes first', async () => {
+    const manager = new SpotBugsDiagnosticsManager();
+    try {
+      const document = await openTempJavaDocument();
+      const { uri } = document;
+      const finding = createFinding(uri);
+      const editableFinding = () =>
+        manager.getFindingForSourceEdit(uri, spotbugsDiagnostics(uri)[0]);
+      const previous = manager.trackSourceChanges();
+      const current = manager.trackSourceChanges();
+      previous.dispose();
+      await editDocument(document);
+      await document.save();
+      manager.updateForFile(uri, [finding]);
+      current.dispose();
+      assertPublishedFinding(manager, uri, finding.patternId);
+      assert.strictEqual(editableFinding(), undefined);
+
+      manager.updateForFile(uri, [finding]);
+      assert.strictEqual(editableFinding(), finding);
+      await editDocument(document);
+      manager.updateForFile(uri, [finding]);
+      assertPublishedFinding(manager, uri, finding.patternId);
+      assert.strictEqual(editableFinding(), undefined);
+
+      const dirtyStart = manager.trackSourceChanges();
+      await document.save();
+      manager.replaceAll([{ projectUri: uri.toString(), findings: [finding] }]);
+      dirtyStart.dispose();
+      assertPublishedFinding(manager, uri, finding.patternId);
+      assert.strictEqual(editableFinding(), undefined);
+    } finally {
+      manager.dispose();
+    }
+  });
+
   it('refreshes successful workspace projects together on a file shared with a failed project', async () => {
     const manager = new SpotBugsDiagnosticsManager();
     try {
@@ -382,11 +650,17 @@ describe('SpotBugs scoped diagnostics', () => {
         { projectUri: c, findings: [retained] },
       ]);
 
+      const document = await vscode.workspace.openTextDocument(fileUri);
+      await editDocument(document);
+      await document.save();
       manager.replaceProjects([
         { projectUri: a, findings: [moved] },
         { projectUri: b, findings: [] },
       ]);
 
+      const [updated, previous] = spotbugsDiagnostics(fileUri);
+      assert.strictEqual(manager.getFindingForSourceEdit(fileUri, updated), moved);
+      assert.strictEqual(manager.getFindingForSourceEdit(fileUri, previous), undefined);
       assert.deepStrictEqual(spotbugsDiagnostics(fileUri).map(diagnosticCodeValue), [
         'NP_ALWAYS_NULL',
         'C',
@@ -397,6 +671,15 @@ describe('SpotBugs scoped diagnostics', () => {
       assert.deepStrictEqual(publishedFindingsAt(manager, fileUri, new vscode.Position(1, 0)), [
         moved,
       ]);
+
+      // Switching languages triggers close/open without waiting for VS Code to unload the file.
+      const plain = await vscode.languages.setTextDocumentLanguage(document, 'plaintext');
+      await vscode.languages.setTextDocumentLanguage(plain, 'java');
+      const [fresh, stale] = spotbugsDiagnostics(fileUri);
+      assert.notStrictEqual(stale, previous);
+      assert.strictEqual(manager.getFindingForDiagnostic(fileUri, stale), retained);
+      assert.strictEqual(manager.getFindingForSourceEdit(fileUri, fresh), moved);
+      assert.strictEqual(manager.getFindingForSourceEdit(fileUri, stale), undefined);
 
       manager.replaceProjects([{ projectUri: a, findings: [] }]);
       assertPublishedFinding(manager, fileUri, 'C');
@@ -650,6 +933,12 @@ describe('SpotBugs scoped diagnostics', () => {
     }
   });
 });
+
+async function editDocument(document: vscode.TextDocument): Promise<void> {
+  const edit = new vscode.WorkspaceEdit();
+  edit.insert(document.uri, document.lineAt(0).range.end, ' // changed');
+  assert.ok(await vscode.workspace.applyEdit(edit));
+}
 
 async function openTempJavaDocument(contents = 'class Example {}\n'): Promise<vscode.TextDocument> {
   const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), 'spotbugs-diagnostic-docs-'));

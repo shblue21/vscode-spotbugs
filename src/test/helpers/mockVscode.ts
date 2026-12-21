@@ -141,6 +141,7 @@ type VscodeMock = {
       listener: (event: { affectsConfiguration: (section: string) => boolean }) => unknown,
     ) => { dispose: () => void };
     onDidOpenTextDocument: (listener: (document: unknown) => unknown) => { dispose: () => void };
+    onDidChangeTextDocument: (listener: (event: unknown) => unknown) => { dispose: () => void };
     onDidCloseTextDocument: (listener: (document: unknown) => unknown) => { dispose: () => void };
     registerTextDocumentContentProvider: (
       scheme: string,
@@ -310,6 +311,7 @@ function updateVscodeMock(target: VscodeMock, source: VscodeMock): void {
   target.workspace.getWorkspaceFolder = source.workspace.getWorkspaceFolder;
   target.workspace.onDidChangeConfiguration = source.workspace.onDidChangeConfiguration;
   target.workspace.onDidOpenTextDocument = source.workspace.onDidOpenTextDocument;
+  target.workspace.onDidChangeTextDocument = source.workspace.onDidChangeTextDocument;
   target.workspace.onDidCloseTextDocument = source.workspace.onDidCloseTextDocument;
   target.workspace.registerTextDocumentContentProvider =
     source.workspace.registerTextDocumentContentProvider;
@@ -343,6 +345,8 @@ function createVscodeMock(overrides: Partial<VscodeMock> = {}): VscodeMock {
       overrides.workspace?.onDidChangeConfiguration ?? (() => ({ dispose: () => undefined })),
     onDidOpenTextDocument:
       overrides.workspace?.onDidOpenTextDocument ?? (() => ({ dispose: () => undefined })),
+    onDidChangeTextDocument:
+      overrides.workspace?.onDidChangeTextDocument ?? (() => ({ dispose: () => undefined })),
     onDidCloseTextDocument:
       overrides.workspace?.onDidCloseTextDocument ?? (() => ({ dispose: () => undefined })),
     registerTextDocumentContentProvider:

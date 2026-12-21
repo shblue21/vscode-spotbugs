@@ -87,9 +87,15 @@ function createBaseDependencies(
   };
 }
 
+function trackSourceChanges(events: string[]) {
+  events.push('start');
+  return { dispose: () => events.push('end') };
+}
+
 function createFileHarness() {
   const vscode = installVscodeMock();
   const calls: string[] = [];
+  const tracking: string[] = [];
   const infos: string[] = [];
   const warnings: string[] = [];
   const errors: string[] = [];
@@ -99,6 +105,7 @@ function createFileHarness() {
   >[] = [];
 
   return {
+    tracking,
     calls,
     infos,
     warnings,
@@ -116,7 +123,9 @@ function createFileHarness() {
         showAnalysisFailure: (message, code) => calls.push(`failure:${code ?? ''}:${message}`),
       },
       diagnostics: {
+        trackSourceChanges: () => trackSourceChanges(tracking),
         replaceForScope: (...args) => {
+          tracking.push('publish');
           diagnosticUpdates.push(args);
           calls.push(`diagnostics:${args[1].length}`);
         },
@@ -145,7 +154,7 @@ describe('analysisRunSession file analysis', () => {
   });
 
   it('applies successful file analysis results and diagnostics', async () => {
-    const { args, calls, infos, shownResults, diagnosticUpdates } = createFileHarness();
+    const { args, calls, infos, shownResults, diagnosticUpdates, tracking } = createFileHarness();
     const originalConfig = args.config;
     const uri = args.selection.resource;
     const finding = createFinding();
@@ -156,6 +165,7 @@ describe('analysisRunSession file analysis', () => {
     args.lease = createCurrentLease(token);
     const deps = args.dependencies;
     deps.analyzeFileDetailed = async (actualConfig, actualSelection, actualToken) => {
+      assert.deepStrictEqual(tracking, ['start']);
       receivedConfig = actualConfig;
       receivedSelection = actualSelection;
       receivedToken = actualToken;
@@ -186,6 +196,7 @@ describe('analysisRunSession file analysis', () => {
 
     await runFileAnalysisSession(args);
 
+    assert.deepStrictEqual(tracking, ['start', 'publish', 'end']);
     assert.strictEqual(receivedConfig, originalConfig);
     assert.strictEqual(receivedSelection, args.selection);
     assert.strictEqual(receivedToken, token);
@@ -377,7 +388,7 @@ describe('analysisRunSession file analysis', () => {
   });
 
   it('does not render a stale exception after its lease is invalidated', async () => {
-    const { args, calls, infos, warnings, errors } = createFileHarness();
+    const { args, calls, infos, warnings, errors, tracking } = createFileHarness();
     const result = createDeferred<AnalysisExecutionResult>();
     const coordinator = new AnalysisRunCoordinator();
     const deps = args.dependencies;
@@ -389,6 +400,7 @@ describe('analysisRunSession file analysis', () => {
     coordinator.invalidate();
     result.reject(new Error('late failure'));
     await run;
+    assert.deepStrictEqual(tracking, ['start', 'end']);
 
     assert.deepStrictEqual(calls, ['loading']);
     assert.deepStrictEqual([...infos, ...warnings, ...errors], []);
@@ -398,6 +410,7 @@ describe('analysisRunSession file analysis', () => {
 function createWorkspaceHarness(overrides: Partial<AnalysisSessionDependencies> = {}) {
   const vscode = installVscodeMock();
   const calls: string[] = [];
+  const tracking: string[] = [];
   const infos: string[] = [];
   const warnings: string[] = [];
   const errors: string[] = [];
@@ -420,6 +433,7 @@ function createWorkspaceHarness(overrides: Partial<AnalysisSessionDependencies> 
     );
 
   return {
+    tracking,
     calls,
     infos,
     warnings,
@@ -447,12 +461,15 @@ function createWorkspaceHarness(overrides: Partial<AnalysisSessionDependencies> 
         },
       },
       diagnostics: {
+        trackSourceChanges: () => trackSourceChanges(tracking),
         replaceForScope: () => assert.fail('Workspace analysis must update diagnostics by project'),
         replaceAll: (projects) => {
+          tracking.push('publish');
           assert.deepStrictEqual(projects, workspaceResults.at(-1));
           calls.push(`replaceAll:${projects.flatMap((project) => project.findings).length}`);
         },
         replaceProjects: (projects) => {
+          tracking.push('publish');
           partialUpdates.push(projects);
           calls.push('replaceProjects');
         },
@@ -492,6 +509,7 @@ describe('analysisRunSession workspace analysis', () => {
     await runWorkspaceAnalysisSession(harness.args);
 
     assert.strictEqual(receivedToken, harness.token);
+    assert.deepStrictEqual(harness.tracking, ['start', 'end']);
     assert.strictEqual(discoveryCalled, false);
     assert.strictEqual(analysisCalled, false);
     assert.deepStrictEqual(harness.calls, ['cancelled']);
@@ -519,6 +537,7 @@ describe('analysisRunSession workspace analysis', () => {
 
     await runWorkspaceAnalysisSession(harness.args);
 
+    assert.deepStrictEqual(harness.tracking, ['start', 'publish', 'end']);
     assert.deepStrictEqual(harness.progressMessages, [
       'Building Java workspace...',
       '1/1 file:///workspace/project-a',
@@ -830,6 +849,7 @@ describe('analysisRunSession workspace analysis', () => {
 
     await runWorkspaceAnalysisSession(harness.args);
 
+    assert.deepStrictEqual(harness.tracking, ['start', 'publish', 'end']);
     assert.deepStrictEqual(harness.partialUpdates, [[complete]]);
     assert.deepStrictEqual(harness.calls, [
       'progress:2',

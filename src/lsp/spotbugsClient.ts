@@ -1,6 +1,9 @@
 import type { CancellationToken } from 'vscode';
 import { SpotBugsLSCommands } from '../constants/commands';
+import { formatAnalysisErrors } from '../model/analysisErrors';
 import type { AnalysisRequest } from '../model/analysisProtocol';
+import type { Finding } from '../model/finding';
+import { decodeCommandResponseEnvelope, isRecord } from './commandResponseEnvelope';
 import { executeWorkspaceCommand } from './javaLsGateway';
 
 export async function runSpotBugsAnalysis(
@@ -44,4 +47,89 @@ export function readSpotBugsXmlReport(
     reportPath,
     ...(token ? [token] : []),
   );
+}
+
+export type AnnotationSuppressionPlan =
+  | { requiresJustification: true }
+  | {
+      requiresJustification: false;
+      edit: { offset: number; length: number; newText: string };
+      matchType: 'DEFAULT' | 'EXACT';
+      additionalPatternTypes: string[];
+      existingJustification?: string;
+    };
+
+// null means no applicable edit. Cancellation has no user-facing result.
+export async function prepareSuppression(
+  path: string,
+  source: string,
+  finding: Finding,
+  justification?: string,
+  token?: CancellationToken,
+): Promise<AnnotationSuppressionPlan | null | undefined> {
+  const { type, className, methodClassName, methodName, methodSignature } = finding;
+  const raw = await executeWorkspaceCommand<string>(
+    SpotBugsLSCommands.PREPARE_SUPPRESSION,
+    path,
+    source,
+    JSON.stringify({ type, className, methodClassName, methodName, methodSignature }),
+    ...(justification === undefined ? [] : [justification]),
+    ...(token ? [token] : []),
+  );
+  if (token?.isCancellationRequested) return undefined;
+  const response = decodeCommandResponseEnvelope(typeof raw === 'string' ? JSON.parse(raw) : raw);
+  if (response?.errors?.length) {
+    if (response.errors[0].code === 'ANALYSIS_CANCELLED') return undefined;
+    throw new Error(formatAnalysisErrors(response.errors));
+  }
+  return decodeSuppressionPlan(response?.results, source.length, justification === undefined);
+}
+
+function decodeSuppressionPlan(
+  results: unknown[] | undefined,
+  sourceLength: number,
+  initialRequest: boolean,
+): AnnotationSuppressionPlan | null {
+  if (results?.length === 0) return null;
+  const invalid = 'Invalid SpotBugs suppression plan.';
+  if (results?.length !== 1 || !isRecord(results[0])) throw new Error(invalid);
+  const { requiresJustification, edits, matchType, existingJustification, additionalPatternTypes } =
+    results[0];
+  if (!Array.isArray(edits)) throw new Error(invalid);
+  if (requiresJustification === true && edits.length === 0 && initialRequest) {
+    return { requiresJustification };
+  }
+  if (
+    requiresJustification !== false ||
+    edits.length !== 1 ||
+    !isRecord(edits[0]) ||
+    (matchType !== 'DEFAULT' && matchType !== 'EXACT') ||
+    (existingJustification !== undefined && typeof existingJustification !== 'string') ||
+    (initialRequest && !existingJustification?.trim()) ||
+    !Array.isArray(additionalPatternTypes) ||
+    !additionalPatternTypes.every((item) => typeof item === 'string')
+  ) {
+    throw new Error(invalid);
+  }
+  const { offset, length, newText } = edits[0];
+  if (
+    !isNonNegativeInteger(offset) ||
+    !isNonNegativeInteger(length) ||
+    offset + length > sourceLength ||
+    typeof newText !== 'string' ||
+    !newText
+  ) {
+    throw new Error(invalid);
+  }
+  return {
+    requiresJustification,
+    edit: { offset, length, newText },
+    matchType,
+    additionalPatternTypes,
+    existingJustification,
+  };
+}
+
+function isNonNegativeInteger(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
 }

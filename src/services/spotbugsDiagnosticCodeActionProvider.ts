@@ -4,12 +4,16 @@ import {
   CodeActionContext,
   CodeActionKind,
   CodeActionProvider,
+  type Diagnostic,
+  l10n,
   Range,
   TextDocument,
 } from 'vscode';
 import { SpotBugsCommands } from '../constants/commands';
 import { SpotBugsDiagnosticsManager } from './diagnosticsManager';
 import {
+  canSuppressWithAnnotation,
+  type SuppressionTarget,
   getFindingDiagnosticCodeValue,
   getFindingRuleDocumentationUri,
   hasFindingLocalDescription,
@@ -37,27 +41,41 @@ export class SpotBugsDiagnosticCodeActionProvider implements CodeActionProvider 
     const actions: CodeAction[] = [];
     const seenDetails = new Set<string>();
     const seenTargets = new Set<string>();
+    const suppressionsByRule = new Map<string, Map<string, SuppressionTarget>>();
 
     for (const diagnostic of context.diagnostics) {
       if (!isSpotBugsDiagnostic(diagnostic)) {
         continue;
       }
 
-      const finding = this.diagnostics.getFindingForDiagnostic(document.uri, diagnostic);
+      const editableFinding = this.diagnostics.getFindingForSourceEdit(document.uri, diagnostic);
+      const finding =
+        editableFinding ?? this.diagnostics.getFindingForDiagnostic(document.uri, diagnostic);
       if (!finding) {
         continue;
       }
 
+      if (editableFinding && canSuppressWithAnnotation(document, editableFinding)) {
+        // One annotation covers all occurrences of the same rule on this declaration.
+        const { type, methodClassName, methodName, methodSignature } = editableFinding;
+        const methods = suppressionsByRule.get(type) ?? new Map<string, SuppressionTarget>();
+        const methodKey = `${methodClassName}#${methodName}${methodSignature}`;
+        if (!methods.has(methodKey)) {
+          methods.set(methodKey, { document, diagnostic, version: document.version });
+          suppressionsByRule.set(type, methods);
+        }
+      }
+
       const detailKey = `${diagnostic.range.start.line}:${getFindingDiagnosticCodeValue(finding)}`;
       if (hasFindingLocalDescription(finding) && !seenDetails.has(detailKey)) {
-        const detailAction = new CodeAction(SHOW_LOCAL_DETAILS_TITLE, CodeActionKind.QuickFix);
-        detailAction.command = {
-          command: SpotBugsCommands.OPEN_FINDING_DETAILS,
-          title: SHOW_LOCAL_DETAILS_TITLE,
-          arguments: [finding],
-        };
-        detailAction.diagnostics = [diagnostic];
-        actions.push(detailAction);
+        actions.push(
+          createQuickFix(
+            diagnostic,
+            SHOW_LOCAL_DETAILS_TITLE,
+            SpotBugsCommands.OPEN_FINDING_DETAILS,
+            finding,
+          ),
+        );
         seenDetails.add(detailKey);
       }
 
@@ -71,17 +89,36 @@ export class SpotBugsDiagnosticCodeActionProvider implements CodeActionProvider 
         continue;
       }
 
-      const action = new CodeAction(OPEN_RULE_DOCS_TITLE, CodeActionKind.QuickFix);
-      action.command = {
-        command: 'vscode.open',
-        title: OPEN_RULE_DOCS_TITLE,
-        arguments: [target],
-      };
-      action.diagnostics = [diagnostic];
-      actions.push(action);
+      actions.push(createQuickFix(diagnostic, OPEN_RULE_DOCS_TITLE, 'vscode.open', target));
       seenTargets.add(docsKey);
     }
 
+    for (const [type, methods] of suppressionsByRule) {
+      for (const [methodKey, target] of methods) {
+        const rule = methods.size === 1 ? type : `${type} (${methodKey})`;
+        const title = l10n.t('Suppress {0} with @SuppressFBWarnings…', rule);
+        actions.push(
+          createQuickFix(
+            target.diagnostic,
+            title,
+            SpotBugsCommands.SUPPRESS_WITH_ANNOTATION,
+            target,
+          ),
+        );
+      }
+    }
     return actions;
   }
+}
+
+function createQuickFix(
+  diagnostic: Diagnostic,
+  title: string,
+  command: string,
+  argument: unknown,
+): CodeAction {
+  const action = new CodeAction(title, CodeActionKind.QuickFix);
+  action.diagnostics = [diagnostic];
+  action.command = { command, title, arguments: [argument] };
+  return action;
 }
