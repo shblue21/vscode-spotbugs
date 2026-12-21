@@ -180,6 +180,66 @@ describe('spotbugsTreeDataProvider', () => {
     assert.strictEqual(clearedChildren[1].label, 'Correctness (1)');
   });
 
+  it('preserves imported report scope, finding identity and warnings across view changes', async () => {
+    const findingInspectorState = await import('../ui/findingInspectorState');
+    const { scopeAnalysisReportRuns } = await import('../services/htmlExporter');
+    const inspector = new findingInspectorState.FindingInspectorState();
+    const provider = await createProvider(() => inspector.clear());
+    const reportUri = vscode.Uri.file('/reports/ci.xml') as unknown as Uri;
+    const finding = makeFinding();
+    const other = makeFinding({ category: 'Performance', message: 'Other finding' });
+    provider.showResults([other], resultResource, []);
+    inspector.select(other);
+    provider.showImportedReport(reportUri, {
+      projectUri: reportUri.toString(),
+      findings: [finding, other],
+      analysisIncomplete: true,
+    });
+    assert.deepStrictEqual(inspector.current, { status: 'empty' });
+    inspector.select(finding);
+    provider.setSearchQuery('Null pointer');
+    assert.deepStrictEqual(provider.getAllFindings(), [finding]);
+    provider.clearSearchQuery();
+    provider.setFilter('category', 'Correctness');
+    assert.deepStrictEqual(provider.getResultScope(), { kind: 'imported', reportUri });
+    assert.strictEqual(provider.getCachedFindings().length, 2);
+    assert.strictEqual(inspector.current.finding, finding);
+    const runs = scopeAnalysisReportRuns(provider.getReportRuns(), provider.getAllFindings());
+    assert.strictEqual(runs[0].findings.length, 1);
+    assert.strictEqual(runs[0].findings[0], finding);
+    assert.strictEqual(runs[0].analysisIncomplete, true);
+    assert.strictEqual((await provider.getChildren())[0].label, 'Analysis may be incomplete.');
+
+    provider.showResults([other], resultResource, []);
+    assert.strictEqual(provider.getResultScope()?.kind, 'resource');
+    assert.deepStrictEqual(inspector.current, { status: 'empty' });
+    assert.deepStrictEqual(provider.getAllFindings(), [other]);
+    inspector.dispose();
+  });
+
+  it('blocks SARIF for empty and populated imports and releases the scope on reset', async () => {
+    const { exportSarifReport } = await import('../commands/export');
+    const provider = await createProvider();
+    const reportUri = vscode.Uri.file('/reports/empty.xml') as unknown as Uri;
+    provider.showImportedReport(reportUri, { projectUri: reportUri.toString(), findings: [] });
+    assert.strictEqual((await provider.getChildren())[0].label, 'No issues found.');
+    const messages: string[] = [];
+    vscode.window.showInformationMessage = async (message) => {
+      messages.push(message);
+      return undefined;
+    };
+    await exportSarifReport(provider, undefined);
+    provider.showImportedReport(reportUri, {
+      projectUri: reportUri.toString(),
+      findings: [makeFinding()],
+    });
+    await exportSarifReport(provider, undefined);
+    const unavailable = 'SARIF export is unavailable for imported XML reports.';
+    assert.deepStrictEqual(messages, [unavailable, unavailable]);
+    provider.showInitialMessage();
+    assert.strictEqual(provider.getResultScope(), undefined);
+  });
+
   it('records resource and workspace result scopes explicitly', async () => {
     const provider = await createProvider();
 

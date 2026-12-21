@@ -28,6 +28,7 @@ describe('Extension activation', () => {
       SpotBugsCommands.ANALYZE_SOURCE,
       SpotBugsCommands.ANALYZE_ARTIFACTS,
       SpotBugsCommands.ANALYZE_PROJECT,
+      SpotBugsCommands.IMPORT_XML_REPORT,
       SpotBugsCommands.INSPECT_ANALYSIS_ENVIRONMENT,
       SpotBugsCommands.ANALYZE_WORKSPACE,
       SpotBugsCommands.REVEAL_FINDING_SOURCE,

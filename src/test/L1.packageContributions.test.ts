@@ -16,7 +16,7 @@ type PackageJson = {
         }
       >;
     }>;
-    commands: Array<{ command: string }>;
+    commands: Array<{ command: string; enablement?: string }>;
     menus: Record<
       string,
       Array<{ command?: string; submenu?: string; when?: string; group?: string }>
@@ -77,6 +77,7 @@ describe('package contributions', () => {
 
     for (const command of [
       'spotbugs.analyzeWorkspace',
+      'spotbugs.importXmlReport',
       'spotbugs.analyzeSource',
       'spotbugs.analyzeArtifacts',
       'spotbugs.analyzeProject',
@@ -103,6 +104,15 @@ describe('package contributions', () => {
       assert.ok(commands.includes(command), `${command} missing from contributes.commands`);
     }
     assert.ok(!commands.includes('spotbugs.openBugLocation'));
+    const restricted = manifest.contributes.commands
+      .filter((entry) => entry.enablement === '!spotbugs.importedReport')
+      .map((entry) => entry.command)
+      .sort();
+    assert.deepStrictEqual(restricted, [
+      'spotbugs.createBaseline',
+      'spotbugs.exportSarif',
+      'spotbugs.suppressFindings',
+    ]);
   });
 
   it('contributes configuration settings', () => {
@@ -196,6 +206,7 @@ describe('package contributions', () => {
       commandIdsForView(titleMenus, 'spotbugs-view'),
       [
         'spotbugs.analyzeWorkspace',
+        'spotbugs.importXmlReport',
         'spotbugs.searchResults',
         'spotbugs.openSettings',
         'spotbugs.exportSarif',

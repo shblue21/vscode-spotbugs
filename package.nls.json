@@ -36,6 +36,7 @@
   "contributes.configuration.spotbugs.filters.excludeBaselineBugsPaths.markdownDescription": "SpotBugs XML baseline bug collection file paths (`-excludeBugs`). Supports absolute paths and workspace-relative paths.",
   "contributes.configuration.spotbugs.results.revealSourceOnSelection.markdownDescription": "Reveal the source location in a preview editor when selecting a SpotBugs finding in the results tree.",
   "contributes.commands.spotbugs.analyzeSource.title": "SpotBugs: Analyze Java Sources",
+  "contributes.commands.spotbugs.importXmlReport.title": "SpotBugs: Open XML Report...",
   "contributes.commands.spotbugs.analyzeWorkspace.title": "Analyze SpotBugs Workspace",
   "contributes.commands.spotbugs.revealFindingSource.title": "SpotBugs: Go to Code",
   "contributes.commands.spotbugs.openFindingDetails.title": "SpotBugs: Open Finding Details",

@@ -341,10 +341,12 @@
       },
       {
         "command": "spotbugs.suppressFindings",
+        "enablement": "!spotbugs.importedReport",
         "title": "%contributes.commands.spotbugs.suppressFindings.title%"
       },
       {
         "command": "spotbugs.createBaseline",
+        "enablement": "!spotbugs.importedReport",
         "title": "%contributes.commands.spotbugs.createBaseline.title%"
       },
       {
@@ -354,6 +356,7 @@
       },
       {
         "command": "spotbugs.exportSarif",
+        "enablement": "!spotbugs.importedReport",
         "title": "%contributes.commands.spotbugs.exportSarif.title%",
         "icon": "$(file-code)"
       },
@@ -431,6 +434,11 @@
         "enablement": "java:serverMode != LightWeight"
       },
       {
+        "command": "spotbugs.importXmlReport",
+        "title": "%contributes.commands.spotbugs.importXmlReport.title%",
+        "enablement": "java:serverMode != LightWeight"
+      },
+      {
         "command": "spotbugs.inspectAnalysisEnvironment",
         "title": "%contributes.commands.spotbugs.inspectAnalysisEnvironment.title%"
       },
@@ -460,6 +468,11 @@
           "command": "spotbugs.openSettings",
           "when": "view == spotbugs-view",
           "group": "navigation@99"
+        },
+        {
+          "command": "spotbugs.importXmlReport",
+          "when": "view == spotbugs-view",
+          "group": "2_spotbugs@0"
         },
         {
           "command": "spotbugs.exportSarif",

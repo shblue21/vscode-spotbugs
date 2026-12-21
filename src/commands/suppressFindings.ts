@@ -15,6 +15,11 @@ import {
 } from '../services/suppressionManager';
 import type { SpotBugsTreeDataProvider } from '../ui/spotbugsTreeDataProvider';
 
+type SuppressionProvider = Pick<
+  SpotBugsTreeDataProvider,
+  'getResultScope' | 'getFindingsForNode' | 'getCachedFindings'
+>;
+
 export interface SuppressFindingsDependencies {
   inspectFile(filePath: string): Promise<ManagedSuppressionFileState>;
   isDirty(filePath: string): boolean;
@@ -28,10 +33,16 @@ export interface SuppressFindingsDependencies {
 let suppressionInFlight = false;
 
 export async function suppressFindings(
-  provider: SpotBugsTreeDataProvider,
+  provider: SuppressionProvider,
   element: unknown,
   deps: SuppressFindingsDependencies = defaultDependencies(),
 ): Promise<void> {
+  if (provider.getResultScope()?.kind === 'imported') {
+    await window.showInformationMessage(
+      l10n.t('Cannot suppress findings from an imported report.'),
+    );
+    return;
+  }
   if (suppressionInFlight) {
     await window.showInformationMessage(l10n.t('A SpotBugs suppression is already in progress.'));
     return;
@@ -51,7 +62,7 @@ export async function suppressFindings(
 }
 
 async function runSuppressFindings(
-  provider: SpotBugsTreeDataProvider,
+  provider: SuppressionProvider,
   element: unknown,
   deps: SuppressFindingsDependencies,
 ): Promise<{ filePath: string; addedCount: number } | undefined> {
@@ -64,12 +75,18 @@ async function runSuppressFindings(
   }
 
   const selectedFindings = provider.getFindingsForNode(element);
-  if (selectedFindings.length === 0) {
+  const cachedFindings = provider.getCachedFindings();
+  // A menu opened on a discarded report can still pass its old tree item.
+  const currentFindings = new Set(cachedFindings);
+  if (
+    selectedFindings.length === 0 ||
+    selectedFindings.some((finding) => !currentFindings.has(finding))
+  ) {
     await window.showInformationMessage(l10n.t('Select a SpotBugs finding or group to suppress.'));
     return;
   }
 
-  const planned = createSuppressionPlan(selectedFindings, provider.getCachedFindings());
+  const planned = createSuppressionPlan(selectedFindings, cachedFindings);
   if (!planned.ok) {
     await window.showErrorMessage(
       l10n.t(

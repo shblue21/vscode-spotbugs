@@ -135,14 +135,14 @@ export async function selectJavaProject(
     : undefined;
   if (owner) return Uri.file(owner);
 
-  const selected = await window.showQuickPick(
-    projects.map((root) => ({
-      label: path.basename(root),
-      description: root,
-      uri: Uri.file(root),
-    })),
-    { placeHolder },
-    token,
-  );
+  const selected = await window.showQuickPick(javaProjectItems(projects), { placeHolder }, token);
   return selected?.uri;
+}
+
+export function javaProjectItems(projects: readonly string[]) {
+  return projects.map((root) => ({
+    label: path.basename(root),
+    description: root,
+    uri: Uri.file(root),
+  }));
 }

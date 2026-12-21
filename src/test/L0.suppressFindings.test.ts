@@ -9,6 +9,7 @@ import {
 import { installVscodeMock, resetVscodeMock } from './helpers/mockVscode';
 
 const vscode = installVscodeMock();
+const { Uri: uri } = require('vscode') as typeof import('vscode');
 const { suppressFindings, workspaceExcludePathsWithSuppression } =
   require('../commands/suppressFindings') as typeof import('../commands/suppressFindings');
 type SuppressFindingsDependencies =
@@ -64,6 +65,22 @@ describe('suppress findings command', () => {
       'notify:1',
       'command:spotbugs.analyzeWorkspace',
     ]);
+  });
+
+  it('rejects imported findings and discarded nodes before inspecting suppression files', async () => {
+    const selected = finding();
+    const inspected: string[] = [];
+    const deps: Partial<SuppressFindingsDependencies> = {
+      inspectFile: async (filePath) => {
+        inspected.push(filePath);
+        return { kind: 'missing', filePath };
+      },
+    };
+
+    await runCommand(deps, [selected], [selected], 'imported');
+    await runCommand(deps, [selected], [{ ...selected }]);
+    await runCommand(deps, [selected, { ...selected }], [selected]);
+    assert.deepStrictEqual(inspected, []);
   });
 
   it('has no file or configuration side effects when preview is cancelled', async () => {
@@ -231,10 +248,18 @@ async function runInactiveManagedFile(
 function runCommand(
   overrides: Partial<SuppressFindingsDependencies> = {},
   selected: Finding[] = [finding()],
-  cached: Finding[] = [finding()],
+  cached: Finding[] = selected,
+  scope: 'resource' | 'imported' = 'resource',
 ) {
   return suppressFindings(
-    provider(selected, cached),
+    {
+      getResultScope: () =>
+        scope === 'imported'
+          ? { kind: scope, reportUri: uri.file('/ci.xml') }
+          : { kind: scope, resource: uri.file('/workspace/src/Service.java') },
+      getFindingsForNode: () => selected,
+      getCachedFindings: () => cached,
+    },
     {},
     {
       inspectFile: async (filePath): Promise<ManagedSuppressionFileState> => ({
@@ -263,13 +288,6 @@ function blockFor(value: Finding): string {
   const plan = createSuppressionPlan([value], [value]);
   assert.ok(plan.ok);
   return plan.value.blocks[0];
-}
-
-function provider(selected: Finding[], cached: Finding[]) {
-  return {
-    getFindingsForNode: () => selected,
-    getCachedFindings: () => cached,
-  } as never;
 }
 
 function finding(overrides: Partial<Finding> = {}): Finding {

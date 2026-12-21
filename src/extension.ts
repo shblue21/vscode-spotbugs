@@ -38,6 +38,7 @@ import {
 import { addFilterFiles, removeFilterFile } from './commands/filterFiles';
 import type { FilterFileCommandTarget, FilterPaths } from './model/filterFiles';
 import {
+  bindReportContext,
   clearResultsSearch,
   groupResultsBy,
   searchResults,
@@ -45,6 +46,7 @@ import {
 } from './commands/resultsExplorer';
 import { resolveFindingCommandTarget } from './commands/findingCommandTarget';
 import { suppressFindings } from './commands/suppressFindings';
+import { importXmlReport } from './commands/importReport';
 import { createBaseline } from './commands/createBaseline';
 import {
   clearInspectorBeforeOperation,
@@ -139,6 +141,7 @@ async function doActivate(_operationId: string, context: ExtensionContext): Prom
 
     context.subscriptions.push(
       spotbugsTreeView,
+      bindReportContext(spotbugsTreeDataProvider, spotbugsTreeView),
       filterTreeView,
       pluginInventoryTreeView,
       diagnosticsManager,
@@ -197,6 +200,10 @@ async function doActivate(_operationId: string, context: ExtensionContext): Prom
             uri,
           }),
         ),
+      ),
+
+      instrumentOperationAsVsCodeCommand(SpotBugsCommands.IMPORT_XML_REPORT, () =>
+        importXmlReport(spotbugsTreeDataProvider, analysisRunCoordinator),
       ),
 
       instrumentOperationAsVsCodeCommand(SpotBugsCommands.ANALYZE_WORKSPACE, () =>

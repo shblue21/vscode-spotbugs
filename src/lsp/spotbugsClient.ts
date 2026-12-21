@@ -34,3 +34,14 @@ export async function runSpotBugsAnalysis(
     ...(token ? [token] : []),
   );
 }
+
+export function readSpotBugsXmlReport(
+  reportPath: string,
+  token?: CancellationToken,
+): Promise<string | undefined> {
+  return executeWorkspaceCommand<string>(
+    SpotBugsLSCommands.IMPORT_XML_REPORT,
+    reportPath,
+    ...(token ? [token] : []),
+  );
+}

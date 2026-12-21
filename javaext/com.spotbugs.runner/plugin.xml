@@ -8,6 +8,7 @@
       <command id="java.spotbugs.plugins.inventory"/>
       <command id="java.spotbugs.project.settings"/>
       <command id="java.spotbugs.resolveProjectSources"/>
+      <command id="java.spotbugs.importXmlReport"/>
     </delegateCommandHandler>
   </extension>
 </plugin>

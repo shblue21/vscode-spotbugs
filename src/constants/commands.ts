@@ -19,6 +19,7 @@ export namespace SpotBugsCommands {
   export const ANALYZE_ARTIFACTS: string = 'spotbugs.analyzeArtifacts';
   export const INSPECT_ANALYSIS_ENVIRONMENT: string = 'spotbugs.inspectAnalysisEnvironment';
   export const ANALYZE_PROJECT: string = 'spotbugs.analyzeProject';
+  export const IMPORT_XML_REPORT: string = 'spotbugs.importXmlReport';
   export const ANALYZE_WORKSPACE: string = 'spotbugs.analyzeWorkspace';
   export const REVEAL_FINDING_SOURCE: string = 'spotbugs.revealFindingSource';
   export const OPEN_FINDING_DETAILS: string = 'spotbugs.openFindingDetails';
@@ -45,6 +46,7 @@ export namespace SpotBugsCommands {
 
 // Java Language Server delegate command IDs (handled by the JDT LS plugin)
 export namespace SpotBugsLSCommands {
+  export const IMPORT_XML_REPORT: string = 'java.spotbugs.importXmlReport';
   export const PROJECT_SETTINGS: string = 'java.spotbugs.project.settings';
   export const RESOLVE_PROJECT_SOURCES: string = 'java.spotbugs.resolveProjectSources';
   export const ANALYZE_SOURCES: string = 'java.spotbugs.analyzeSources';
