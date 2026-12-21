@@ -190,7 +190,7 @@ describe('XML report import', () => {
     const original = { patternId: 'LOCAL', location: {} };
     tree.showWorkspaceResults(
       [{ projectUri: clientProject.toString(), findings: [original] }],
-      clientProject,
+      [clientProject],
     );
     const errors = captureErrors();
     vscode.commands.executeCommand = async (_, id) =>

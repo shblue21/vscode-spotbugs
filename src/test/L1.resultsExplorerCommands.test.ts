@@ -238,19 +238,20 @@ describe('results explorer inspector', () => {
     const { tree, select, webview, findingTreeItem } = await activateResultsView();
     const finding = makeFinding();
     const oldItem = new findingTreeItem.FindingItem(finding);
-    const projectUri = resultResource.toString();
-    tree.showWorkspaceResults([{ projectUri, findings: [finding] }], resultResource);
+    const workspaceUri = vscode.Uri.file('/workspace') as unknown as Uri;
+    const projectUri = workspaceUri.toString();
+    tree.showWorkspaceResults([{ projectUri, findings: [finding] }], [workspaceUri]);
     await select({ selection: [oldItem] });
     assert.ok(webview.html.includes('NP_ALWAYS_NULL'));
 
     tree.showWorkspaceProgress([projectUri]);
     assert.ok(!webview.html.includes('NP_ALWAYS_NULL'));
-    tree.showWorkspaceResults([{ projectUri, findings: [] }], resultResource);
+    tree.showWorkspaceResults([{ projectUri, findings: [] }], [workspaceUri]);
     await select({ selection: [oldItem] });
     assert.ok(!webview.html.includes('NP_ALWAYS_NULL'));
 
     const updated = { ...finding, message: 'Updated warning' };
-    tree.showWorkspaceResults([{ projectUri, findings: [updated] }], resultResource);
+    tree.showWorkspaceResults([{ projectUri, findings: [updated] }], [workspaceUri]);
     await select({ selection: [new findingTreeItem.FindingItem(updated)] });
     await select({ selection: [oldItem] });
     assert.ok(webview.html.includes('Updated warning'));

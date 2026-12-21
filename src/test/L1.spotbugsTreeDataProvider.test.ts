@@ -63,7 +63,7 @@ describe('spotbugsTreeDataProvider', () => {
           errorCode: 'no-class-targets',
         },
       ],
-      workspaceFolder,
+      [workspaceFolder],
     );
 
     const children = await provider.getChildren();
@@ -102,7 +102,7 @@ describe('spotbugsTreeDataProvider', () => {
         partial,
         { projectUri: 'file:///workspace/clean', findings: [] },
       ],
-      workspaceFolder,
+      [workspaceFolder],
     );
 
     const rows = await provider.getChildren();
@@ -138,7 +138,7 @@ describe('spotbugsTreeDataProvider', () => {
           findings: [makeFinding()],
         },
       ],
-      workspaceFolder,
+      [workspaceFolder],
     );
 
     const children = await provider.getChildren();
@@ -249,10 +249,11 @@ describe('spotbugsTreeDataProvider', () => {
       resource: resultResource,
     });
 
-    provider.showWorkspaceResults([], workspaceFolder);
+    const workspaceFolderUris = [workspaceFolder, vscode.Uri.file('/other') as unknown as Uri];
+    provider.showWorkspaceResults([], workspaceFolderUris);
     assert.deepStrictEqual(provider.getResultScope(), {
       kind: 'workspace',
-      workspaceFolder,
+      workspaceFolderUris,
     });
   });
 
@@ -408,7 +409,7 @@ describe('spotbugsTreeDataProvider', () => {
 
     provider.showWorkspaceResults(
       [{ projectUri: 'file:///workspace/project-a', findings: [makeFinding()] }],
-      workspaceFolder,
+      [workspaceFolder],
     );
     provider.setGroupBy('path');
     provider.setSortBy('rule');
@@ -427,7 +428,7 @@ describe('spotbugsTreeDataProvider', () => {
           baselineXml: '<BugCollection/>',
         },
       ],
-      workspaceFolder,
+      [workspaceFolder],
     );
 
     assert.strictEqual(provider.getGroupBy(), 'path');
@@ -627,7 +628,7 @@ describe('spotbugsTreeDataProvider', () => {
           findings: [makeFinding({ patternId: 'NP_ALWAYS_NULL', message: 'NP: Null pointer' })],
         },
       ],
-      workspaceFolder,
+      [workspaceFolder],
     );
     provider.setSearchQuery('CWE-89');
 

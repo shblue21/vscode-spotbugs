@@ -138,7 +138,10 @@ export class SpotBugsTreeDataProvider implements TreeDataProvider<TreeItem> {
     this._onDidChangeTreeData.fire(item);
   }
 
-  public showWorkspaceResults(projectResults: ProjectResult[], workspaceFolder: Uri): void {
+  public showWorkspaceResults(
+    projectResults: ProjectResult[],
+    workspaceFolderUris: readonly Uri[],
+  ): void {
     const findings = projectResults.flatMap((result) => result.findings);
     const reportRuns = projectResults.map(projectReportRun);
     this.transitionTo({
@@ -146,7 +149,7 @@ export class SpotBugsTreeDataProvider implements TreeDataProvider<TreeItem> {
       findings,
       reportRuns,
       statusItems: this.createFinalProjectStatusItems(projectResults),
-      scope: { kind: 'workspace', workspaceFolder },
+      scope: { kind: 'workspace', workspaceFolderUris },
     });
   }
 

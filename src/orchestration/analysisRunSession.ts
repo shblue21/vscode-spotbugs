@@ -1,10 +1,4 @@
-import {
-  l10n,
-  type CancellationToken,
-  type Disposable,
-  type Uri,
-  type WorkspaceFolder,
-} from 'vscode';
+import { l10n, type CancellationToken, type Disposable, type Uri } from 'vscode';
 import type { Config } from '../core/config';
 import type { AnalysisResolutionIssue } from '../lsp/javaLsOutcome';
 import type { Notifier } from '../core/notifier';
@@ -54,7 +48,7 @@ interface WorkspaceAnalysisSessionTree {
   markProjectRunning(selectionIndex: number): void;
   updateProjectResult(selectionIndex: number, result: ProjectResult): void;
   showWorkspaceCancelled(): void;
-  showWorkspaceResults(projectResults: ProjectResult[], workspaceFolder: Uri): void;
+  showWorkspaceResults(projectResults: ProjectResult[], workspaceFolderUris: readonly Uri[]): void;
 }
 
 interface AnalysisSessionDiagnostics {
@@ -78,9 +72,9 @@ export interface AnalysisSessionDependencies {
     token?: CancellationToken,
   ): Promise<WorkspaceExecutionResult>;
   buildWorkspaceAuto(token?: CancellationToken): Promise<number | undefined>;
-  getPrimaryWorkspaceFolder(): WorkspaceFolder | undefined;
+  getWorkspaceFolderUris(): readonly Uri[];
   getWorkspaceProjectDiscovery(
-    workspaceFolder: Uri,
+    workspaceFolderUris: readonly Uri[],
     token?: CancellationToken,
   ): Promise<WorkspaceProjectDiscoveryResult>;
   logger: AnalysisLogger;
@@ -176,7 +170,7 @@ async function runWorkspaceBody(args: RunWorkspaceAnalysisSessionArgs): Promise<
   let projectResults: ProjectResult[] = [];
   let resolutionIssues: AnalysisResolutionIssue[] = [];
   let projectWarnings: ProjectAnalysisWarning[] = [];
-  let workspaceFolderUri: Uri | undefined;
+  let workspaceFolderUris: readonly Uri[] = [];
   let cancelled = false;
 
   await args.runWithProgress(async (progress, token) => {
@@ -200,16 +194,16 @@ async function runWorkspaceBody(args: RunWorkspaceAnalysisSessionArgs): Promise<
       );
     }
 
-    const wsFolder = dependencies.getPrimaryWorkspaceFolder();
-    if (!wsFolder) {
+    workspaceFolderUris = dependencies.getWorkspaceFolderUris();
+    const primaryWorkspaceUri = workspaceFolderUris[0];
+    if (!primaryWorkspaceUri) {
       dependencies.logger.error('No workspace folder found.');
       throw new Error(l10n.t('No workspace folder found.'));
     }
-    workspaceFolderUri = wsFolder.uri;
 
     let discovery: WorkspaceProjectDiscoveryResult;
     try {
-      discovery = await dependencies.getWorkspaceProjectDiscovery(wsFolder.uri, token);
+      discovery = await dependencies.getWorkspaceProjectDiscovery(workspaceFolderUris, token);
     } catch (error) {
       if (token.isCancellationRequested) {
         cancelled = true;
@@ -228,7 +222,7 @@ async function runWorkspaceBody(args: RunWorkspaceAnalysisSessionArgs): Promise<
 
     const res = await dependencies.analyzeWorkspaceFromProjectsDetailed(
       args.config,
-      wsFolder.uri,
+      primaryWorkspaceUri,
       discovery.projectUris,
       {
         onStart: (selectionIndex, { uri, current, total }) => {
@@ -263,11 +257,11 @@ async function runWorkspaceBody(args: RunWorkspaceAnalysisSessionArgs): Promise<
     args.tree.showWorkspaceCancelled();
     return;
   }
-  if (!workspaceFolderUri) {
+  if (workspaceFolderUris.length === 0) {
     throw new Error(l10n.t('No workspace folder found.'));
   }
 
-  args.tree.showWorkspaceResults(projectResults, workspaceFolderUri);
+  args.tree.showWorkspaceResults(projectResults, workspaceFolderUris);
   // One incomplete run protects all previous diagnostics for the same project URI.
   const incompleteProjectUris = new Set(
     projectResults

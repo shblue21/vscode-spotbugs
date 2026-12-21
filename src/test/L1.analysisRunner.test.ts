@@ -466,6 +466,7 @@ describe('analysisRunner', () => {
   it('opens workspace progress with the current options and forwards token/progress', async () => {
     const vscode = installVscodeMock();
     const workspaceUri = vscode.Uri.file('/workspace');
+    const otherUri = vscode.Uri.file('/other');
     const progress = { report: () => undefined };
     let cancellationRegistrationDisposed = false;
     let cancelProgress: () => void = () => undefined;
@@ -499,10 +500,8 @@ describe('analysisRunner', () => {
       } as any,
       workspace: {
         workspaceFolders: [
-          {
-            name: 'workspace',
-            uri: workspaceUri as any,
-          },
+          { name: 'workspace', uri: workspaceUri },
+          { name: 'other', uri: otherUri },
         ],
       } as any,
     });
@@ -530,16 +529,16 @@ describe('analysisRunner', () => {
       await args.runWithProgress(async (progressArg, tokenArg) => {
         progressTokens.push(progressArg, tokenArg);
         const deps = args.dependencies;
-        const folder = deps.getPrimaryWorkspaceFolder();
-        assert.strictEqual(folder?.uri.toString(), workspaceUri.toString());
+        const folderUris = deps.getWorkspaceFolderUris();
+        assert.deepStrictEqual(folderUris, [workspaceUri, otherUri]);
         assert.deepStrictEqual(
-          await deps.getWorkspaceProjectDiscovery(folder!.uri, tokenArg),
+          await deps.getWorkspaceProjectDiscovery(folderUris, tokenArg),
           discovered,
         );
         assert.deepStrictEqual(
           await deps.analyzeWorkspaceFromProjectsDetailed(
             args.config,
-            folder!.uri,
+            folderUris[0],
             discovered.projectUris,
             notify,
             tokenArg,
@@ -598,7 +597,7 @@ describe('analysisRunner', () => {
       assert.strictEqual(leaseCancelCalls, 1);
       assert.strictEqual(cancellationRegistrationDisposed, true);
       assert.deepStrictEqual(serviceCalls, [
-        ['discover', workspaceUri, leaseToken],
+        ['discover', [workspaceUri, otherUri], leaseToken],
         ['analyze', config, workspaceUri, discovered.projectUris, notify, leaseToken],
       ]);
       for (const call of serviceCalls) assert.strictEqual(call.at(-1), leaseToken);
