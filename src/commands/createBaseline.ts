@@ -3,6 +3,7 @@ import * as path from 'path';
 import { SpotBugsCommands } from '../constants/commands';
 import { SETTINGS_SECTION, settingKeys } from '../constants/settings';
 import { absolutePathKey } from '../workspace/pathIdentity';
+import { getWorkspaceFolderUris } from '../workspace/workspaceRoots';
 import { planBaselineFiles, writeBaselineFiles } from '../services/baselineManager';
 import type { SpotBugsTreeDataProvider } from '../ui/spotbugsTreeDataProvider';
 
@@ -19,20 +20,22 @@ export async function createBaseline(provider: SpotBugsTreeDataProvider): Promis
   baselineCreationInFlight = true;
   let saved: { findingCount: number; filePaths: string[] };
   try {
-    const [workspaceFolder, ...otherWorkspaceFolders] = workspace.workspaceFolders ?? [];
-    if (!workspaceFolder || otherWorkspaceFolders.length > 0) {
+    const currentFolderUris = getWorkspaceFolderUris();
+    if (currentFolderUris.length !== 1) {
       await window.showInformationMessage(
         l10n.t('SpotBugs baseline creation requires a single-folder workspace.'),
       );
       return;
     }
 
+    const workspaceUri = currentFolderUris[0];
     const runs = provider.getReportRuns();
     const findings = runs.flatMap((run) => run.findings);
     const resultScope = provider.getResultScope();
     if (
       resultScope?.kind !== 'workspace' ||
-      resultScope.workspaceFolder.toString() !== workspaceFolder.uri.toString() ||
+      resultScope.workspaceFolderUris.length !== 1 ||
+      resultScope.workspaceFolderUris[0].toString() !== workspaceUri.toString() ||
       findings.length === 0 ||
       runs.some((run) => run.analysisStatus || !run.baselineXml?.trim())
     ) {
@@ -44,7 +47,7 @@ export async function createBaseline(provider: SpotBugsTreeDataProvider): Promis
       return;
     }
 
-    const workspaceRoot = workspaceFolder.uri.fsPath;
+    const workspaceRoot = workspaceUri.fsPath;
     let filePaths: string[];
     try {
       const plans = await planBaselineFiles(
@@ -54,8 +57,8 @@ export async function createBaseline(provider: SpotBugsTreeDataProvider): Promis
           .filter(
             (document) =>
               document.isDirty &&
-              document.uri.scheme === workspaceFolder.uri.scheme &&
-              document.uri.authority === workspaceFolder.uri.authority,
+              document.uri.scheme === workspaceUri.scheme &&
+              document.uri.authority === workspaceUri.authority,
           )
           .map((document) => document.uri.fsPath),
       );

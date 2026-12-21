@@ -48,7 +48,7 @@ interface WorkspaceAnalysisSessionTree {
   markProjectRunning(selectionIndex: number): void;
   updateProjectResult(selectionIndex: number, result: ProjectResult): void;
   showWorkspaceCancelled(): void;
-  showWorkspaceResults(projectResults: ProjectResult[], workspaceFolder: Uri): void;
+  showWorkspaceResults(projectResults: ProjectResult[], workspaceFolderUris: readonly Uri[]): void;
 }
 
 interface AnalysisSessionDiagnostics {
@@ -170,7 +170,7 @@ async function runWorkspaceBody(args: RunWorkspaceAnalysisSessionArgs): Promise<
   let projectResults: ProjectResult[] = [];
   let resolutionIssues: AnalysisResolutionIssue[] = [];
   let projectWarnings: ProjectAnalysisWarning[] = [];
-  let workspaceFolderUri: Uri | undefined;
+  let workspaceFolderUris: readonly Uri[] = [];
   let cancelled = false;
 
   await args.runWithProgress(async (progress, token) => {
@@ -194,9 +194,9 @@ async function runWorkspaceBody(args: RunWorkspaceAnalysisSessionArgs): Promise<
       );
     }
 
-    const workspaceFolderUris = dependencies.getWorkspaceFolderUris();
-    workspaceFolderUri = workspaceFolderUris[0];
-    if (!workspaceFolderUri) {
+    workspaceFolderUris = dependencies.getWorkspaceFolderUris();
+    const primaryWorkspaceUri = workspaceFolderUris[0];
+    if (!primaryWorkspaceUri) {
       dependencies.logger.error('No workspace folder found.');
       throw new Error(l10n.t('No workspace folder found.'));
     }
@@ -222,7 +222,7 @@ async function runWorkspaceBody(args: RunWorkspaceAnalysisSessionArgs): Promise<
 
     const res = await dependencies.analyzeWorkspaceFromProjectsDetailed(
       args.config,
-      workspaceFolderUri,
+      primaryWorkspaceUri,
       discovery.projectUris,
       {
         onStart: (selectionIndex, { uri, current, total }) => {
@@ -257,11 +257,11 @@ async function runWorkspaceBody(args: RunWorkspaceAnalysisSessionArgs): Promise<
     args.tree.showWorkspaceCancelled();
     return;
   }
-  if (!workspaceFolderUri) {
+  if (workspaceFolderUris.length === 0) {
     throw new Error(l10n.t('No workspace folder found.'));
   }
 
-  args.tree.showWorkspaceResults(projectResults, workspaceFolderUri);
+  args.tree.showWorkspaceResults(projectResults, workspaceFolderUris);
   // One incomplete run protects all previous diagnostics for the same project URI.
   const incompleteProjectUris = new Set(
     projectResults

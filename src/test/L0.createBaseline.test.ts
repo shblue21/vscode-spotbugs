@@ -84,7 +84,7 @@ describe('create baseline command', () => {
     assert.strictEqual(await fs.promises.readFile(conflictingPath, 'utf8'), 'user file');
   });
 
-  it('does not create a file when cancelled or results are unavailable', async () => {
+  it('skips baseline creation on cancellation, incomplete results or workspace mismatch', async () => {
     let confirmationCount = 0;
     vscode.window.showWarningMessage = async () => {
       confirmationCount += 1;
@@ -93,19 +93,13 @@ describe('create baseline command', () => {
     await createBaseline(readyProvider());
     assert.strictEqual(confirmationCount, 1);
     confirmationCount = 0;
+    const currentUri = vscode.workspace.workspaceFolders[0].uri as unknown as Uri;
+    const otherFolder = { name: 'other', uri: vscode.Uri.file('/other-workspace') };
+    const otherUri = otherFolder.uri as unknown as Uri;
     for (const provider of [
-      readyProvider({
-        scope: {
-          kind: 'workspace',
-          workspaceFolder: vscode.Uri.file('/other-workspace') as unknown as Uri,
-        },
-      }),
-      readyProvider({
-        scope: {
-          kind: 'resource',
-          resource: vscode.Uri.file(workspaceRoot) as unknown as Uri,
-        },
-      }),
+      readyProvider({ scope: { kind: 'workspace', workspaceFolderUris: [currentUri, otherUri] } }),
+      readyProvider({ scope: { kind: 'workspace', workspaceFolderUris: [otherUri] } }),
+      readyProvider({ scope: { kind: 'resource', resource: currentUri } }),
       readyProvider({
         scope: { kind: 'imported', reportUri: vscode.Uri.file('/ci.xml') as unknown as Uri },
       }),
@@ -116,6 +110,10 @@ describe('create baseline command', () => {
     ]) {
       await createBaseline(provider);
     }
+    assert.strictEqual(confirmationCount, 0);
+
+    vscode.workspace.workspaceFolders = [...vscode.workspace.workspaceFolders, otherFolder];
+    await createBaseline(readyProvider());
     assert.strictEqual(confirmationCount, 0);
     await assert.rejects(fs.promises.access(path.join(workspaceRoot, 'spotbugs-baseline.xml')));
   });
@@ -133,7 +131,7 @@ function readyProvider(
     getResultScope: () =>
       overrides.scope ?? {
         kind: 'workspace',
-        workspaceFolder: vscode.Uri.file(workspaceRoot) as unknown as Uri,
+        workspaceFolderUris: [vscode.Uri.file(workspaceRoot) as unknown as Uri],
       },
     getReportRuns: () => overrides.runs ?? [{ ...baseRun, findings }],
   } as SpotBugsTreeDataProvider;

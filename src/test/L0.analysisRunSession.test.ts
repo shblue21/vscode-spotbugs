@@ -414,7 +414,7 @@ function createWorkspaceHarness(overrides: Partial<AnalysisSessionDependencies> 
   const progressMessages: string[] = [];
   const workspaceResults: ProjectResult[][] = [];
   const partialUpdates: ProjectResult[][] = [];
-  const workspaceResultUris: string[] = [];
+  const workspaceResultUris: string[][] = [];
   const token = { isCancellationRequested: false } as any;
   const dependencies = {
     ...createBaseDependencies(vscode),
@@ -451,9 +451,9 @@ function createWorkspaceHarness(overrides: Partial<AnalysisSessionDependencies> 
         updateProjectResult: (index, result) =>
           calls.push(`result:${index}:${result.error ?? result.findings.length}`),
         showWorkspaceCancelled: () => calls.push('cancelled'),
-        showWorkspaceResults: (projectResults: ProjectResult[], workspaceFolder: Uri) => {
+        showWorkspaceResults: (projectResults, folderUris) => {
           workspaceResults.push(projectResults);
-          workspaceResultUris.push(workspaceFolder.toString());
+          workspaceResultUris.push(folderUris.map((uri) => uri.toString()));
           calls.push(`workspaceResults:${projectResults.length}`);
         },
       },
@@ -547,7 +547,7 @@ describe('analysisRunSession workspace analysis', () => {
       'replaceAll:1',
     ]);
     assert.deepStrictEqual(harness.infos, ['SpotBugs: Workspace analysis completed. Findings: 1.']);
-    assert.deepStrictEqual(harness.workspaceResultUris, ['file:///workspace']);
+    assert.deepStrictEqual(harness.workspaceResultUris, [['file:///workspace']]);
   });
 
   it('ignores stale workspace callbacks and final state after invalidation', async () => {
@@ -667,19 +667,24 @@ describe('analysisRunSession workspace analysis', () => {
     ]);
   });
 
-  it('passes workspace request inputs and progress token to backend analysis', async () => {
+  it('preserves the original workspace folders while forwarding analysis inputs and the progress token', async () => {
     const vscode = installVscodeMock();
-    const folders = [vscode.Uri.file('/workspace'), vscode.Uri.file('/other')] as unknown as Uri[];
-    let discoveredFolders: readonly Uri[] | undefined;
+    const initialFolderUris = [
+      vscode.Uri.file('/workspace'),
+      vscode.Uri.file('/other'),
+    ] as unknown as readonly Uri[];
+    let currentFolderUris = initialFolderUris;
+    let discoveryInput: readonly Uri[] | undefined;
     const projectUris = ['file:///workspace/project-a'];
     let receivedConfig: unknown;
     let receivedWorkspace: unknown;
     let receivedProjectUris: unknown;
     let receivedToken: unknown;
     const harness = createWorkspaceHarness({
-      getWorkspaceFolderUris: () => folders,
+      getWorkspaceFolderUris: () => currentFolderUris,
       getWorkspaceProjectDiscovery: async (uris) => {
-        discoveredFolders = uris;
+        discoveryInput = uris;
+        currentFolderUris = [initialFolderUris[0]];
         return { projectUris, issues: [] };
       },
       analyzeWorkspaceFromProjectsDetailed: async (
@@ -705,9 +710,11 @@ describe('analysisRunSession workspace analysis', () => {
     await runWorkspaceAnalysisSession(harness.args);
 
     assert.strictEqual(receivedConfig, harness.args.config);
-    assert.deepStrictEqual(discoveredFolders, folders);
-    assert.strictEqual(receivedWorkspace, folders[0]);
-    assert.deepStrictEqual(harness.workspaceResultUris, [folders[0].toString()]);
+    assert.deepStrictEqual(discoveryInput, initialFolderUris);
+    assert.strictEqual(receivedWorkspace, initialFolderUris[0]);
+    assert.deepStrictEqual(harness.workspaceResultUris, [
+      initialFolderUris.map((uri) => uri.toString()),
+    ]);
     assert.strictEqual(receivedProjectUris, projectUris);
     assert.strictEqual(receivedToken, harness.token);
   });
