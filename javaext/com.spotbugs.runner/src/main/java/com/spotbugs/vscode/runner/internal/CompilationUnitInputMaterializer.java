@@ -8,6 +8,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.CancellationException;
 
@@ -58,6 +59,16 @@ final class CompilationUnitInputMaterializer {
     static ICompilationUnit findUniqueUnit(Path source, Path outputDir, boolean requireBuildState,
             IProgressMonitor monitor)
             throws JavaModelException, IOException {
+        return lookup(source, Objects.requireNonNull(outputDir), requireBuildState, monitor);
+    }
+
+    static ICompilationUnit findUniqueSourceUnit(Path source, IProgressMonitor monitor)
+            throws JavaModelException, IOException {
+        return lookup(source, null, false, monitor);
+    }
+
+    private static ICompilationUnit lookup(Path source, Path requiredOutput, boolean requireBuildState,
+            IProgressMonitor monitor) throws JavaModelException, IOException {
         IWorkspaceRoot workspace = ResourcesPlugin.getWorkspace().getRoot();
         ICompilationUnit match = null;
         for (IFile file : workspace.findFilesForLocationURI(source.toUri())) {
@@ -70,11 +81,13 @@ final class CompilationUnitInputMaterializer {
                 continue;
             }
 
-            IPath output = owner.getOutputLocation();
-            IResource outputResource = workspace.findMember(output != null ? output : project.getOutputLocation());
-            IPath outputLocation = outputResource == null ? null : outputResource.getLocation();
-            if (outputLocation == null || !Files.isSameFile(outputDir, outputLocation.toFile().toPath())) {
-                continue;
+            if (requiredOutput != null) {
+                IPath output = owner.getOutputLocation();
+                IResource outputResource = workspace.findMember(output != null ? output : project.getOutputLocation());
+                IPath outputLocation = outputResource == null ? null : outputResource.getLocation();
+                if (outputLocation == null || !Files.isSameFile(requiredOutput, outputLocation.toFile().toPath())) {
+                    continue;
+                }
             }
 
             ICompilationUnit unit = JavaCore.createCompilationUnitFrom(file);
