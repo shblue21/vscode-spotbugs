@@ -3,6 +3,9 @@ import { SpotBugsTreeDataProvider } from '../ui/spotbugsTreeDataProvider';
 import { buildNativeSarifLog } from '../services/nativeSarifExporter';
 import { Logger } from '../core/logger';
 import * as path from 'path';
+import type { AnalysisReportRun } from '../model/analysisReport';
+import type { AnalysisResultScope } from '../model/analysisResultScope';
+import { findContainingRoot, samePath } from '../workspace/pathIdentity';
 import { resolveSpotBugsSelection } from '../ui/selection';
 import { buildSpotBugsHtmlReport, scopeAnalysisReportRuns } from '../services/htmlExporter';
 
@@ -10,7 +13,8 @@ export async function exportSarifReport(
   provider: SpotBugsTreeDataProvider,
   element: unknown,
 ): Promise<void> {
-  if (provider.getResultScope()?.kind === 'imported') {
+  const scope = provider.getResultScope();
+  if (scope?.kind === 'imported') {
     await window.showInformationMessage(
       l10n.t('SARIF export is unavailable for imported XML reports.'),
     );
@@ -42,10 +46,13 @@ export async function exportSarifReport(
     return;
   }
 
-  const fileName = buildDefaultReportFileName('sarif');
-  const defaultUri = createDefaultSaveUri(fileName);
+  // Scope the save location only. Native SARIF needs the original finding indices.
+  const selectedRuns =
+    scope?.kind === 'workspace'
+      ? scopeAnalysisReportRuns(reportRuns, findings, element === undefined)
+      : reportRuns;
   const saveUri = await window.showSaveDialog({
-    defaultUri,
+    defaultUri: createDefaultSaveUri('sarif', scope, selectedRuns),
     filters: { sarif: ['sarif', 'json'] },
     saveLabel: l10n.t('Export SARIF'),
   });
@@ -76,28 +83,24 @@ export async function exportHtmlReport(
   element: unknown,
 ): Promise<void> {
   const findings = resolveSpotBugsSelection(provider, element);
-  const cachedFindings = provider.getCachedFindings();
   const reportRuns = provider.getReportRuns();
-  let selectedRuns = scopeAnalysisReportRuns(reportRuns, findings, element === undefined);
+  const selectedRuns =
+    findings.length === 0
+      ? reportRuns
+      : scopeAnalysisReportRuns(reportRuns, findings, element === undefined);
 
   if (findings.length === 0) {
-    if (cachedFindings.length > 0 || !reportRuns.some((run) => !run.analysisStatus)) {
+    if (provider.getCachedFindings().length > 0 || !reportRuns.some((run) => !run.analysisStatus)) {
       await window.showInformationMessage(l10n.t('No SpotBugs findings available to export.'));
       return;
     }
-    selectedRuns = reportRuns;
   } else if (selectedRuns.length === 0) {
-    selectedRuns = [
-      {
-        projectUri: workspace.workspaceFolders?.[0]?.uri.toString() ?? 'workspace',
-        findings,
-      },
-    ];
+    await window.showInformationMessage(l10n.t('No SpotBugs findings available to export.'));
+    return;
   }
 
-  const fileName = buildDefaultReportFileName('html');
   const saveUri = await window.showSaveDialog({
-    defaultUri: createDefaultSaveUri(fileName),
+    defaultUri: createDefaultSaveUri('html', provider.getResultScope(), selectedRuns),
     filters: { html: ['html', 'htm'] },
     saveLabel: l10n.t('Export HTML'),
   });
@@ -121,26 +124,67 @@ export async function exportHtmlReport(
   }
 }
 
-function buildDefaultReportFileName(extension: 'sarif' | 'html'): string {
-  const workspaceName = getWorkspaceName();
+function resolveReportFolder(
+  scope: AnalysisResultScope | undefined,
+  runs: readonly AnalysisReportRun[],
+): Uri | undefined {
+  if (!scope) return undefined;
+  const folders = workspace.workspaceFolders;
+  const directlyOpenedFolder =
+    folders?.length === 1 && !workspace.workspaceFile ? folders[0].uri : undefined;
+  if (scope.kind !== 'workspace') {
+    const resource = scope.kind === 'resource' ? scope.resource : scope.reportUri;
+    return workspace.getWorkspaceFolder(resource)?.uri ?? directlyOpenedFolder;
+  }
+
+  // JDT may resolve a symlink while VS Code retains the folder the user opened.
+  if (
+    directlyOpenedFolder &&
+    scope.workspaceFolderUris.length === 1 &&
+    scope.workspaceFolderUris[0].toString() === directlyOpenedFolder.toString()
+  ) {
+    return directlyOpenedFolder;
+  }
+
+  const originalRoots = scope.workspaceFolderUris
+    .filter((uri) => uri.scheme === 'file')
+    .map((uri) => uri.fsPath);
+  let commonFolder: Uri | undefined;
+  for (const run of runs) {
+    const project = Uri.parse(run.projectUri);
+    if (project.scheme !== 'file') return undefined;
+    const currentFolder = workspace.getWorkspaceFolder(project)?.uri;
+    if (!currentFolder) return undefined;
+
+    // Adding or removing a nested folder can change which root owns this project.
+    const originalRoot = findContainingRoot(project.fsPath, originalRoots);
+    if (!originalRoot || !samePath(originalRoot, currentFolder.fsPath)) return undefined;
+    if (commonFolder && !samePath(commonFolder.fsPath, currentFolder.fsPath)) return undefined;
+    commonFolder = currentFolder;
+  }
+  return commonFolder;
+}
+
+function createDefaultSaveUri(
+  extension: 'sarif' | 'html',
+  scope: AnalysisResultScope | undefined,
+  runs: readonly AnalysisReportRun[],
+): Uri | undefined {
+  const folder = resolveReportFolder(scope, runs);
+  if (folder) {
+    return Uri.joinPath(
+      folder,
+      buildDefaultReportFileName(path.basename(folder.fsPath), extension),
+    );
+  }
+
+  const workspaceFile = workspace.workspaceFile;
+  if (workspaceFile?.scheme !== 'file') return undefined;
+  const name = path.parse(workspaceFile.fsPath).name;
+  return Uri.joinPath(workspaceFile, '..', buildDefaultReportFileName(name, extension));
+}
+
+function buildDefaultReportFileName(name: string, extension: 'sarif' | 'html'): string {
   const timestamp = new Date().toISOString().replace(/[:]/g, '-').replace('T', '_').split('.')[0];
-  return `spotbugs-report-${workspaceName}-${timestamp}.${extension}`;
-}
-
-function createDefaultSaveUri(fileName: string): Uri | undefined {
-  const folder = workspace.workspaceFolders?.[0];
-  if (!folder) {
-    return undefined;
-  }
-  const filePath = path.join(folder.uri.fsPath, fileName);
-  return Uri.file(filePath);
-}
-
-function getWorkspaceName(): string {
-  const folder = workspace.workspaceFolders?.[0];
-  if (!folder) {
-    return 'workspace';
-  }
-  const fsPath = folder.uri.fsPath;
-  return path.basename(fsPath) || 'workspace';
+  return `spotbugs-report-${name || 'workspace'}-${timestamp}.${extension}`;
 }

@@ -23,6 +23,7 @@ import {
 } from './outputResolver';
 import { containsMatchingFile } from './fileTraversal';
 import {
+  findContainingRoot,
   isPathInsideOrEqual,
   pathComparisonKey,
   pathsOverlap,
@@ -405,7 +406,7 @@ export function createTargetResolver(overrides: Partial<TargetResolverDeps> = {}
     if (isDirectoryTarget || isArchive) {
       projectRoots = await deps.getJavaProjectRoots(token);
       const uniqueProjectRoots = uniquePaths(projectRoots ?? []);
-      owningProjectRoot = findOwningProjectRoot(targetPath, uniqueProjectRoots);
+      owningProjectRoot = findContainingRoot(targetPath, uniqueProjectRoots);
       const containsAnotherProject =
         isDirectoryTarget &&
         uniqueProjectRoots.some(
@@ -565,7 +566,7 @@ export function createTargetResolver(overrides: Partial<TargetResolverDeps> = {}
         owningProjectRoot = returnedProjectRootPath;
       } else {
         projectRoots = await deps.getJavaProjectRoots(token);
-        owningProjectRoot = findOwningProjectRoot(targetPath, projectRoots ?? []);
+        owningProjectRoot = findContainingRoot(targetPath, projectRoots ?? []);
       }
     }
     if (isBytecodeDirectory || isClassFile) {
@@ -1305,12 +1306,6 @@ function deriveMarkerRelativeJavaSourceDirectoryPath(sourceDir: string): string 
     return '';
   }
   return undefined;
-}
-
-function findOwningProjectRoot(targetPath: string, roots: readonly string[]): string | undefined {
-  return roots
-    .filter((root) => isPathInsideOrEqual(root, targetPath))
-    .sort((left, right) => pathComparisonKey(right).length - pathComparisonKey(left).length)[0];
 }
 
 function isArchivePath(targetPath: string): boolean {

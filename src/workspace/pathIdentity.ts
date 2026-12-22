@@ -14,6 +14,15 @@ export function isPathInsideOrEqual(parentPath: string, candidatePath: string): 
   );
 }
 
+export function findContainingRoot(
+  targetPath: string,
+  roots: readonly string[],
+): string | undefined {
+  return roots
+    .filter((root) => isPathInsideOrEqual(root, targetPath))
+    .sort((left, right) => pathComparisonKey(right).length - pathComparisonKey(left).length)[0];
+}
+
 export function pathsOverlap(left: string, right: string): boolean {
   return isPathInsideOrEqual(left, right) || isPathInsideOrEqual(right, left);
 }
