@@ -221,6 +221,7 @@
   "SpotBugs: Workspace analysis completed - No issues found.": "SpotBugs: 워크스페이스 분석 완료 - 문제가 없습니다.",
   "SpotBugs: Workspace analysis completed. Findings: {0}.": "SpotBugs: 워크스페이스 분석 완료 - Finding {0}개를 찾았습니다.",
   "Projects with warnings: {0}. See the SpotBugs output for details.": "프로젝트 {0}개에서 경고가 보고되었습니다. 자세한 내용은 SpotBugs 출력 창을 확인하세요.",
+  "Earlier diagnostics remain in Problems. Reanalyze the original files, folders, or artifacts to refresh them.": "문제 패널에 이전 진단이 남아 있습니다. 원래 분석한 파일, 폴더 또는 아티팩트를 다시 분석하세요.",
   "SpotBugs analysis failed: {0}": "SpotBugs 분석에 실패했습니다: {0}",
   "SpotBugs analysis completed with warnings: {0}": "SpotBugs 분석이 경고와 함께 완료되었습니다: {0}",
   "SpotBugs: No compiled classes found (target-resolution roots unavailable). Make sure the target is inside a Java project and build the workspace.": "SpotBugs: 기준 경로를 확인할 수 없어 컴파일된 클래스를 찾지 못했습니다. 대상이 Java 프로젝트 안에 있는지 확인하고 워크스페이스를 빌드하세요.",

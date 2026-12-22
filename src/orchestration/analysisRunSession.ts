@@ -56,6 +56,7 @@ interface AnalysisSessionDiagnostics {
   replaceForScope(scope: DiagnosticUpdateScope, findings: Finding[]): void;
   replaceAll(projects: ProjectResult[]): void;
   replaceProjects(projects: ProjectResult[]): void;
+  hasStandaloneDiagnosticsForEditedFiles(): boolean;
 }
 
 export interface AnalysisSessionDependencies {
@@ -271,11 +272,13 @@ async function runWorkspaceBody(args: RunWorkspaceAnalysisSessionArgs): Promise<
   const completeProjects = projectResults.filter(
     (result) => !projectFailureStatus(result) && !incompleteProjectUris.has(result.projectUri),
   );
+  let hasRetainedStandaloneDiagnostics = false;
   if (completeProjects.length > 0) {
     if (completeProjects.length === projectResults.length) {
       args.diagnostics.replaceAll(projectResults);
     } else {
       args.diagnostics.replaceProjects(completeProjects);
+      hasRetainedStandaloneDiagnostics = args.diagnostics.hasStandaloneDiagnosticsForEditedFiles();
     }
   }
 
@@ -284,8 +287,7 @@ async function runWorkspaceBody(args: RunWorkspaceAnalysisSessionArgs): Promise<
     buildWorkspaceCompletionNotices(
       projectResults,
       projectResults.reduce((total, project) => total + project.findings.length, 0),
-      resolutionIssues,
-      projectWarnings,
+      { resolutionIssues, projectWarnings, hasRetainedStandaloneDiagnostics },
     ),
   );
 }

@@ -7,6 +7,9 @@ installVscodeMock();
 const { buildWorkspaceCompletionNotices } =
   require('../orchestration/workspaceSummary') as typeof import('../orchestration/workspaceSummary');
 
+const retainedDiagnosticsMessage =
+  'Earlier diagnostics remain in Problems. Reanalyze the original files, folders, or artifacts to refresh them.';
+
 function makeProjectResult(overrides: Partial<ProjectResult> = {}): ProjectResult {
   return {
     projectUri: 'file:///workspace/project',
@@ -35,13 +38,11 @@ describe('workspaceSummary', () => {
   });
 
   it('keeps skip warnings plus success summary when only skipped and successful projects exist', () => {
-    const notices = buildWorkspaceCompletionNotices(
-      [
-        makeProjectResult({ findings: [{ patternId: 'X', location: {} }] }),
-        makeProjectResult({ error: 'no compiled classes', errorCode: NO_CLASS_TARGETS_CODE }),
-      ],
-      1,
-    );
+    const projects = [
+      makeProjectResult({ findings: [{ patternId: 'X', location: {} }] }),
+      makeProjectResult({ error: 'no compiled classes', errorCode: NO_CLASS_TARGETS_CODE }),
+    ];
+    const notices = buildWorkspaceCompletionNotices(projects, 1);
 
     assert.deepStrictEqual(notices, [
       {
@@ -54,6 +55,14 @@ describe('workspaceSummary', () => {
         message: 'SpotBugs: Workspace analysis completed. Findings: 1.',
       },
     ]);
+
+    assert.deepStrictEqual(
+      buildWorkspaceCompletionNotices(projects, 1, { hasRetainedStandaloneDiagnostics: true }),
+      [
+        notices[0],
+        { level: 'info', message: `${notices[1].message} ${retainedDiagnosticsMessage}` },
+      ],
+    );
   });
 
   it('limits the zero-finding summary to analyzed projects when another project was skipped', () => {
@@ -62,7 +71,8 @@ describe('workspaceSummary', () => {
       makeProjectResult({ error: 'no compiled classes', errorCode: NO_CLASS_TARGETS_CODE }),
     ];
 
-    assert.deepStrictEqual(buildWorkspaceCompletionNotices(projects, 0), [
+    const notices = buildWorkspaceCompletionNotices(projects, 0);
+    assert.deepStrictEqual(notices, [
       {
         level: 'warn',
         message:
@@ -73,6 +83,14 @@ describe('workspaceSummary', () => {
         message: 'SpotBugs: Workspace analysis completed - No issues found in analyzed projects.',
       },
     ]);
+
+    assert.deepStrictEqual(
+      buildWorkspaceCompletionNotices(projects, 0, { hasRetainedStandaloneDiagnostics: true }),
+      [
+        notices[0],
+        { level: 'info', message: `${notices[1].message} ${retainedDiagnosticsMessage}` },
+      ],
+    );
   });
 
   it('keeps partial-success summaries with and without Java LS notices', () => {
@@ -89,15 +107,17 @@ describe('workspaceSummary', () => {
     ];
     assert.deepStrictEqual(buildWorkspaceCompletionNotices(makeProjects(), 1), expectedSummary);
     assert.deepStrictEqual(
-      buildWorkspaceCompletionNotices(makeProjects(), 1, [
-        {
-          code: 'JAVA_LS_REQUEST_FAILED',
-          level: 'warn',
-          source: 'java-ls',
-          phase: 'get-classpaths',
-          message: 'Java LS classpath lookup failed.',
-        },
-      ]),
+      buildWorkspaceCompletionNotices(makeProjects(), 1, {
+        resolutionIssues: [
+          {
+            code: 'JAVA_LS_REQUEST_FAILED',
+            level: 'warn',
+            source: 'java-ls',
+            phase: 'get-classpaths',
+            message: 'Java LS classpath lookup failed.',
+          },
+        ],
+      }),
       [
         ...expectedSummary,
         {
@@ -142,22 +162,24 @@ describe('workspaceSummary', () => {
     ];
     assert.deepStrictEqual(buildWorkspaceCompletionNotices(makeProjects(), 0), expectedSummary);
     assert.deepStrictEqual(
-      buildWorkspaceCompletionNotices(makeProjects(), 0, [
-        {
-          code: 'JAVA_LS_REQUEST_FAILED',
-          level: 'warn',
-          source: 'java-ls',
-          phase: 'get-classpaths',
-          message: 'Java LS classpath lookup failed.',
-        },
-        {
-          code: 'JAVA_LS_NO_RESULT',
-          level: 'warn',
-          source: 'java-ls',
-          phase: 'get-classpaths',
-          message: 'Java LS classpath lookup returned no usable result.',
-        },
-      ]),
+      buildWorkspaceCompletionNotices(makeProjects(), 0, {
+        resolutionIssues: [
+          {
+            code: 'JAVA_LS_REQUEST_FAILED',
+            level: 'warn',
+            source: 'java-ls',
+            phase: 'get-classpaths',
+            message: 'Java LS classpath lookup failed.',
+          },
+          {
+            code: 'JAVA_LS_NO_RESULT',
+            level: 'warn',
+            source: 'java-ls',
+            phase: 'get-classpaths',
+            message: 'Java LS classpath lookup returned no usable result.',
+          },
+        ],
+      }),
       expectedSummary,
     );
   });
@@ -181,20 +203,16 @@ describe('workspaceSummary', () => {
       'SpotBugs: Workspace analysis completed - No findings reported.',
     );
 
-    const notices = buildWorkspaceCompletionNotices(
-      [project],
-      0,
-      [],
-      [
-        {
-          projectUri: project.projectUri,
-          warning: {
-            code: 'ANALYSIS_INCOMPLETE',
-            message: 'Some checks may have been skipped.',
-          },
+    const projectWarnings = [
+      {
+        projectUri: project.projectUri,
+        warning: {
+          code: 'ANALYSIS_INCOMPLETE',
+          message: 'Some checks may have been skipped.',
         },
-      ],
-    );
+      },
+    ];
+    const notices = buildWorkspaceCompletionNotices([project], 0, { projectWarnings });
 
     assert.deepStrictEqual(notices, [
       {
@@ -203,25 +221,36 @@ describe('workspaceSummary', () => {
           'SpotBugs: Workspace analysis completed - No findings reported. Projects with warnings: 1. See the SpotBugs output for details.',
       },
     ]);
+
+    const complete = makeProjectResult({ projectUri: 'file:///workspace/other' });
+    assert.deepStrictEqual(
+      buildWorkspaceCompletionNotices([complete, project], 0, {
+        projectWarnings,
+        hasRetainedStandaloneDiagnostics: true,
+      }),
+      [{ level: 'warn', message: `${notices[0].message} ${retainedDiagnosticsMessage}` }],
+    );
   });
 
   it('appends translated resolution notices while suppressing generic workspace fallback notices', () => {
-    const notices = buildWorkspaceCompletionNotices([makeProjectResult()], 0, [
-      {
-        code: 'JAVA_LS_EMPTY_PROJECT_LIST',
-        level: 'info',
-        source: 'project-discovery',
-        phase: 'get-all-projects',
-        message: 'Java LS reported no Java projects.',
-      },
-      {
-        code: 'WORKSPACE_FALLBACK_USED',
-        level: 'info',
-        source: 'project-discovery',
-        phase: 'workspace-fallback',
-        message: 'Workspace-folder fallback was used for project discovery.',
-      },
-    ]);
+    const notices = buildWorkspaceCompletionNotices([makeProjectResult()], 0, {
+      resolutionIssues: [
+        {
+          code: 'JAVA_LS_EMPTY_PROJECT_LIST',
+          level: 'info',
+          source: 'project-discovery',
+          phase: 'get-all-projects',
+          message: 'Java LS reported no Java projects.',
+        },
+        {
+          code: 'WORKSPACE_FALLBACK_USED',
+          level: 'info',
+          source: 'project-discovery',
+          phase: 'workspace-fallback',
+          message: 'Workspace-folder fallback was used for project discovery.',
+        },
+      ],
+    });
 
     assert.deepStrictEqual(notices, [
       {
@@ -238,24 +267,26 @@ describe('workspaceSummary', () => {
   });
 
   it('dedupes repeated translated resolution notices in the final workspace summary', () => {
-    const notices = buildWorkspaceCompletionNotices([makeProjectResult()], 0, [
-      {
-        code: 'OUTPUT_FALLBACK_USED',
-        level: 'info',
-        source: 'target-resolution',
-        phase: 'output-fallback',
-        message:
-          'Output folder fallback was used because Java build output metadata was unavailable or unusable for the selected target.',
-      },
-      {
-        code: 'OUTPUT_FALLBACK_USED',
-        level: 'info',
-        source: 'target-resolution',
-        phase: 'output-fallback',
-        message:
-          'Output folder fallback was used because Java build output metadata was unavailable or unusable for the selected target.',
-      },
-    ]);
+    const notices = buildWorkspaceCompletionNotices([makeProjectResult()], 0, {
+      resolutionIssues: [
+        {
+          code: 'OUTPUT_FALLBACK_USED',
+          level: 'info',
+          source: 'target-resolution',
+          phase: 'output-fallback',
+          message:
+            'Output folder fallback was used because Java build output metadata was unavailable or unusable for the selected target.',
+        },
+        {
+          code: 'OUTPUT_FALLBACK_USED',
+          level: 'info',
+          source: 'target-resolution',
+          phase: 'output-fallback',
+          message:
+            'Output folder fallback was used because Java build output metadata was unavailable or unusable for the selected target.',
+        },
+      ],
+    });
 
     assert.deepStrictEqual(notices, [
       {

@@ -39,6 +39,7 @@ function createNoopDiagnostics() {
     replaceForScope: () => undefined,
     replaceAll: () => undefined,
     replaceProjects: () => undefined,
+    hasStandaloneDiagnosticsForEditedFiles: () => false,
   } as any;
 }
 

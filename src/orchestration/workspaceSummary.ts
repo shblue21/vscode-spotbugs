@@ -5,12 +5,22 @@ import { buildResolutionIssueNotices, dedupeNotices } from './analysisNotices';
 import { projectFailureStatus, type ProjectResult } from '../services/projectResult';
 import type { ProjectAnalysisWarning } from '../services/analysisService';
 
+interface WorkspaceNoticeOptions {
+  resolutionIssues?: AnalysisResolutionIssue[];
+  projectWarnings?: ProjectAnalysisWarning[];
+  hasRetainedStandaloneDiagnostics?: boolean;
+}
+
 export function buildWorkspaceCompletionNotices(
   projectResults: ProjectResult[],
   findingCount: number,
-  resolutionIssues: AnalysisResolutionIssue[] = [],
-  projectWarnings: ProjectAnalysisWarning[] = [],
+  options: WorkspaceNoticeOptions = {},
 ): AnalysisNotice[] {
+  const {
+    resolutionIssues = [],
+    projectWarnings = [],
+    hasRetainedStandaloneDiagnostics = false,
+  } = options;
   const skippedCount = projectResults.filter(
     (result) => projectFailureStatus(result) === 'skipped',
   ).length;
@@ -22,6 +32,12 @@ export function buildWorkspaceCompletionNotices(
     (projectResults.length > 0 && skippedCount === projectResults.length) ||
     (failedCount > 0 && succeededCount === 0);
   const projectWarningSentence = buildProjectWarningSentence(projectWarnings);
+  const retainedDiagnosticsSentence = hasRetainedStandaloneDiagnostics
+    ? ' ' +
+      l10n.t(
+        'Earlier diagnostics remain in Problems. Reanalyze the original files, folders, or artifacts to refresh them.',
+      )
+    : '';
   const hasIncompleteAnalysis = projectResults.some((result) => result.analysisIncomplete);
   const notices: AnalysisNotice[] = [];
 
@@ -63,7 +79,8 @@ export function buildWorkspaceCompletionNotices(
         message:
           l10n.t('SpotBugs: Analysis completed. Failed projects: {0}.', failedCount) +
           `${skippedSentence} ${successSummary}` +
-          projectWarningSentence,
+          projectWarningSentence +
+          retainedDiagnosticsSentence,
       });
     }
   } else {
@@ -90,7 +107,8 @@ export function buildWorkspaceCompletionNotices(
                 )
               : l10n.t('SpotBugs: Workspace analysis completed - No issues found.')
           : l10n.t('SpotBugs: Workspace analysis completed. Findings: {0}.', findingCount)) +
-        (skippedCount === 0 ? projectWarningSentence : ''),
+        (skippedCount === 0 ? projectWarningSentence : '') +
+        retainedDiagnosticsSentence,
     });
   }
 
