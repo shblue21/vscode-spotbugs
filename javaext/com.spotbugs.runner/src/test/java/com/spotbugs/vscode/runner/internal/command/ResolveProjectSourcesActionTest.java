@@ -5,7 +5,9 @@ import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
+import static org.junit.Assume.assumeNoException;
 
+import java.io.IOException;
 import java.lang.reflect.Proxy;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -117,8 +119,8 @@ public class ResolveProjectSourcesActionTest {
         ResolveProjectSourcesAction action = new ResolveProjectSourcesAction();
         ActionContext context = new ActionContext(null, null);
 
-        ProjectSources ambiguous = new ProjectSources(project, workspace, mainFirst, null);
-        ProjectSources unique = new ProjectSources(excluded, workspace, testFirst, null);
+        ProjectSources ambiguous = new ProjectSources(project, workspace, mainFirst, null, Path.of("/project"));
+        ProjectSources unique = new ProjectSources(excluded, workspace, testFirst, null, Path.of("/project"));
         for (boolean runtimeOnly : List.of(false, true)) {
             assertNull(action.findUniqueSource(List.of(ambiguous), path, runtimeOnly, context));
             assertNull(action.findUniqueSource(single(project, workspace, testFirst), path, runtimeOnly, context));
@@ -151,7 +153,7 @@ public class ResolveProjectSourcesActionTest {
     }
 
     private static List<ProjectSources> single(IJavaProject project, IWorkspaceRoot workspace, List<IPath> roots) {
-        return List.of(new ProjectSources(project, workspace, roots, null));
+        return List.of(new ProjectSources(project, workspace, roots, null, Path.of("/project")));
     }
 
     @Test
@@ -167,7 +169,8 @@ public class ResolveProjectSourcesActionTest {
         ProjectSources main = sources("/a/src", source, false);
         ProjectSources test = sources("/b/test", other, true);
         ProjectSources shared = sources("/c/test", alias, true);
-        ProjectSources empty = new ProjectSources(test.project, test.workspace, List.of(), unmanagedRoot);
+        ProjectSources empty = new ProjectSources(
+                test.project, test.workspace, List.of(), unmanagedRoot, unmanagedRoot);
         Path missingFile = folder.newFolder("empty").toPath().resolve("Broken.java");
         ProjectSources missing = sources("/d/src", missingFile, false);
         for (boolean runtimeOnly : List.of(false, true)) {
@@ -183,8 +186,83 @@ public class ResolveProjectSourcesActionTest {
             assertTrue(Files.isSameFile(source, sharedFirst));
             assertTrue(Files.isSameFile(source, mainFirst));
         }
-        ProjectSources outside = new ProjectSources(main.project, main.workspace, main.roots, unmanagedRoot);
+        ProjectSources outside = new ProjectSources(
+                main.project, main.workspace, main.roots, unmanagedRoot, unmanagedRoot);
         assertNull(action.findUniqueSource(List.of(outside, shared), path, false, context));
+    }
+
+    @Test
+    public void recoversOnlyUniqueFilesOutsideRegisteredProjects() throws Exception {
+        ResolveProjectSourcesAction action = new ResolveProjectSourcesAction();
+        ActionContext context = new ActionContext(null, null);
+        Path workspace = folder.getRoot().toPath().toRealPath();
+        Path project = Files.createDirectory(workspace.resolve("app"));
+        Path ignored = Files.createFile(project.resolve("Ignored.java"));
+        Path source = Files.createFile(workspace.resolve("Broken.java"));
+        ProjectSources empty = new ProjectSources(null, null, List.of(), null, project);
+        List<ProjectSources> projects = List.of(empty);
+
+        assertEquals(source, action.findUniqueSource(projects, "Broken.java", false, context, workspace));
+        assertNull(action.findUniqueSource(projects, "app/Ignored.java", false, context, workspace));
+        assertNull(action.findUniqueSource(projects, "app", false, context, workspace));
+        Path other = Files.createDirectory(workspace.resolve("other"));
+        Path alias = Files.createLink(other.resolve("Broken.java"), source);
+        assertTrue(Files.isSameFile(source,
+                action.findUniqueSource(projects, "Broken.java", false, context, workspace, other)));
+        Files.delete(alias);
+        Files.createFile(alias);
+        assertNull(action.findUniqueSource(projects, "Broken.java", false, context, workspace, other));
+
+        ProjectSources a = sources("/a/src", ignored, false);
+        ProjectSources b = sources("/b/src", alias, false);
+        assertEquals(ignored, action.findUniqueSource(List.of(a), "Broken.java", false, context, workspace));
+        assertNull(action.findUniqueSource(List.of(a, b), "Broken.java", false, context, workspace));
+    }
+
+    @Test
+    public void keepsExternalLinksButRejectsFallbackThroughRegisteredProjects() throws Exception {
+        Path workspace = folder.newFolder("workspace").toPath().toRealPath();
+        Path project = folder.newFolder("project").toPath().toRealPath();
+        Path external = folder.newFile("External.java").toPath();
+        Path internal = Files.createFile(project.resolve("Internal.java"));
+        Path link = workspace.resolve("External.java");
+        try {
+            Files.createSymbolicLink(link, external);
+        } catch (IOException | UnsupportedOperationException error) {
+            assumeNoException(error);
+        }
+        Files.createSymbolicLink(workspace.resolve("Internal.java"), internal);
+        Files.createSymbolicLink(workspace.resolve("linked"), project);
+        Files.createSymbolicLink(project.resolve("Exit.java"), external);
+        Path outside = folder.newFolder("outside").toPath();
+        Files.createFile(outside.resolve("Other.java"));
+        Files.createSymbolicLink(project.resolve("out"), outside);
+        Path alias = Files.createSymbolicLink(folder.getRoot().toPath().resolve("alias"), workspace);
+
+        ResolveProjectSourcesAction action = new ResolveProjectSourcesAction();
+        ActionContext context = new ActionContext(null, null);
+        List<ProjectSources> projects = List.of(new ProjectSources(null, null, List.of(), null, project));
+        assertEquals(link, action.findUniqueSource(projects, "External.java", false, context, workspace));
+        assertNull(action.findUniqueSource(projects, "Internal.java", false, context, workspace));
+        assertNull(action.findUniqueSource(projects, "linked/Exit.java", false, context, workspace));
+        assertEquals(alias.resolve("External.java"),
+                action.findUniqueSource(projects, "External.java", false, context, alias));
+        assertNull(action.findUniqueSource(projects, "Other.java", false, context, project.resolve("out")));
+        Path linkedProject = workspace.resolve("linked");
+        assertNull(action.findUniqueSource(projects, "out/Other.java", false, context, linkedProject));
+    }
+
+    @Test
+    public void acceptsFallbackFoldersOnlyForWorkspaceLookupWithAllSources() throws Exception {
+        Path file = folder.newFile("Broken.java").toPath();
+        String paths = "[\"Broken.java\"]";
+        List<String> roots = List.of(file.getParent().toUri().toString());
+        JsonObject response = executeFor(List.of(), paths, false, "all", roots);
+        JsonObject resolved = response.getAsJsonArray("results").get(0).getAsJsonObject();
+        assertEquals(file.toString(), resolved.get("Broken.java").getAsString());
+        assertEquals("INVALID_ARGUMENT", firstError(execute(paths, false, "all", roots)));
+        assertEquals("INVALID_ARGUMENT", firstError(executeFor(List.of(), paths, false, "runtime", roots)));
+        assertEquals("INVALID_ARGUMENT", firstError(executeFor(List.of(), paths, false, "all", List.of("relative"))));
     }
 
     private static ProjectSources sources(String root, Path source, boolean test) {
@@ -192,7 +270,7 @@ public class ResolveProjectSourcesActionTest {
         IClasspathEntry entry = sourceEntry(path, test);
         IFile file = file(source);
         IWorkspaceRoot workspace = stub(IWorkspaceRoot.class, (method, args) -> file);
-        return new ProjectSources(projectWithOwners(f -> entry), workspace, List.of(path), null);
+        return new ProjectSources(projectWithOwners(f -> entry), workspace, List.of(path), null, Path.of(root));
     }
 
     private static IClasspathEntry sourceEntry(IPath path, boolean test) {

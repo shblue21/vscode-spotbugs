@@ -177,6 +177,55 @@ describe('pathResolver', () => {
     assert.strictEqual(await resolveFindingFilePath(results[1]), undefined);
   });
 
+  it('resolves standalone artifacts once across projects without retrying ambiguous paths', async () => {
+    const { createPathResolver } = await import('../workspace/pathResolver');
+    const { resolveFindingFilePath } = await import('../workspace/findingLocator');
+    const calls: unknown[][] = [];
+    const resolver = createPathResolver(
+      makeDeps({
+        requestProjectSourcePaths: async (...args) => {
+          calls.push(args);
+          return new Map([['demo/Extra.java', '/c/demo/Extra.java']]);
+        },
+      }),
+    );
+    const ambiguous = makeFinding('demo/Both.java');
+    ambiguous.location.fullPath = '/a/src/demo/Both.java';
+    const token = { isCancellationRequested: false } as CancellationToken;
+    const project = { projectRoots: ['/a', '/b'], workspaceFolders: ['/a', '/c', '/b', '/d'] };
+    const [both, extra] = await resolver.addFullPaths(
+      [ambiguous, makeFinding('demo/Extra.java'), ambiguous],
+      { project },
+      token,
+    );
+    const uris = (roots: string[]) => roots.map((root) => vscodeMock.Uri.file(root).toString());
+    assert.deepStrictEqual(calls, [
+      [
+        { projectUris: uris(['/a', '/b']), fallbackRootUris: uris(['/c', '/d']) },
+        ['demo/Both.java', 'demo/Extra.java'],
+        'all',
+        token,
+      ],
+    ]);
+    assert.strictEqual(extra.location.fullPath, '/c/demo/Extra.java');
+    assert.strictEqual(both.location.fullPath, undefined);
+    assert.strictEqual(both.location.sourceResolution, 'unresolved');
+    assert.strictEqual(await resolveFindingFilePath(both), undefined);
+
+    await resolver.addFullPaths([ambiguous], {
+      project: { projectRoots: [], workspaceFolders: ['/c'] },
+    });
+    assert.deepStrictEqual(calls[1], [
+      {
+        projectUris: [],
+        fallbackRootUris: uris(['/c/src/main/java', '/c/src/test/java', '/c/src', '/c']),
+      },
+      ['demo/Both.java'],
+      'all',
+      undefined,
+    ]);
+  });
+
   it('keeps absolute paths and batches only missing project locations without a global retry', async () => {
     const vscode = installVscodeMock();
     const { createPathResolver } = await import('../workspace/pathResolver');

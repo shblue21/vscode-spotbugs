@@ -48,15 +48,16 @@ public final class ResolveProjectSourcesAction extends AbstractCommandAction {
         Set<String> paths = parsePaths(context.requireStringArg(1, "sourcePaths"));
         boolean runtimeOnly = isRuntimeOnly(context);
 
+        Path[] fallbackRoots = parseFallbackRoots(context, workspaceLookup && !runtimeOnly);
         Map<String, String> resolved = new LinkedHashMap<>();
-        if (paths.isEmpty() || uris.isEmpty()) return CommandResponse.success(List.of(resolved), null);
+        if (paths.isEmpty()) return CommandResponse.success(List.of(resolved), null);
 
         // Workspace lookups may include unmanaged folders even when test sources are allowed.
         boolean allowLinkedFolder = workspaceLookup || runtimeOnly;
-        List<ProjectSources> projects = loadProjectSources(uris, allowLinkedFolder, context);
+        List<ProjectSources> projects = loadProjectSources(uris, allowLinkedFolder, fallbackRoots.length > 0, context);
         for (String path : paths) {
             context.checkCanceled(cancellationErrorCode());
-            Path match = findUniqueSource(projects, path, runtimeOnly, context);
+            Path match = findUniqueSource(projects, path, runtimeOnly, context, fallbackRoots);
             if (match != null) resolved.put(path, match.toString());
         }
         return CommandResponse.success(List.of(resolved), null);
@@ -74,19 +75,45 @@ public final class ResolveProjectSourcesAction extends AbstractCommandAction {
         return uris;
     }
 
+    private static Path[] parseFallbackRoots(ActionContext context, boolean allowed) throws CommandActionException {
+        if (!context.hasArg(3)) return new Path[0];
+        Object value = context.get(3);
+        if (!allowed || !(value instanceof List<?>)) {
+            throw new CommandActionException("INVALID_ARGUMENT", "Expected workspace fallback folders");
+        }
+        Set<String> uris = parseProjectUris((List<?>) value);
+        try {
+            List<Path> roots = new ArrayList<>();
+            for (String uriString : uris) {
+                URI uri = URI.create(uriString);
+                if (!"file".equalsIgnoreCase(uri.getScheme())) throw new IllegalArgumentException();
+                roots.add(Path.of(uri).normalize());
+            }
+            return roots.toArray(Path[]::new);
+        } catch (IllegalArgumentException error) {
+            throw new CommandActionException("INVALID_ARGUMENT", "Expected file URIs for fallback folders");
+        }
+    }
+
     private List<ProjectSources> loadProjectSources(Set<String> uris, boolean allowLinkedFolder,
-            ActionContext context) throws Exception {
+            boolean hasFallback, ActionContext context) throws Exception {
         List<ProjectSources> projects = new ArrayList<>();
         for (String uri : uris) {
             context.checkCanceled(cancellationErrorCode());
             IJavaProject javaProject = ProjectCommand.getJavaProjectFromUri(uri);
             IProject project = javaProject.getProject();
-            Path unmanagedRoot = validateProjectLocation(project, Path.of(URI.create(uri)), allowLinkedFolder);
+            Path requested = Path.of(URI.create(uri));
+            Path unmanagedRoot = validateProjectLocation(project, requested, allowLinkedFolder);
             List<IPath> roots = new ArrayList<>();
             for (IClasspathEntry entry : javaProject.getRawClasspath()) {
                 if (entry.getEntryKind() == IClasspathEntry.CPE_SOURCE) roots.add(entry.getPath());
             }
-            projects.add(new ProjectSources(javaProject, project.getWorkspace().getRoot(), roots, unmanagedRoot));
+            Path fallbackExclusionRoot = unmanagedRoot;
+            if (hasFallback && fallbackExclusionRoot == null) {
+                fallbackExclusionRoot = requested.toRealPath();
+            }
+            projects.add(new ProjectSources(javaProject, project.getWorkspace().getRoot(), roots,
+                    unmanagedRoot, fallbackExclusionRoot));
         }
         return projects;
     }
@@ -116,7 +143,8 @@ public final class ResolveProjectSourcesAction extends AbstractCommandAction {
         return unmanagedRoot == null || source.toRealPath().startsWith(unmanagedRoot);
     }
 
-    Path findUniqueSource(List<ProjectSources> projects, String path, boolean runtimeOnly, ActionContext context)
+    Path findUniqueSource(List<ProjectSources> projects, String path, boolean runtimeOnly, ActionContext context,
+            Path... fallbackRoots)
             throws CommandActionException, IOException {
         Path match = null;
         boolean hasRuntimeSource = false;
@@ -144,7 +172,37 @@ public final class ResolveProjectSourcesAction extends AbstractCommandAction {
         }
         // Test sources participate in ambiguity even during runtime lookup.
         if (runtimeOnly && !hasRuntimeSource) return null;
+        if (match != null) return match;
+
+        // Only a JDT miss reaches here. Never retry an ambiguous or out-of-bounds match.
+        for (Path root : fallbackRoots) {
+            context.checkCanceled(cancellationErrorCode());
+            Path candidate = root.resolve(path);
+            if (!Files.isRegularFile(candidate) || insideProject(root, candidate, projects)) continue;
+            if (match != null && !Files.isSameFile(match, candidate)) return null;
+            match = candidate;
+        }
         return match;
+    }
+
+    private static boolean insideProject(Path fallbackRoot, Path candidate, List<ProjectSources> projects)
+            throws IOException {
+        if (projects.isEmpty()) return false;
+        // Resolve the workspace alias before following any links within the relative path.
+        Path candidateFromRealRoot = fallbackRoot.toRealPath().resolve(fallbackRoot.relativize(candidate));
+        // A directory link can enter a project and a file link can point back out.
+        Path realParent = candidate.getParent().toRealPath();
+        Path realTarget = candidate.toRealPath();
+        for (ProjectSources project : projects) {
+            Path root = project.fallbackExclusionRoot;
+            if (candidate.startsWith(root)
+                    || candidateFromRealRoot.startsWith(root)
+                    || realParent.startsWith(root)
+                    || realTarget.startsWith(root)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static Set<String> parsePaths(String json) throws CommandActionException {
@@ -168,12 +226,15 @@ public final class ResolveProjectSourcesAction extends AbstractCommandAction {
         final IWorkspaceRoot workspace;
         final List<IPath> roots;
         final Path unmanagedRoot;
+        final Path fallbackExclusionRoot;
 
-        ProjectSources(IJavaProject project, IWorkspaceRoot workspace, List<IPath> roots, Path unmanagedRoot) {
+        ProjectSources(IJavaProject project, IWorkspaceRoot workspace, List<IPath> roots,
+                Path unmanagedRoot, Path fallbackExclusionRoot) {
             this.project = project;
             this.workspace = workspace;
             this.roots = roots;
             this.unmanagedRoot = unmanagedRoot;
+            this.fallbackExclusionRoot = fallbackExclusionRoot;
         }
     }
 }

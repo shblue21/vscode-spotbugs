@@ -99,16 +99,18 @@ export async function requestJavaProjectSettings(
 }
 
 export async function requestProjectSourcePaths(
-  projectUri: string,
+  target: string | { projectUris: readonly string[]; fallbackRootUris: readonly string[] },
   sourcePaths: readonly string[],
   scope: ProjectSourceScope,
   token?: CancellationToken,
 ): Promise<ReadonlyMap<string, string>> {
+  const singleProject = typeof target === 'string';
   const response = await executeWorkspaceCommand<unknown>(
     SpotBugsLSCommands.RESOLVE_PROJECT_SOURCES,
-    projectUri,
+    singleProject ? target : target.projectUris,
     JSON.stringify(sourcePaths),
     scope,
+    ...(singleProject ? [] : [target.fallbackRootUris]),
     ...(token ? [token] : []),
   );
   const paths = decodeSingleResult(response, 'Invalid project source paths response.');

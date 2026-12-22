@@ -31,6 +31,7 @@ import {
   uniquePaths,
 } from './pathIdentity';
 import { getJavaProjectRoots } from './projectDiscovery';
+import { getWorkspaceFolderUris } from './workspaceRoots';
 import type { MappedSourceRoot, ProjectSourceInfo, SourceSelection } from './classpathTypes';
 
 interface AnalysisTarget {
@@ -399,16 +400,15 @@ export function createTargetResolver(overrides: Partial<TargetResolverDeps> = {}
     let metadataUri: Uri | undefined = uri;
     let owningProjectRoot: string | undefined;
     let projectLookup: ProjectLookupPolicy | undefined;
-    let discoveryFailed = false;
+    let projectRoots: string[] | undefined;
 
     if (isDirectoryTarget || isArchive) {
-      const roots = await deps.getJavaProjectRoots(token);
-      const projectRoots = uniquePaths(roots ?? []);
-      discoveryFailed = roots === undefined;
-      owningProjectRoot = findOwningProjectRoot(targetPath, projectRoots);
+      projectRoots = await deps.getJavaProjectRoots(token);
+      const uniqueProjectRoots = uniquePaths(projectRoots ?? []);
+      owningProjectRoot = findOwningProjectRoot(targetPath, uniqueProjectRoots);
       const containsAnotherProject =
         isDirectoryTarget &&
-        projectRoots.some(
+        uniqueProjectRoots.some(
           (projectRoot) =>
             (!owningProjectRoot ||
               pathComparisonKey(projectRoot) !== pathComparisonKey(owningProjectRoot)) &&
@@ -427,7 +427,7 @@ export function createTargetResolver(overrides: Partial<TargetResolverDeps> = {}
       }
       metadataUri = owningProjectRoot ? Uri.file(owningProjectRoot) : undefined;
       if (kind === 'artifact' && isArchive) {
-        if (discoveryFailed) {
+        if (projectRoots === undefined) {
           projectLookup = 'unavailable';
         } else if (metadataUri) {
           projectLookup = { uri: metadataUri, scope: 'all' };
@@ -564,18 +564,27 @@ export function createTargetResolver(overrides: Partial<TargetResolverDeps> = {}
       if (returnedProjectRootPath && isPathInsideOrEqual(returnedProjectRootPath, targetPath)) {
         owningProjectRoot = returnedProjectRootPath;
       } else {
-        const roots = await deps.getJavaProjectRoots(token);
-        discoveryFailed = roots === undefined;
-        owningProjectRoot = findOwningProjectRoot(targetPath, roots ?? []);
+        projectRoots = await deps.getJavaProjectRoots(token);
+        owningProjectRoot = findOwningProjectRoot(targetPath, projectRoots ?? []);
       }
     }
     if (isBytecodeDirectory || isClassFile) {
-      if (discoveryFailed) projectLookup = { fallback: 'unavailable' };
-      else if (owningProjectRoot) {
+      if (owningProjectRoot) {
         projectLookup = {
           fallback: await bytecodeSourceFallback(owningProjectRoot, classpathInfo, token),
         };
+      } else if (projectRoots === undefined) {
+        projectLookup = { fallback: 'unavailable' };
       }
+    }
+
+    if (kind === 'artifact' && !owningProjectRoot && projectRoots !== undefined) {
+      projectLookup = {
+        projectRoots,
+        workspaceFolders: getWorkspaceFolderUris()
+          .filter((folder) => folder.scheme === 'file')
+          .map((folder) => folder.fsPath),
+      };
     }
 
     const classTargetRoots = useDeclaredOutputs
