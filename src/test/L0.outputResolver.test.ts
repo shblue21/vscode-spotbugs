@@ -2,6 +2,8 @@ import * as assert from 'assert';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
+import type { CancellationToken } from 'vscode';
+import { containsMatchingFile } from '../workspace/fileTraversal';
 import {
   findOutputFolderFromProject,
   hasClassTargets,
@@ -48,6 +50,29 @@ describe('outputResolver', () => {
         assert.strictEqual(has, true, archiveName);
       });
     }
+  });
+
+  it('stops file traversal when cancelled', async () => {
+    await withTempDir(async (dir) => {
+      const token = { isCancellationRequested: false };
+      await writeFile(path.join(dir, 'first.txt'));
+      await writeFile(path.join(dir, 'second.txt'));
+      await writeFile(path.join(dir, 'nested', 'Foo.class'));
+      let visited = 0;
+      const found = await containsMatchingFile(
+        dir,
+        async () => {
+          visited++;
+          token.isCancellationRequested = true;
+          return false;
+        },
+        token as CancellationToken,
+      );
+      assert.strictEqual(found, false);
+      assert.strictEqual(visited, 1);
+      assert.strictEqual(await hasLooseClassTargets(dir, token as CancellationToken), false);
+      assert.strictEqual(await hasLooseClassTargets(dir), true);
+    });
   });
 
   it('detects loose class targets without counting archives', async () => {

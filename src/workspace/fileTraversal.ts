@@ -1,12 +1,17 @@
 import * as fs from 'fs';
 import * as path from 'path';
+import type { CancellationToken } from 'vscode';
 
+/** Stop traversal on cancellation. Callers must check the token before using the result. */
 export async function containsMatchingFile(
   targetPath: string,
   predicate: (filePath: string) => boolean | Promise<boolean>,
+  token?: CancellationToken,
 ): Promise<boolean> {
+  if (token?.isCancellationRequested) return false;
   try {
     const stat = await fs.promises.stat(targetPath);
+    if (token?.isCancellationRequested) return false;
     if (stat.isFile()) {
       return predicate(targetPath);
     }
@@ -19,6 +24,7 @@ export async function containsMatchingFile(
 
   const queue: string[] = [targetPath];
   while (queue.length > 0) {
+    if (token?.isCancellationRequested) return false;
     const current = queue.pop();
     if (!current) {
       continue;
@@ -30,6 +36,7 @@ export async function containsMatchingFile(
       continue;
     }
     for (const entry of entries) {
+      if (token?.isCancellationRequested) return false;
       const entryPath = path.join(current, entry.name);
       if (entry.isFile()) {
         if (await predicate(entryPath)) {

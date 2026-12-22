@@ -1,5 +1,6 @@
 import * as fs from 'fs';
 import * as path from 'path';
+import type { CancellationToken } from 'vscode';
 import { containsMatchingFile } from './fileTraversal';
 
 const DEFAULT_OUTPUT_DIRS = [
@@ -42,8 +43,11 @@ export async function hasClassTargets(targetPath: string): Promise<boolean> {
   return containsMatchingFile(targetPath, isBytecodeTarget);
 }
 
-export async function hasLooseClassTargets(targetPath: string): Promise<boolean> {
-  return containsMatchingFile(targetPath, isLooseClassTarget);
+export async function hasLooseClassTargets(
+  targetPath: string,
+  token?: CancellationToken,
+): Promise<boolean> {
+  return containsMatchingFile(targetPath, isLooseClassTarget, token);
 }
 
 export async function findOutputFolderFromProject(
