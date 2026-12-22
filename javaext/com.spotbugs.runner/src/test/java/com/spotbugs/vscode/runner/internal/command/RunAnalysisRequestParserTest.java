@@ -1,6 +1,7 @@
 package com.spotbugs.vscode.runner.internal.command;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
@@ -20,6 +21,7 @@ import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonNull;
 import com.google.gson.JsonParser;
+import com.spotbugs.vscode.runner.internal.AnalysisInput;
 import com.spotbugs.vscode.runner.internal.config.Effort;
 import com.spotbugs.vscode.runner.internal.config.AnalysisConfig;
 
@@ -151,13 +153,40 @@ public class RunAnalysisRequestParserTest {
     @Test
     public void parsesMultipleTypedInputsIndependentlyOfDisplayTarget() throws Exception {
         RunAnalysisRequest request = parser.parse(context("display", "{\"inputs\":["
-                + "{\"kind\":\"source\",\"path\":\"/shared\",\"nestedSourceRoots\":[\"/shared/checks\"]},"
+                + "{\"kind\":\"source\",\"path\":\"/shared\",\"checkMissingOutputs\":true,"
+                + "\"nestedSourceRoots\":[\"/shared/checks\"]},"
                 + "{\"kind\":\"artifact\",\"path\":\"/project/B.jar\"}]}"));
-        assertEquals(2, request.getInputs().length);
-        assertEquals(com.spotbugs.vscode.runner.internal.AnalysisInput.Kind.SOURCE, request.getInputs()[0].kind);
-        assertEquals("/project/B.jar", request.getInputs()[1].path);
-        assertEquals(List.of("/shared/checks"), request.getInputs()[0].nestedSourceRoots);
-        assertTrue(request.getInputs()[1].nestedSourceRoots.isEmpty());
+        AnalysisInput[] inputs = request.getInputs();
+        assertEquals(2, inputs.length);
+        assertEquals(AnalysisInput.Kind.SOURCE, inputs[0].kind);
+        assertEquals("/project/B.jar", inputs[1].path);
+        assertEquals(List.of("/shared/checks"), inputs[0].nestedSourceRoots);
+        assertTrue(inputs[0].checkMissingOutputs);
+        assertFalse(inputs[1].checkMissingOutputs);
+        assertTrue(inputs[1].nestedSourceRoots.isEmpty());
+    }
+
+    @Test
+    public void missingOutputCheckRequiresAnExplicitSourceOptIn() throws Exception {
+        JsonObject input = new JsonObject();
+        input.addProperty("kind", "source");
+        input.addProperty("path", "/src");
+        JsonArray inputs = new JsonArray();
+        inputs.add(input);
+        JsonObject payload = new JsonObject();
+        payload.add("inputs", inputs);
+
+        assertFalse(parser.parse(context("/src", payload.toString())).getInputs()[0].checkMissingOutputs);
+
+        input.addProperty("checkMissingOutputs", "true");
+        assertEquals("INVALID_ARGUMENT", expectFailure(() ->
+                parser.parse(context("display", payload.toString()))).getCode());
+
+        input.addProperty("kind", "artifact");
+        input.addProperty("path", "/out");
+        input.addProperty("checkMissingOutputs", true);
+        assertEquals("INVALID_ARGUMENT", expectFailure(() ->
+                parser.parse(context("display", payload.toString()))).getCode());
     }
 
     @Test

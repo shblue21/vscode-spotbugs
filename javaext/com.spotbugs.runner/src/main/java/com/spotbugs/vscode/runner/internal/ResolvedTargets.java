@@ -6,14 +6,21 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 
-/** Ordered analysis paths and source files verified during the same traversal. */
+/** Ordered analysis paths, verified source files and output gaps found during the same traversal. */
 final class ResolvedTargets {
     final List<String> paths;
+    final boolean missingSourceOutputs;
     private final Map<String, Optional<Path>> verifiedSources;
 
     ResolvedTargets(Collection<String> paths, Map<String, Optional<Path>> verifiedSources) {
+        this(paths, verifiedSources, false);
+    }
+
+    ResolvedTargets(Collection<String> paths, Map<String, Optional<Path>> verifiedSources,
+            boolean missingSourceOutputs) {
         this.paths = List.copyOf(paths);
         this.verifiedSources = Map.copyOf(verifiedSources);
+        this.missingSourceOutputs = missingSourceOutputs;
     }
 
     Path verifiedSource(String className) {

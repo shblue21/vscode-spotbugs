@@ -16,6 +16,7 @@ public final class PreparedAnalysisInput {
     }
 
     Path verifiedSource(String className) { return targets.verifiedSource(className); }
+    boolean hasMissingSourceOutputs() { return targets.missingSourceOutputs; }
     public List<String> getTargets() { return targets.paths; }
     public List<String> getSourceLookupPaths() { return sourceLookupPaths; }
     public List<String> getAuxClasspaths() { return auxClasspaths; }
