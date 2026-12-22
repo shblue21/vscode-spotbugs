@@ -7,7 +7,3 @@ export function getWorkspaceFolderUris(): readonly Uri[] {
 export function getPrimaryWorkspaceFolder(): WorkspaceFolder | undefined {
   return workspace.workspaceFolders?.[0];
 }
-
-export function getWorkspaceRootPath(): string | undefined {
-  return getPrimaryWorkspaceFolder()?.uri.fsPath;
-}

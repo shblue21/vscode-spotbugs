@@ -18,13 +18,15 @@ export async function revealFindingSource(
   finding: Finding,
   revealOptions: RevealFindingSourceOptions = {},
 ): Promise<void> {
+  const notifyOnFailure = !revealOptions.preview;
   try {
     Logger.log(`Revealing finding source: ${finding.message ?? 'SpotBugs finding'}`);
-    const notifier = defaultNotifier;
 
     const sourcePath = getFindingSourcePath(finding);
     if (!sourcePath) {
-      notifier.info(l10n.t('This SpotBugs finding has no source location.'));
+      if (notifyOnFailure) {
+        defaultNotifier.info(l10n.t('This SpotBugs finding has no source location.'));
+      }
       return;
     }
 
@@ -38,7 +40,7 @@ export async function revealFindingSource(
     if (!filePath) {
       const errorMsg = l10n.t('Cannot open file: Could not resolve path for {0}', sourcePath);
       Logger.error(errorMsg);
-      notifier.error(errorMsg);
+      if (notifyOnFailure) defaultNotifier.error(errorMsg);
       return;
     }
 
@@ -75,7 +77,9 @@ export async function revealFindingSource(
   } catch (error) {
     const errorMessage = error instanceof Error ? error.message : String(error);
     Logger.error('Failed to reveal finding source', error);
-    defaultNotifier.error(l10n.t('Failed to open file: {0}', errorMessage));
+    if (notifyOnFailure && revealOptions.isCurrentRequest?.() !== false) {
+      defaultNotifier.error(l10n.t('Failed to open file: {0}', errorMessage));
+    }
   }
 }
 

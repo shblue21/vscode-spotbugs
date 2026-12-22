@@ -2,7 +2,7 @@ import * as assert from 'assert';
 import { installVscodeMock, resetVscodeMock } from './helpers/mockVscode';
 import { Finding } from '../model/finding';
 
-installVscodeMock();
+const vscode = installVscodeMock();
 
 type ShownDocument = {
   uri: { fsPath: string };
@@ -62,34 +62,81 @@ describe('navigation', () => {
     assert.deepStrictEqual(shown, []);
   });
 
+  it('recovers a relative source on demand unless project lookup ruled it out', async () => {
+    const { revealFindingSource } = await import('../commands/navigation');
+    const opened: string[] = [];
+    vscode.workspace.workspaceFolders = [{ name: 'app', uri: vscode.Uri.file('/app') }];
+    vscode.workspace.fs.stat = async (uri) => {
+      if (uri.fsPath === '/app/src/demo/Example.java') return { type: vscode.FileType.File };
+      throw new Error('not found');
+    };
+    vscode.window.showTextDocument = async (uri) => {
+      opened.push(uri.fsPath);
+    };
+    const realSourcePath = 'demo/Example.java';
+    await revealFindingSource(makeFinding({ location: { realSourcePath } }));
+    await revealFindingSource(
+      makeFinding({ location: { realSourcePath, sourceResolution: 'unresolved' } }),
+    );
+    assert.deepStrictEqual(opened, ['/app/src/demo/Example.java']);
+  });
+
+  it('only reports lookup and editor failures for explicit navigation', async () => {
+    const { revealFindingSource } = await import('../commands/navigation');
+    const errors: string[] = [];
+    const opened: string[] = [];
+    vscode.window.showErrorMessage = async (message) => {
+      errors.push(message);
+      return undefined;
+    };
+    vscode.window.showTextDocument = async (uri) => {
+      opened.push(uri.fsPath);
+      throw new Error('File removed');
+    };
+    vscode.workspace.workspaceFolders = [{ name: 'app', uri: vscode.Uri.file('/app') }];
+    let directPathChecks = 0;
+    vscode.workspace.fs.stat = async (uri) => {
+      if (uri.fsPath === '/app/demo/Example.java') directPathChecks++;
+      throw new Error('not found');
+    };
+    const missing = makeFinding({ location: { realSourcePath: 'demo/Example.java' } });
+    await revealFindingSource(missing, { preview: true });
+    assert.strictEqual(directPathChecks, 1);
+    assert.deepStrictEqual(errors, []);
+    await revealFindingSource(missing);
+    assert.deepStrictEqual(opened, []);
+    assert.deepStrictEqual(errors, [
+      'Cannot open file: Could not resolve path for demo/Example.java',
+    ]);
+
+    errors.length = 0;
+    await revealFindingSource(makeFinding(), { preview: true });
+    assert.deepStrictEqual(errors, []);
+    await revealFindingSource(makeFinding());
+    assert.deepStrictEqual(opened, ['/tmp/Example.java', '/tmp/Example.java']);
+    assert.deepStrictEqual(errors, ['Failed to open file: File removed']);
+  });
+
   it('reports missing source location without trying to open a file', async () => {
     const messages: string[] = [];
-    resetVscodeMock({
-      window: {
-        showInformationMessage: async (message: string) => {
-          messages.push(message);
-          return undefined;
-        },
-      },
-    } as never);
+    vscode.window.showInformationMessage = async (message) => {
+      messages.push(message);
+      return undefined;
+    };
     const { revealFindingSource } = await import('../commands/navigation');
-
-    await revealFindingSource(makeFinding({ location: {} }));
-
+    const finding = makeFinding({ location: {} });
+    await revealFindingSource(finding, { preview: true });
+    assert.deepStrictEqual(messages, []);
+    await revealFindingSource(finding);
     assert.deepStrictEqual(messages, ['This SpotBugs finding has no source location.']);
   });
 });
 
 function installDocumentCapture(): ShownDocument[] {
   const shown: ShownDocument[] = [];
-  resetVscodeMock({
-    window: {
-      showTextDocument: async (uri: { fsPath: string }, options: Record<string, unknown>) => {
-        shown.push({ uri, options });
-        return undefined;
-      },
-    },
-  } as never);
+  vscode.window.showTextDocument = async (uri, options) => {
+    shown.push({ uri, options: options as ShownDocument['options'] });
+  };
   return shown;
 }
 
