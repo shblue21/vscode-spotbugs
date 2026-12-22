@@ -9,7 +9,12 @@ export interface AnalysisPlugin {
 }
 
 export interface AnalysisRequestPayload {
-  inputs: Array<{ kind: AnalysisInputKind; path: string; nestedSourceRoots?: string[] }>;
+  inputs: Array<{
+    kind: AnalysisInputKind;
+    path: string;
+    nestedSourceRoots?: string[];
+    checkMissingOutputs?: boolean;
+  }>;
   effort: string;
   minimumConfidence?: 'high' | 'medium' | 'low';
   targetResolutionRoots?: string[] | null;

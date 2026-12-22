@@ -6,6 +6,8 @@ interface PathAnalysisInput {
   kind: AnalysisInputKind;
   path: string;
   nestedSourceRoots?: readonly string[];
+  /** Check mapped source outputs during project and workspace analysis. */
+  checkMissingOutputs?: boolean;
   resolutionRoots?: readonly string[] | null;
   sourceOutputs?: Readonly<Record<string, string>> | null;
 }
