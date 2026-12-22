@@ -121,6 +121,52 @@ describe('pathResolver', () => {
     assert.strictEqual(await resolveFindingFilePath(results[1]), undefined);
   });
 
+  it('keeps absolute paths and batches only missing project locations without a global retry', async () => {
+    const vscode = installVscodeMock();
+    const { createPathResolver } = await import('../workspace/pathResolver');
+    const uri = vscode.Uri.file('/b') as unknown as Uri;
+    const calls: unknown[][] = [];
+    const resolver = createPathResolver(
+      makeDeps({
+        requestProjectSourcePaths: async (...args) => {
+          calls.push(args);
+          return new Map([['demo/Broken.java', '/b/src/demo/Broken.java']]);
+        },
+        getProjectRootPaths: async () => {
+          calls.push(['global']);
+          return ['/a'];
+        },
+      }),
+    );
+    const known = makeFinding('demo/Shared.java');
+    known.location.fullPath = '/shared/src/demo/Shared.java';
+    const missing = makeFinding('demo/Broken.java');
+    const ambiguous = makeFinding('demo/Duplicate.java');
+    ambiguous.location.fullPath = 'demo/Duplicate.java';
+    const lookup = { project: { fallback: { uri, scope: 'all' as const } } };
+    const results = await resolver.addFullPaths([known, missing, ambiguous, missing], lookup);
+    assert.strictEqual(results[0], known);
+    assert.deepStrictEqual(
+      results.map((finding) => finding.location.fullPath),
+      [
+        '/shared/src/demo/Shared.java',
+        '/b/src/demo/Broken.java',
+        undefined,
+        '/b/src/demo/Broken.java',
+      ],
+    );
+    assert.strictEqual(results[2].location.sourceResolution, 'unresolved');
+    await resolver.addFullPaths([known], lookup);
+    const unavailable = await resolver.addFullPaths([known, missing], {
+      project: { fallback: 'unavailable' },
+    });
+    assert.strictEqual(unavailable[0], known);
+    assert.strictEqual(unavailable[1].location.sourceResolution, 'unresolved');
+    assert.deepStrictEqual(calls, [
+      [uri.toString(), ['demo/Broken.java', 'demo/Duplicate.java'], 'all', undefined],
+    ]);
+  });
+
   it('preserves findings without retrying globally when project lookup fails or is cancelled', async () => {
     const vscode = installVscodeMock();
     const { createPathResolver } = await import('../workspace/pathResolver');

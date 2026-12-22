@@ -5,9 +5,11 @@ import { Logger } from '../core/logger';
 import type {
   AnalysisExecutionUnit,
   AnalysisInputKind,
+  ProjectLookupPolicy,
   ProjectSourceLookup,
 } from '../model/analysisExecutionUnit';
 import type { DiagnosticUpdateScope } from '../model/diagnosticScope';
+import { requestJavaProjectSettings } from '../lsp/javaLsGateway';
 import type { AnalysisResolutionIssue } from '../lsp/javaLsOutcome';
 import { getClasspathsOutcome, type ClasspathScope } from './classpathService';
 import { NO_CLASS_TARGETS_CODE, NO_CLASS_TARGETS_MESSAGE } from './analysisTargetCodes';
@@ -65,6 +67,7 @@ interface TargetResolverDeps {
   isBytecodeTarget: typeof isBytecodeTarget;
   containsJavaSources: typeof containsJavaSources;
   getJavaProjectRoots: typeof getJavaProjectRoots;
+  requestJavaProjectSettings: typeof requestJavaProjectSettings;
   isDirectory: (targetPath: string) => Promise<boolean>;
   getWorkspaceFolder: typeof workspace.getWorkspaceFolder;
   dirname: typeof path.dirname;
@@ -79,6 +82,7 @@ const defaultDeps: TargetResolverDeps = {
   isBytecodeTarget,
   containsJavaSources,
   getJavaProjectRoots,
+  requestJavaProjectSettings,
   isDirectory: async (targetPath: string) => {
     try {
       return (await fs.promises.stat(targetPath)).isDirectory();
@@ -133,7 +137,7 @@ export function createTargetResolver(overrides: Partial<TargetResolverDeps> = {}
     kind: AnalysisInputKind;
     targetPath: string;
     sourceLookupResource: Uri;
-    projectLookup?: ProjectSourceLookup;
+    projectLookup?: ProjectLookupPolicy;
     targetResolutionRoots?: string[];
     runtimeClasspaths?: string[];
     sourcepaths?: string[];
@@ -354,6 +358,35 @@ export function createTargetResolver(overrides: Partial<TargetResolverDeps> = {}
     return (await deps.hasLooseClassTargets(output)) ? output : undefined;
   }
 
+  async function bytecodeSourceFallback(
+    owner: string,
+    info: ClasspathInfo,
+    token?: CancellationToken,
+  ): Promise<ProjectSourceLookup> {
+    const projectUri = Uri.file(owner);
+    const managedLookup: ProjectSourceLookup = { uri: projectUri, scope: 'all' };
+    const reportedRoot = info.projectRootPath;
+    if (reportedRoot && samePath(owner, reportedRoot)) return managedLookup;
+
+    // Unmanaged folders have a different internal JDT URI. Verify the link at the root.
+    try {
+      const settings = await deps.requestJavaProjectSettings(projectUri.toString(), token, true);
+      if (settings?.linkedProjectUri) {
+        const linkedRoot = Uri.parse(settings.linkedProjectUri).fsPath;
+        if (reportedRoot && !samePath(reportedRoot, linkedRoot)) return 'unavailable';
+        return { uri: projectUri, scope: 'runtime' };
+      }
+    } catch (error) {
+      if (token?.isCancellationRequested) throw error;
+    }
+
+    // Missing classpath data still allows a managed lookup. A known mismatch requires a link.
+    const hasRootMismatch =
+      reportedRoot !== undefined ||
+      info.issues.some((issue) => issue.code === 'JAVA_PROJECT_METADATA_MISMATCH');
+    return hasRootMismatch ? 'unavailable' : managedLookup;
+  }
+
   async function resolveFileAnalysisTargetDetailed(
     uri: Uri,
     token?: CancellationToken,
@@ -362,17 +395,17 @@ export function createTargetResolver(overrides: Partial<TargetResolverDeps> = {}
     const targetPath = uri.fsPath;
     const isDirectoryTarget = await deps.isDirectory(targetPath);
     const isArchive = !isDirectoryTarget && isArchivePath(targetPath);
+    const isClassFile = !isDirectoryTarget && path.extname(targetPath).toLowerCase() === '.class';
     let metadataUri: Uri | undefined = uri;
     let owningProjectRoot: string | undefined;
-    let projectLookup: ProjectSourceLookup | undefined;
+    let projectLookup: ProjectLookupPolicy | undefined;
+    let discoveryFailed = false;
 
     if (isDirectoryTarget || isArchive) {
       const roots = await deps.getJavaProjectRoots(token);
       const projectRoots = uniquePaths(roots ?? []);
-      const owningProjectRoots = projectRoots
-        .filter((projectRoot) => isPathInsideOrEqual(projectRoot, targetPath))
-        .sort((left, right) => pathComparisonKey(right).length - pathComparisonKey(left).length);
-      owningProjectRoot = owningProjectRoots[0];
+      discoveryFailed = roots === undefined;
+      owningProjectRoot = findOwningProjectRoot(targetPath, projectRoots);
       const containsAnotherProject =
         isDirectoryTarget &&
         projectRoots.some(
@@ -394,7 +427,7 @@ export function createTargetResolver(overrides: Partial<TargetResolverDeps> = {}
       }
       metadataUri = owningProjectRoot ? Uri.file(owningProjectRoot) : undefined;
       if (kind === 'artifact' && isArchive) {
-        if (roots === undefined) {
+        if (discoveryFailed) {
           projectLookup = 'unavailable';
         } else if (metadataUri) {
           projectLookup = { uri: metadataUri, scope: 'all' };
@@ -453,6 +486,7 @@ export function createTargetResolver(overrides: Partial<TargetResolverDeps> = {}
       !!getMappedOutput(targetPath, classpathInfo) &&
       !targetRootCandidates.some((root) => pathsOverlap(root, targetPath));
 
+    let isBytecodeDirectory = isDirectoryTarget && isBytecode;
     if (isBytecode) {
       if (!(await deps.hasClassTargets(targetPath))) {
         const message =
@@ -466,6 +500,7 @@ export function createTargetResolver(overrides: Partial<TargetResolverDeps> = {}
       const requiresMappedLooseOutput = isJavaSourceTarget || isJavaSourceDirectoryTarget;
       const directTargetHasClassTargets =
         !requiresMappedLooseOutput && (await deps.hasClassTargets(targetPath));
+      isBytecodeDirectory = isDirectoryTarget && directTargetHasClassTargets;
       const outputHasTargets = createOutputTargetPredicate(
         targetPath,
         sourcepaths,
@@ -521,6 +556,25 @@ export function createTargetResolver(overrides: Partial<TargetResolverDeps> = {}
         inputKind = 'compilation-unit';
       } else if (outputResolution.usedFallback) {
         resolutionIssues.push(createOutputFallbackIssue());
+      }
+    }
+
+    // Use the class file's own classpath for analysis. Discover a root only for source lookup.
+    if (isClassFile) {
+      if (returnedProjectRootPath && isPathInsideOrEqual(returnedProjectRootPath, targetPath)) {
+        owningProjectRoot = returnedProjectRootPath;
+      } else {
+        const roots = await deps.getJavaProjectRoots(token);
+        discoveryFailed = roots === undefined;
+        owningProjectRoot = findOwningProjectRoot(targetPath, roots ?? []);
+      }
+    }
+    if (isBytecodeDirectory || isClassFile) {
+      if (discoveryFailed) projectLookup = { fallback: 'unavailable' };
+      else if (owningProjectRoot) {
+        projectLookup = {
+          fallback: await bytecodeSourceFallback(owningProjectRoot, classpathInfo, token),
+        };
       }
     }
 
@@ -1242,6 +1296,12 @@ function deriveMarkerRelativeJavaSourceDirectoryPath(sourceDir: string): string 
     return '';
   }
   return undefined;
+}
+
+function findOwningProjectRoot(targetPath: string, roots: readonly string[]): string | undefined {
+  return roots
+    .filter((root) => isPathInsideOrEqual(root, targetPath))
+    .sort((left, right) => pathComparisonKey(right).length - pathComparisonKey(left).length)[0];
 }
 
 function isArchivePath(targetPath: string): boolean {

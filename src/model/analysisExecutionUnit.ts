@@ -17,11 +17,13 @@ interface AnalysisEnvironment {
 export type ProjectSourceScope = 'all' | 'runtime';
 export type ProjectSourceLookup = { uri: Uri; scope: ProjectSourceScope } | 'unavailable';
 
+/** Strict lookups recheck all runner paths. Fallback lookups preserve absolute paths. */
+export type ProjectLookupPolicy = ProjectSourceLookup | { fallback: ProjectSourceLookup };
+
 export interface SourceLookupContext {
   preferredResource?: Uri;
   roots?: readonly string[] | null;
-  /** Restrict lookup to this project, even when discovery or source resolution fails. */
-  project?: ProjectSourceLookup;
+  project?: ProjectLookupPolicy;
 }
 
 export interface AnalysisExecutionOptions {

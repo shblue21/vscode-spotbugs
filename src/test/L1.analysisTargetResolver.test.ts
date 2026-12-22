@@ -3,6 +3,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import type { Uri } from 'vscode';
+import type { ClasspathLookupOutcome } from '../lsp/javaLsOutcome';
 import { installVscodeMock, resetVscodeMock } from './helpers/mockVscode';
 
 describe('analysisTargetResolver', () => {
@@ -1150,28 +1151,52 @@ describe('analysisTargetResolver', () => {
     assert.deepStrictEqual(analysisResources, ['file:///workspace/project-a/module/src/test/java']);
   });
 
-  it('allows all project sources for explicit archives and leaves other artifact selections alone', async () => {
+  it('rechecks archives but only fills missing paths for project classes and bytecode folders', async () => {
     const vscode = installVscodeMock();
+    const { createTargetResolver } = await import('../workspace/analysisTargetResolver');
     const requested: string[] = [];
+    const extraLookups: string[] = [];
+    const sourceRoot = '/workspace/project/src/main/java';
     const options = {
       outputPath: '/workspace/project/target/classes',
       hasClassTargets: async () => true,
       projectRootPaths: ['/workspace', '/workspace/project'],
       metadataProjectRoot: 'file:///workspace/project',
     };
-    const lookup = async (file: string, isDirectoryTarget = false) => {
-      const resolver = createResolver(vscode, {
+    const lookup = async (
+      file: string,
+      isDirectoryTarget = false,
+      command: 'artifact' | 'source' = 'artifact',
+    ) => {
+      const deps = createResolverDeps(vscode, {
         ...options,
         isDirectoryTarget,
+        sourcepaths: [sourceRoot],
+        sourceOutputs: { [sourceRoot]: options.outputPath },
+        containsJavaSources: async (folder) => folder === sourceRoot,
         onClasspathProject: (project) => requested.push(project?.toString() ?? ''),
+      });
+      const resolver = createTargetResolver({
+        ...deps,
+        getJavaProjectRoots: async () => {
+          extraLookups.push('projects');
+          return deps.getJavaProjectRoots();
+        },
+        requestJavaProjectSettings: async () => {
+          extraLookups.push('link');
+          return undefined;
+        },
       });
       const { resolution } = await resolver.resolveFileAnalysisTargetDetailed(
         vscode.Uri.file(file) as unknown as Uri,
         undefined,
-        'artifact',
+        command === 'artifact' ? 'artifact' : undefined,
       );
       assert.strictEqual(resolution.status, 'ok');
-      assert.strictEqual(resolution.target.isJavaSourceDirectory, undefined);
+      assert.strictEqual(
+        resolution.target.isJavaSourceDirectory,
+        file === sourceRoot ? true : undefined,
+      );
       return resolution.target.unit.sourceLookup.project;
     };
 
@@ -1181,8 +1206,85 @@ describe('analysisTargetResolver', () => {
     assert.deepStrictEqual(await lookup('/workspace/project/target/classes/copy.ZIP'), expected);
     assert.deepStrictEqual(requested, [project.toString(), project.toString()]);
     assert.strictEqual(await lookup('/other/app.jar'), undefined);
-    assert.strictEqual(await lookup('/workspace/project/target/Foo.class'), undefined);
-    assert.strictEqual(await lookup('/workspace/project/target/folder.jar', true), undefined);
+    requested.length = 0;
+    extraLookups.length = 0;
+    const classFile = '/workspace/project/target/Foo.class';
+    assert.deepStrictEqual(await lookup(classFile), { fallback: expected });
+    assert.deepStrictEqual(requested, [vscode.Uri.file(classFile).toString()]);
+    assert.deepStrictEqual(extraLookups, []);
+    assert.deepStrictEqual(await lookup('/workspace/project/target/folder.jar', true), {
+      fallback: expected,
+    });
+    assert.strictEqual(await lookup('/other/File.class'), undefined);
+    assert.strictEqual(await lookup('/other/classes', true), undefined);
+
+    assert.deepStrictEqual(await lookup(options.outputPath, true, 'source'), {
+      fallback: expected,
+    });
+    assert.strictEqual(await lookup(sourceRoot, true, 'source'), undefined);
+  });
+
+  it('requires a verified link before using a plain Java folder for bytecode lookup', async () => {
+    const vscode = installVscodeMock();
+    const { createTargetResolver } = await import('../workspace/analysisTargetResolver');
+    const project = vscode.Uri.file('/workspace/b');
+    const internal = 'file:///jdt/b';
+    const deps = createResolverDeps(vscode, {
+      metadataProjectRoot: internal,
+      projectRootPaths: ['/workspace', project.fsPath],
+    });
+    const file = vscode.Uri.file('/workspace/b/bin/Test.class') as unknown as Uri;
+    const folder = vscode.Uri.file('/workspace/b/bin') as unknown as Uri;
+    type Failure = 'JAVA_PROJECT_METADATA_MISMATCH' | 'JAVA_LS_REQUEST_FAILED';
+    const unavailableClasspath = (code: Failure): ClasspathLookupOutcome => ({
+      status: 'unavailable',
+      issues: [{ code, level: 'warn', source: 'java-ls', phase: 'get-classpaths', message: code }],
+    });
+
+    const lookup = async (target: Uri, link?: string | Error, failure?: Failure) => {
+      const resolver = createTargetResolver({
+        ...deps,
+        isDirectory: async (targetPath) => targetPath === folder.fsPath,
+        getClasspathsOutcome: async () =>
+          failure ? unavailableClasspath(failure) : deps.getClasspathsOutcome(),
+        requestJavaProjectSettings: async (uri, _token, includeLink) => {
+          if (uri !== project.toString() || !includeLink) return undefined;
+          if (link instanceof Error) throw link;
+          return { settings: {}, declaredSourceOutputs: {}, linkedProjectUri: link };
+        },
+      });
+      const { resolution } = await resolver.resolveFileAnalysisTargetDetailed(
+        target,
+        undefined,
+        'artifact',
+      );
+      assert.strictEqual(resolution.status, 'ok');
+      return resolution.target.unit.sourceLookup.project;
+    };
+    const managed = { fallback: { uri: project, scope: 'all' } };
+    const linked = { fallback: { uri: project, scope: 'runtime' } };
+    const unavailable = { fallback: 'unavailable' };
+    assert.deepStrictEqual(await lookup(file, internal), linked);
+    assert.deepStrictEqual(await lookup(file, 'file:///jdt/a'), unavailable);
+    assert.deepStrictEqual(
+      await lookup(folder, internal, 'JAVA_PROJECT_METADATA_MISMATCH'),
+      linked,
+    );
+    assert.deepStrictEqual(
+      await lookup(folder, undefined, 'JAVA_PROJECT_METADATA_MISMATCH'),
+      unavailable,
+    );
+    for (const target of [file, folder]) {
+      assert.deepStrictEqual(await lookup(target, internal, 'JAVA_LS_REQUEST_FAILED'), linked);
+      assert.deepStrictEqual(await lookup(target, undefined, 'JAVA_LS_REQUEST_FAILED'), managed);
+    }
+
+    const linkError = new Error('Project settings unavailable');
+    assert.deepStrictEqual(
+      await lookup(folder, linkError, 'JAVA_PROJECT_METADATA_MISMATCH'),
+      unavailable,
+    );
+    assert.deepStrictEqual(await lookup(folder, linkError, 'JAVA_LS_REQUEST_FAILED'), managed);
   });
 
   it('distinguishes failed archive discovery from an empty project list', async () => {
@@ -1218,6 +1320,34 @@ describe('analysisTargetResolver', () => {
     const empty = await resolver.resolveFileAnalysisTargetDetailed(archive, undefined, 'artifact');
     assert.strictEqual(empty.resolution.status, 'ok');
     assert.strictEqual(empty.resolution.target.unit.sourceLookup.project, undefined);
+  });
+
+  it('keeps standalone bytecode fallback only when project discovery succeeds', async () => {
+    const vscode = installVscodeMock();
+    const { createTargetResolver } = await import('../workspace/analysisTargetResolver');
+    let roots: string[] | undefined;
+    const resolver = createTargetResolver({
+      ...createResolverDeps(vscode, {}),
+      isDirectory: async (file) => file.endsWith('classes'),
+      getClasspathsOutcome: async () => ({ status: 'unavailable', issues: [] }),
+      getJavaProjectRoots: async () => roots,
+    });
+    for (const name of ['/outside/Test.class', '/outside/classes']) {
+      const uri = vscode.Uri.file(name) as unknown as Uri;
+      for (const projects of [undefined, []]) {
+        roots = projects;
+        const { resolution } = await resolver.resolveFileAnalysisTargetDetailed(
+          uri,
+          undefined,
+          'artifact',
+        );
+        assert.strictEqual(resolution.status, 'ok');
+        assert.deepStrictEqual(
+          resolution.target.unit.sourceLookup.project,
+          projects === undefined ? { fallback: 'unavailable' } : undefined,
+        );
+      }
+    }
   });
 
   it('rejects a folder spanning multiple projects before metadata lookup', async () => {
