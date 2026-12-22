@@ -31,6 +31,23 @@ const defaultDeps: PathResolverDeps = {
   logger: Logger,
 };
 
+function buildWorkspaceSourceLookup(
+  projectRoots: readonly string[],
+  workspaceFolders: readonly string[],
+) {
+  // With JDT projects, only recover direct paths outside those projects.
+  const fallbackRoots =
+    projectRoots.length > 0
+      ? workspaceFolders.filter((folder) => !projectRoots.some((root) => samePath(root, folder)))
+      : workspaceFolders.flatMap((folder) =>
+          SOURCE_ROOTS.map((segments) => path.join(folder, ...segments)),
+        );
+  return {
+    projectUris: projectRoots.map((root) => Uri.file(root).toString()),
+    fallbackRootUris: fallbackRoots.map((root) => Uri.file(root).toString()),
+  };
+}
+
 export function createPathResolver(overrides: Partial<PathResolverDeps> = {}) {
   const deps: PathResolverDeps = { ...defaultDeps, ...overrides };
 
@@ -101,7 +118,7 @@ export function createPathResolver(overrides: Partial<PathResolverDeps> = {}) {
     token?: CancellationToken,
   ): Promise<Finding[]> {
     const fallbackOnly = typeof lookup === 'object' && 'fallback' in lookup;
-    const project = fallbackOnly ? lookup.fallback : lookup;
+    const target = fallbackOnly ? lookup.fallback : lookup;
     const shouldKeepFullPath = (finding: Finding) =>
       fallbackOnly && path.isAbsolute(finding.location.fullPath ?? '');
 
@@ -112,17 +129,22 @@ export function createPathResolver(overrides: Partial<PathResolverDeps> = {}) {
       if (realSourcePath) paths.add(realSourcePath);
     }
     let resolved: ReadonlyMap<string, string> = new Map();
-    if (project !== 'unavailable' && paths.size > 0 && !token?.isCancellationRequested) {
+    if (target !== 'unavailable' && paths.size > 0 && !token?.isCancellationRequested) {
       try {
+        const workspaceLookup = 'projectRoots' in target;
         resolved = await deps.requestProjectSourcePaths(
-          project.uri.toString(),
+          workspaceLookup
+            ? buildWorkspaceSourceLookup(target.projectRoots, target.workspaceFolders)
+            : target.uri.toString(),
           [...paths],
-          project.scope,
+          workspaceLookup ? 'all' : target.scope,
           token,
         );
       } catch (error) {
         if (!token?.isCancellationRequested) {
-          deps.logger.log(`Project source lookup failed for ${project.uri}: ${String(error)}`);
+          deps.logger.log(
+            `Project source lookup failed for ${'uri' in target ? target.uri : 'workspace'}: ${String(error)}`,
+          );
         }
       }
     }
