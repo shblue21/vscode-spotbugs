@@ -140,6 +140,7 @@ type VscodeMock = {
   Range: typeof MockRange;
   workspace: {
     workspaceFolders: WorkspaceFolder[];
+    workspaceFile?: MockUri;
     findFiles: (
       include: MockRelativePattern,
       exclude?: string,
@@ -163,6 +164,7 @@ type VscodeMock = {
     ) => { dispose: () => void };
     fs: {
       stat: (uri: MockUri) => Promise<unknown>;
+      writeFile: (uri: MockUri, content: Uint8Array) => Promise<void>;
     };
   };
   window: {
@@ -197,6 +199,7 @@ type VscodeMock = {
     showErrorMessage: (message: string) => Promise<string | undefined>;
     showInputBox: (options?: unknown) => Promise<string | undefined>;
     showOpenDialog: () => Promise<MockUri[] | undefined>;
+    showSaveDialog: (options: { defaultUri?: MockUri }) => Promise<MockUri | undefined>;
     showQuickPick: <T>(items: T[] | PromiseLike<T[]>, options?: unknown) => Promise<T | undefined>;
     activeTextEditor?: { document: { uri: MockUri } };
     registerWebviewViewProvider: (
@@ -321,6 +324,7 @@ function updateVscodeMock(target: VscodeMock, source: VscodeMock): void {
   Object.assign(target.workspace.fs, source.workspace.fs);
   target.workspace.findFiles = source.workspace.findFiles;
   target.workspace.workspaceFolders = source.workspace.workspaceFolders;
+  target.workspace.workspaceFile = source.workspace.workspaceFile;
   target.workspace.textDocuments = source.workspace.textDocuments;
   target.workspace.getConfiguration = source.workspace.getConfiguration;
   target.workspace.getWorkspaceFolder = source.workspace.getWorkspaceFolder;
@@ -345,6 +349,7 @@ function createVscodeMock(overrides: Partial<VscodeMock> = {}): VscodeMock {
   const workspaceFolders = overrides.workspace?.workspaceFolders ?? [];
   const workspace = {
     workspaceFolders,
+    workspaceFile: overrides.workspace?.workspaceFile,
     findFiles: overrides.workspace?.findFiles ?? (async () => []),
     textDocuments: overrides.workspace?.textDocuments ?? [],
     getConfiguration:
@@ -370,6 +375,7 @@ function createVscodeMock(overrides: Partial<VscodeMock> = {}): VscodeMock {
       (() => ({ dispose: () => undefined })),
     fs: {
       stat: overrides.workspace?.fs?.stat ?? (async () => ({})),
+      writeFile: overrides.workspace?.fs?.writeFile ?? (async () => undefined),
     },
   };
 
@@ -400,6 +406,7 @@ function createVscodeMock(overrides: Partial<VscodeMock> = {}): VscodeMock {
     showErrorMessage: overrides.window?.showErrorMessage ?? (async () => undefined),
     showInputBox: overrides.window?.showInputBox ?? (async () => undefined),
     showOpenDialog: overrides.window?.showOpenDialog ?? (async () => undefined),
+    showSaveDialog: overrides.window?.showSaveDialog ?? (async () => undefined),
     showQuickPick: overrides.window?.showQuickPick ?? (async () => undefined),
     showTextDocument: overrides.window?.showTextDocument ?? (async () => undefined),
     activeTextEditor: overrides.window?.activeTextEditor,
