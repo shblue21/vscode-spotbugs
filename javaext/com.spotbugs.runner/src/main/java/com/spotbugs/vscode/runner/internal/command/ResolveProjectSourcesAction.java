@@ -10,6 +10,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeSet;
 
 import org.eclipse.core.resources.IFile;
 import org.eclipse.core.resources.IProject;
@@ -25,7 +26,7 @@ import com.google.gson.JsonParser;
 import com.spotbugs.vscode.runner.api.CommandResponse;
 import com.spotbugs.vscode.runner.internal.SourcePathPolicy;
 
-/** Resolve reported paths against one Java project, including linked source folders. */
+/** Resolve reported paths across Java projects, including linked source folders. */
 public final class ResolveProjectSourcesAction extends AbstractCommandAction {
     @Override
     public String id() {
@@ -39,29 +40,55 @@ public final class ResolveProjectSourcesAction extends AbstractCommandAction {
 
     @Override
     protected CommandResponse run(ActionContext context) throws Exception {
-        String uri = context.requireStringArg(0, "projectUri");
+        Object target = context.get(0);
+        boolean workspaceLookup = target instanceof List<?>;
+        Set<String> uris = workspaceLookup
+                ? parseProjectUris((List<?>) target)
+                : Set.of(context.requireStringArg(0, "projectUri"));
         Set<String> paths = parsePaths(context.requireStringArg(1, "sourcePaths"));
         boolean runtimeOnly = isRuntimeOnly(context);
 
         Map<String, String> resolved = new LinkedHashMap<>();
-        if (paths.isEmpty()) return CommandResponse.success(List.of(resolved), null);
+        if (paths.isEmpty() || uris.isEmpty()) return CommandResponse.success(List.of(resolved), null);
 
-        IJavaProject javaProject = ProjectCommand.getJavaProjectFromUri(uri);
-        IProject project = javaProject.getProject();
-        Path unmanagedRoot = validateProjectLocation(project, Path.of(URI.create(uri)), runtimeOnly);
-
-        IWorkspaceRoot workspace = project.getWorkspace().getRoot();
-        List<IPath> roots = new ArrayList<>();
-        for (IClasspathEntry entry : javaProject.getRawClasspath()) {
-            if (entry.getEntryKind() == IClasspathEntry.CPE_SOURCE) roots.add(entry.getPath());
-        }
+        // Workspace lookups may include unmanaged folders even when test sources are allowed.
+        boolean allowLinkedFolder = workspaceLookup || runtimeOnly;
+        List<ProjectSources> projects = loadProjectSources(uris, allowLinkedFolder, context);
         for (String path : paths) {
-            Path match = findUniqueSource(javaProject, workspace, roots, path, runtimeOnly, context);
-            if (match != null && isWithinSourceBoundary(match, unmanagedRoot)) {
-                resolved.put(path, match.toString());
-            }
+            context.checkCanceled(cancellationErrorCode());
+            Path match = findUniqueSource(projects, path, runtimeOnly, context);
+            if (match != null) resolved.put(path, match.toString());
         }
         return CommandResponse.success(List.of(resolved), null);
+    }
+
+    static Set<String> parseProjectUris(List<?> values) throws CommandActionException {
+        // Stable traversal keeps the returned path consistent for aliases of the same file.
+        Set<String> uris = new TreeSet<>();
+        for (Object item : values) {
+            if (!(item instanceof String) || ((String) item).isBlank()) {
+                throw new CommandActionException("INVALID_ARGUMENT", "Expected project URI strings");
+            }
+            uris.add((String) item);
+        }
+        return uris;
+    }
+
+    private List<ProjectSources> loadProjectSources(Set<String> uris, boolean allowLinkedFolder,
+            ActionContext context) throws Exception {
+        List<ProjectSources> projects = new ArrayList<>();
+        for (String uri : uris) {
+            context.checkCanceled(cancellationErrorCode());
+            IJavaProject javaProject = ProjectCommand.getJavaProjectFromUri(uri);
+            IProject project = javaProject.getProject();
+            Path unmanagedRoot = validateProjectLocation(project, Path.of(URI.create(uri)), allowLinkedFolder);
+            List<IPath> roots = new ArrayList<>();
+            for (IClasspathEntry entry : javaProject.getRawClasspath()) {
+                if (entry.getEntryKind() == IClasspathEntry.CPE_SOURCE) roots.add(entry.getPath());
+            }
+            projects.add(new ProjectSources(javaProject, project.getWorkspace().getRoot(), roots, unmanagedRoot));
+        }
+        return projects;
     }
 
     static boolean isRuntimeOnly(ActionContext context) throws CommandActionException {
@@ -72,13 +99,13 @@ public final class ResolveProjectSourcesAction extends AbstractCommandAction {
     }
 
     /** Returns null for managed projects, which can register external source folders. */
-    private static Path validateProjectLocation(IProject project, Path requested, boolean runtimeOnly)
+    private static Path validateProjectLocation(IProject project, Path requested, boolean allowLinkedFolder)
             throws IOException, CommandActionException {
         URI location = project.getLocationURI();
         if (location != null && Files.isSameFile(Path.of(location), requested)) return null;
 
         // JDT LS lists unmanaged folders by their linked workspace location.
-        IPath folder = runtimeOnly ? ProjectUtils.getProjectRealFolder(project) : null;
+        IPath folder = allowLinkedFolder ? ProjectUtils.getProjectRealFolder(project) : null;
         if (folder == null || !Files.isSameFile(folder.toFile().toPath(), requested)) {
             throw new CommandActionException("JAVA_PROJECT_METADATA_MISMATCH", "Unexpected Java project");
         }
@@ -89,31 +116,34 @@ public final class ResolveProjectSourcesAction extends AbstractCommandAction {
         return unmanagedRoot == null || source.toRealPath().startsWith(unmanagedRoot);
     }
 
-    Path findUniqueSource(IJavaProject javaProject, IWorkspaceRoot workspace, List<IPath> roots,
-            String path, boolean runtimeOnly, ActionContext context) throws CommandActionException, IOException {
+    Path findUniqueSource(List<ProjectSources> projects, String path, boolean runtimeOnly, ActionContext context)
+            throws CommandActionException, IOException {
         Path match = null;
-        List<IClasspathEntry> owners = new ArrayList<>();
-        for (IPath root : roots) {
-            context.checkCanceled(cancellationErrorCode());
-            IFile file = workspace.getFile(root.append(path));
-            if (!file.exists()) continue;
+        boolean hasRuntimeSource = false;
+        for (ProjectSources sources : projects) {
+            boolean matchedInProject = false;
+            for (IPath root : sources.roots) {
+                context.checkCanceled(cancellationErrorCode());
+                IFile file = sources.workspace.getFile(root.append(path));
+                if (!file.exists()) continue;
 
-            // A nested source root may own this file even when its parent excludes it.
-            IClasspathEntry owner = javaProject.findContainingClasspathEntry(file);
-            if (owner == null || !owner.getPath().equals(root)) continue;
+                // A nested source root may own this file even when its parent excludes it.
+                IClasspathEntry owner = sources.project.findContainingClasspathEntry(file);
+                if (owner == null || !owner.getPath().equals(root)) continue;
 
-            IPath fileLocation = file.getLocation();
-            if (fileLocation == null) continue;
-            Path candidate = fileLocation.toFile().toPath();
-            if (!Files.isRegularFile(candidate)) continue;
-            if (match != null && !Files.isSameFile(match, candidate)) {
-                return null;
+                IPath fileLocation = file.getLocation();
+                if (fileLocation == null) continue;
+                Path candidate = fileLocation.toFile().toPath();
+                if (!Files.isRegularFile(candidate)) continue;
+                if (match != null && !Files.isSameFile(match, candidate)) return null;
+                match = candidate;
+                matchedInProject = true;
+                if (runtimeOnly && !owner.isTest()) hasRuntimeSource = true;
             }
-            match = candidate;
-            owners.add(owner);
+            if (matchedInProject && !isWithinSourceBoundary(match, sources.unmanagedRoot)) return null;
         }
-        // A test source can make a runtime source ambiguous. Check scope only after resolving the file.
-        if (runtimeOnly && owners.stream().allMatch(IClasspathEntry::isTest)) return null;
+        // Test sources participate in ambiguity even during runtime lookup.
+        if (runtimeOnly && !hasRuntimeSource) return null;
         return match;
     }
 
@@ -131,5 +161,19 @@ public final class ResolveProjectSourcesAction extends AbstractCommandAction {
             throw new CommandActionException("INVALID_ARGUMENT", "Expected an array of source paths");
         }
         return paths;
+    }
+
+    static final class ProjectSources {
+        final IJavaProject project;
+        final IWorkspaceRoot workspace;
+        final List<IPath> roots;
+        final Path unmanagedRoot;
+
+        ProjectSources(IJavaProject project, IWorkspaceRoot workspace, List<IPath> roots, Path unmanagedRoot) {
+            this.project = project;
+            this.workspace = workspace;
+            this.roots = roots;
+            this.unmanagedRoot = unmanagedRoot;
+        }
     }
 }

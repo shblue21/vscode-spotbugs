@@ -3,9 +3,11 @@ package com.spotbugs.vscode.runner.internal.command;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 
 import java.lang.reflect.Proxy;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -28,6 +30,8 @@ import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import com.spotbugs.vscode.runner.DelegateCommandHandler;
 import com.spotbugs.vscode.runner.internal.command.AbstractCommandAction.ActionContext;
+import com.spotbugs.vscode.runner.internal.command.AbstractCommandAction.CommandActionException;
+import com.spotbugs.vscode.runner.internal.command.ResolveProjectSourcesAction.ProjectSources;
 
 public class ResolveProjectSourcesActionTest {
     private final DelegateCommandHandler handler = new DelegateCommandHandler();
@@ -60,6 +64,23 @@ public class ResolveProjectSourcesActionTest {
             assertEquals("INVALID_ARGUMENT", firstError(response));
         }
         assertEquals("ANALYSIS_CANCELLED", firstError(execute(paths, true)));
+    }
+
+    @Test
+    public void validatesProjectListsBeforeLookingUpAnyProject() throws CommandActionException {
+        String uri = "file:///project-b";
+        String other = "file:///project-a";
+        List<String> input = List.of(uri, other, uri);
+        assertEquals(List.of(other, uri), List.copyOf(ResolveProjectSourcesAction.parseProjectUris(input)));
+
+        String paths = "[\"demo/Broken.java\"]";
+        JsonObject empty = executeFor(List.of(), paths, false);
+        assertEquals(0, empty.getAsJsonArray("errors").size());
+        assertTrue(empty.getAsJsonArray("results").get(0).getAsJsonObject().entrySet().isEmpty());
+        for (Object invalid : Arrays.asList(42, false, "", "  ", null)) {
+            assertEquals("INVALID_ARGUMENT", firstError(executeFor(Arrays.asList(uri, invalid), paths, false)));
+        }
+        assertEquals("ANALYSIS_CANCELLED", firstError(executeFor(List.of(uri), paths, true)));
     }
 
     @Test
@@ -96,27 +117,82 @@ public class ResolveProjectSourcesActionTest {
         ResolveProjectSourcesAction action = new ResolveProjectSourcesAction();
         ActionContext context = new ActionContext(null, null);
 
+        ProjectSources ambiguous = new ProjectSources(project, workspace, mainFirst, null);
+        ProjectSources unique = new ProjectSources(excluded, workspace, testFirst, null);
         for (boolean runtimeOnly : List.of(false, true)) {
-            assertNull(action.findUniqueSource(
-                    project, workspace, mainFirst, path, runtimeOnly, context));
-            assertNull(action.findUniqueSource(
-                    project, workspace, testFirst, path, runtimeOnly, context));
-            assertEquals(source, action.findUniqueSource(
-                    excluded, workspace, testFirst, path, runtimeOnly, context));
-            assertNull(action.findUniqueSource(
-                    excluded, workspace, testOnly, path, runtimeOnly, context));
-            assertNull(action.findUniqueSource(
-                    nested, workspace, testOnly, path, runtimeOnly, context));
+            assertNull(action.findUniqueSource(List.of(ambiguous), path, runtimeOnly, context));
+            assertNull(action.findUniqueSource(single(project, workspace, testFirst), path, runtimeOnly, context));
+            assertEquals(source, action.findUniqueSource(List.of(unique), path, runtimeOnly, context));
+            assertNull(action.findUniqueSource(single(excluded, workspace, testOnly), path, runtimeOnly, context));
+            assertNull(action.findUniqueSource(single(nested, workspace, testOnly), path, runtimeOnly, context));
         }
-        assertEquals(other, action.findUniqueSource(project, workspace, testOnly, path, false, context));
-        assertNull(action.findUniqueSource(project, workspace, testOnly, path, true, context));
+        assertEquals(other, action.findUniqueSource(single(project, workspace, testOnly), path, false, context));
+        assertNull(action.findUniqueSource(single(project, workspace, testOnly), path, true, context));
+
+        assertNull(action.findUniqueSource(List.of(ambiguous, unique), path, false, context));
+        assertNull(action.findUniqueSource(List.of(unique, ambiguous), path, false, context));
 
         // Both roots can link to the same physical source.
         IFile alias = file(source);
         IWorkspaceRoot linked = stub(IWorkspaceRoot.class, (method, args) ->
                 main.append(path).equals(args[0]) ? first : alias);
-        assertEquals(source, action.findUniqueSource(project, linked, mainFirst, path, true, context));
-        assertEquals(source, action.findUniqueSource(project, linked, testFirst, path, true, context));
+        assertEquals(source, action.findUniqueSource(single(project, linked, mainFirst), path, true, context));
+        assertEquals(source, action.findUniqueSource(single(project, linked, testFirst), path, true, context));
+
+        NullProgressMonitor monitor = new NullProgressMonitor();
+        IWorkspaceRoot cancelOnFirstFile = stub(IWorkspaceRoot.class, (method, args) -> {
+            monitor.setCanceled(true);
+            return files.get(args[0]);
+        });
+        CommandActionException cancelled = assertThrows(CommandActionException.class,
+                () -> action.findUniqueSource(single(project, cancelOnFirstFile, mainFirst),
+                        path, false, new ActionContext(null, monitor)));
+        assertEquals("ANALYSIS_CANCELLED", cancelled.getCode());
+    }
+
+    private static List<ProjectSources> single(IJavaProject project, IWorkspaceRoot workspace, List<IPath> roots) {
+        return List.of(new ProjectSources(project, workspace, roots, null));
+    }
+
+    @Test
+    public void checksUniquenessAcrossProjectsBeforeFilteringTestSources() throws Exception {
+        ResolveProjectSourcesAction action = new ResolveProjectSourcesAction();
+        ActionContext context = new ActionContext(null, null);
+        String path = "demo/Broken.java";
+        Path source = folder.newFile("Broken.java").toPath();
+        Path unmanagedRoot = folder.newFolder("unmanaged").toPath();
+        Path alias = Files.createLink(unmanagedRoot.resolve("Broken.java"), source);
+        Path other = folder.newFile("Other.java").toPath();
+
+        ProjectSources main = sources("/a/src", source, false);
+        ProjectSources test = sources("/b/test", other, true);
+        ProjectSources shared = sources("/c/test", alias, true);
+        ProjectSources empty = new ProjectSources(test.project, test.workspace, List.of(), unmanagedRoot);
+        Path missingFile = folder.newFolder("empty").toPath().resolve("Broken.java");
+        ProjectSources missing = sources("/d/src", missingFile, false);
+        for (boolean runtimeOnly : List.of(false, true)) {
+            assertNull(action.findUniqueSource(List.of(main, test, main), path, runtimeOnly, context));
+            assertNull(action.findUniqueSource(List.of(test, main), path, runtimeOnly, context));
+            for (ProjectSources noMatch : List.of(empty, missing)) {
+                assertEquals(source, action.findUniqueSource(List.of(main, noMatch), path, runtimeOnly, context));
+                assertEquals(source, action.findUniqueSource(List.of(noMatch, main), path, runtimeOnly, context));
+            }
+
+            Path sharedFirst = action.findUniqueSource(List.of(shared, main), path, runtimeOnly, context);
+            Path mainFirst = action.findUniqueSource(List.of(main, shared), path, runtimeOnly, context);
+            assertTrue(Files.isSameFile(source, sharedFirst));
+            assertTrue(Files.isSameFile(source, mainFirst));
+        }
+        ProjectSources outside = new ProjectSources(main.project, main.workspace, main.roots, unmanagedRoot);
+        assertNull(action.findUniqueSource(List.of(outside, shared), path, false, context));
+    }
+
+    private static ProjectSources sources(String root, Path source, boolean test) {
+        IPath path = new org.eclipse.core.runtime.Path(root);
+        IClasspathEntry entry = sourceEntry(path, test);
+        IFile file = file(source);
+        IWorkspaceRoot workspace = stub(IWorkspaceRoot.class, (method, args) -> file);
+        return new ProjectSources(projectWithOwners(f -> entry), workspace, List.of(path), null);
     }
 
     private static IClasspathEntry sourceEntry(IPath path, boolean test) {
@@ -136,7 +212,7 @@ public class ResolveProjectSourcesActionTest {
 
     private static IFile file(Path path) {
         return stub(IFile.class, (method, args) -> {
-            if ("exists".equals(method)) return true;
+            if ("exists".equals(method)) return Files.exists(path);
             if ("getLocation".equals(method)) return org.eclipse.core.runtime.Path.fromOSString(path.toString());
             throw new AssertionError(method);
         });
@@ -148,9 +224,13 @@ public class ResolveProjectSourcesActionTest {
     }
 
     private JsonObject execute(String paths, boolean cancelled, Object... scope) {
+        return executeFor("file:///project-b", paths, cancelled, scope);
+    }
+
+    private JsonObject executeFor(Object projects, String paths, boolean cancelled, Object... scope) {
         NullProgressMonitor monitor = new NullProgressMonitor();
         monitor.setCanceled(cancelled);
-        List<Object> args = new ArrayList<>(List.of("file:///project-b", paths));
+        List<Object> args = new ArrayList<>(List.of(projects, paths));
         args.addAll(Arrays.asList(scope));
         Object response = handler.executeCommand("java.spotbugs.resolveProjectSources", args, monitor);
         return JsonParser.parseString((String) response).getAsJsonObject();
