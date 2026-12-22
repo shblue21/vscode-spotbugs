@@ -4,7 +4,8 @@ import type { Finding } from '../model/finding';
 import type { PathResolverDeps } from '../workspace/pathResolver';
 import { installVscodeMock, resetVscodeMock } from './helpers/mockVscode';
 
-installVscodeMock();
+const vscodeMock = installVscodeMock();
+const { FileType } = vscodeMock;
 
 describe('pathResolver', () => {
   beforeEach(() => {
@@ -24,8 +25,11 @@ describe('pathResolver', () => {
         },
         statPath: async (candidatePath) => {
           statCalls.push(candidatePath);
+          if (candidatePath === '/workspace/source-a/com/acme/Foo.java') {
+            return { type: FileType.Directory };
+          }
           if (candidatePath === '/workspace/source-b/com/acme/Foo.java') {
-            return {};
+            return { type: FileType.File | FileType.SymbolicLink };
           }
           throw new Error('not found');
         },
@@ -59,8 +63,11 @@ describe('pathResolver', () => {
         getProjectRootPaths: async () => ['/workspace/project'],
         statPath: async (candidatePath) => {
           statCalls.push(candidatePath);
+          if (candidatePath === '/workspace/project/src/main/java/com/acme/Foo.java') {
+            return { type: FileType.Directory | FileType.SymbolicLink };
+          }
           if (candidatePath === '/workspace/project/src/test/java/com/acme/Foo.java') {
-            return {};
+            return { type: FileType.File };
           }
           throw new Error('not found');
         },
@@ -78,6 +85,55 @@ describe('pathResolver', () => {
       '/workspace/project/src/test/java/com/acme/Foo.java',
     ]);
     assert.strictEqual(classpathCalls, 0);
+  });
+
+  it('checks a direct path in the primary folder only after project sources miss', async () => {
+    const { createPathResolver } = await import('../workspace/pathResolver');
+    const { getBestEffortFileUri } = await import('../workspace/findingLocator');
+    vscodeMock.workspace.workspaceFolders = [
+      { name: 'a', uri: vscodeMock.Uri.file('/a') },
+      { name: 'b', uri: vscodeMock.Uri.file('/b') },
+      { name: 'c', uri: vscodeMock.Uri.file('/c') },
+    ];
+    const files = new Set([
+      '/b/src/main/java/demo/Found.java',
+      '/a/demo/Found.java',
+      '/c/demo/Missing.java',
+    ]);
+    const resolver = createPathResolver({
+      getClasspaths: async () => undefined,
+      getProjectRootPaths: async () => ['/b'],
+      statPath: async (candidate) => {
+        if (files.has(candidate)) return { type: FileType.File };
+        if (candidate === '/a/demo/Folder.java') return { type: FileType.Directory };
+        if (candidate === '/a/demo/Linked.java') {
+          return { type: FileType.File | FileType.SymbolicLink };
+        }
+        throw new Error('not found');
+      },
+    });
+    const missing = makeFinding('demo/Missing.java');
+    const [found, absent, directory, linked] = await resolver.addFullPaths(
+      [
+        makeFinding('demo/Found.java'),
+        missing,
+        makeFinding('demo/Folder.java'),
+        makeFinding('demo/Linked.java'),
+      ],
+      { roots: [] },
+    );
+    assert.strictEqual(found.location.fullPath, '/b/src/main/java/demo/Found.java');
+    assert.strictEqual(getBestEffortFileUri(absent), undefined);
+    assert.strictEqual(getBestEffortFileUri(directory), undefined);
+    assert.strictEqual(getBestEffortFileUri(linked)?.fsPath, '/a/demo/Linked.java');
+
+    files.add('/a/demo/Missing.java');
+    assert.strictEqual(
+      await resolver.resolveSourceFullPath('demo/Missing.java'),
+      '/a/demo/Missing.java',
+    );
+    const [recovered] = await resolver.addFullPaths([missing], { roots: [] });
+    assert.strictEqual(getBestEffortFileUri(recovered)?.fsPath, '/a/demo/Missing.java');
   });
 
   it('rechecks project output paths once with JDT, including paths already filled by the runner', async () => {
@@ -212,7 +268,7 @@ describe('pathResolver', () => {
         },
         statPath: async (candidatePath) => {
           if (candidatePath.startsWith('/workspace/project-a/source/')) {
-            return {};
+            return { type: FileType.File };
           }
           throw new Error('not found');
         },
@@ -247,7 +303,7 @@ describe('pathResolver', () => {
           requestedProjects.push(projectPath);
           return classpathResult([`${projectPath}/source`]);
         },
-        statPath: async () => ({}),
+        statPath: async () => ({ type: FileType.File }),
       }),
     );
 

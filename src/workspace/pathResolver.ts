@@ -1,10 +1,11 @@
-import { Uri, workspace, type CancellationToken } from 'vscode';
+import { FileType, Uri, workspace, type CancellationToken, type FileStat } from 'vscode';
 import * as path from 'path';
 import { Logger } from '../core/logger';
 import { requestProjectSourcePaths } from '../lsp/javaLsGateway';
 import type { ProjectLookupPolicy, SourceLookupContext } from '../model/analysisExecutionUnit';
 import type { Finding } from '../model/finding';
 import { getClasspaths } from './classpathService';
+import { isPathInsideOrEqual, samePath } from './pathIdentity';
 import { getProjectRootPaths } from './projectDiscovery';
 import { getPrimaryWorkspaceFolder } from './workspaceRoots';
 
@@ -17,7 +18,7 @@ export interface PathResolverDeps {
   getClasspaths: typeof getClasspaths;
   getProjectRootPaths: typeof getProjectRootPaths;
   getPrimaryWorkspaceFolder: typeof getPrimaryWorkspaceFolder;
-  statPath(candidatePath: string): Promise<unknown>;
+  statPath(candidate: string): Promise<Pick<FileStat, 'type'>>;
   logger: LoggerLike;
 }
 
@@ -26,7 +27,7 @@ const defaultDeps: PathResolverDeps = {
   getClasspaths,
   getProjectRootPaths,
   getPrimaryWorkspaceFolder,
-  statPath: async (candidatePath) => workspace.fs.stat(Uri.file(candidatePath)),
+  statPath: async (candidate) => workspace.fs.stat(Uri.file(candidate)),
   logger: Logger,
 };
 
@@ -45,20 +46,13 @@ export function createPathResolver(overrides: Partial<PathResolverDeps> = {}) {
     }
   }
 
-  async function firstExistingPath(
-    roots: readonly string[],
-    realSourcePath: string,
-  ): Promise<string | null> {
-    for (const root of roots) {
-      const candidatePath = path.join(root, realSourcePath);
-      try {
-        await deps.statPath(candidatePath);
-        return candidatePath;
-      } catch {
-        // Try the next candidate.
-      }
+  async function isSourceFile(candidate: string): Promise<boolean> {
+    try {
+      const { type } = await deps.statPath(candidate);
+      return (type & FileType.File) !== 0;
+    } catch {
+      return false;
     }
-    return null;
   }
 
   async function resolveWithSourcepaths(
@@ -66,27 +60,27 @@ export function createPathResolver(overrides: Partial<PathResolverDeps> = {}) {
     sourcepaths: readonly string[] | undefined,
     loadFallbackRoots: () => Promise<readonly string[]>,
   ): Promise<string | null> {
-    if (sourcepaths && sourcepaths.length > 0) {
-      const resolved = await firstExistingPath(sourcepaths, realSourcePath);
-      if (resolved) {
-        return resolved;
-      }
+    for (const root of sourcepaths ?? []) {
+      const candidate = path.join(root, realSourcePath);
+      if (await isSourceFile(candidate)) return candidate;
     }
 
     const rootCandidates = await loadFallbackRoots();
     for (const root of rootCandidates) {
       for (const segments of SOURCE_ROOTS) {
-        const candidatePath = path.join(root, ...segments, realSourcePath);
-        try {
-          await deps.statPath(candidatePath);
-          return candidatePath;
-        } catch {
-          // Try the next common source root.
-        }
+        const candidate = path.join(root, ...segments, realSourcePath);
+        if (await isSourceFile(candidate)) return candidate;
       }
     }
 
-    return null;
+    // Preserve the primary folder's direct-path fallback. Other folders could shadow registered sources.
+    const primary = deps.getPrimaryWorkspaceFolder()?.uri;
+    if (!primary || primary.scheme !== 'file') return null;
+    if (rootCandidates.some((root) => samePath(root, primary.fsPath))) return null;
+
+    const candidate = path.join(primary.fsPath, realSourcePath);
+    if (!isPathInsideOrEqual(primary.fsPath, candidate)) return null;
+    return (await isSourceFile(candidate)) ? candidate : null;
   }
 
   async function resolveSourceFullPath(
