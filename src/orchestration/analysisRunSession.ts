@@ -14,6 +14,7 @@ import type {
   ProjectAnalysisWarning,
   WorkspaceExecutionResult,
 } from '../services/analysisService';
+import { canAnalyzeProjectAfterBuild, type buildJavaAuto } from '../services/workspaceBuildService';
 import { projectFailureStatus, type ProjectResult } from '../services/projectResult';
 import type { WorkspaceProjectDiscoveryResult } from '../workspace/projectDiscovery';
 import type { AnalysisRunLease } from './analysisRunCoordinator';
@@ -72,7 +73,7 @@ export interface AnalysisSessionDependencies {
     notify?: AnalysisProgressCallbacks,
     token?: CancellationToken,
   ): Promise<WorkspaceExecutionResult>;
-  buildWorkspaceAuto(token?: CancellationToken): Promise<number | undefined>;
+  buildJavaAuto: typeof buildJavaAuto;
   getWorkspaceFolderUris(): readonly Uri[];
   getWorkspaceProjectDiscovery(
     workspaceFolderUris: readonly Uri[],
@@ -112,7 +113,7 @@ async function runFileBody(args: RunFileAnalysisSessionArgs): Promise<void> {
   args.tree.showLoading();
 
   if (kind === 'project') {
-    const build = await dependencies.buildWorkspaceAuto(args.lease.token);
+    const build = await dependencies.buildJavaAuto(resource, args.lease.token);
     if (!args.lease.isCurrent()) return;
     if (
       args.lease.token?.isCancellationRequested ||
@@ -120,6 +121,9 @@ async function runFileBody(args: RunFileAnalysisSessionArgs): Promise<void> {
     ) {
       args.tree.showAnalysisFailure(l10n.t('Analysis cancelled'), ERROR_ANALYSIS_CANCELLED);
       return;
+    }
+    if (!canAnalyzeProjectAfterBuild(build)) {
+      throw new Error(l10n.t('The Java project build did not complete.'));
     }
   }
 
@@ -179,7 +183,7 @@ async function runWorkspaceBody(args: RunWorkspaceAnalysisSessionArgs): Promise<
       return;
     }
     progress.report({ message: l10n.t('Building Java workspace...') });
-    const buildResult = await dependencies.buildWorkspaceAuto(token);
+    const buildResult = await dependencies.buildJavaAuto('workspace', token);
     if (!args.lease.isCurrent()) {
       return;
     }

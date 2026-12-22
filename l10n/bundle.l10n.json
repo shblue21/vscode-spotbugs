@@ -234,6 +234,7 @@
   "SpotBugs: No Java projects were reported by the Java Language Server; workspace-folder analysis was used.": "SpotBugs: No Java projects were reported by the Java Language Server; workspace-folder analysis was used.",
   "SpotBugs: Java build output metadata was unavailable or unusable for the selected target; output folder fallback was used.": "SpotBugs: Java build output metadata was unavailable or unusable for the selected target; output folder fallback was used.",
   "SpotBugs: Java project metadata lookup failed; analysis continued with fallback behavior.": "SpotBugs: Java project metadata lookup failed; analysis continued with fallback behavior.",
+  "The Java project build did not complete.": "The Java project build did not complete.",
   "Building Java workspace...": "Building Java workspace...",
   "No workspace folder found.": "No workspace folder found.",
   "Unknown error": "Unknown error",

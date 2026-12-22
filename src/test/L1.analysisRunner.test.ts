@@ -308,7 +308,7 @@ describe('analysisRunner', () => {
         onCancellationRequested: () => ({ dispose: () => undefined }),
       };
       assert.strictEqual(
-        await args.dependencies.buildWorkspaceAuto(token),
+        await args.dependencies.buildJavaAuto('workspace', token),
         JavaCompileWorkspaceStatus.cancelled,
       );
       const builds = commandCalls.filter(([command]) => command === 'java.workspace.compile');

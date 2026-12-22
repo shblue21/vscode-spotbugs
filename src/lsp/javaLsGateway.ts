@@ -1,5 +1,5 @@
 import * as path from 'path';
-import { commands, type CancellationToken } from 'vscode';
+import { commands, type CancellationToken, type Uri } from 'vscode';
 import { JavaLanguageServerCommands, SpotBugsLSCommands } from '../constants/commands';
 import type { ProjectSourceScope } from '../model/analysisExecutionUnit';
 import { decodeCommandResponseEnvelope } from './commandResponseEnvelope';
@@ -144,10 +144,26 @@ export async function requestAllJavaProjects(
   );
 }
 
+export async function requestProjectBuild(
+  project: Uri,
+  full: boolean,
+  token?: CancellationToken,
+): Promise<number | undefined> {
+  return commands.executeCommand<number>(
+    JavaLanguageServerCommands.BUILD_PROJECT,
+    project,
+    full,
+    ...(token ? [token] : []),
+  );
+}
+
 export async function requestWorkspaceBuild(
   full: boolean,
   token?: CancellationToken,
 ): Promise<number | undefined> {
-  const args = token ? [full, token] : [full];
-  return commands.executeCommand<number>(JavaLanguageServerCommands.COMPILE_WORKSPACE, ...args);
+  return commands.executeCommand<number>(
+    JavaLanguageServerCommands.COMPILE_WORKSPACE,
+    full,
+    ...(token ? [token] : []),
+  );
 }

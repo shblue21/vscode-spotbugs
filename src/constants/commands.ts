@@ -1,15 +1,18 @@
 export namespace JavaLanguageServerCommands {
   export const EXECUTE_WORKSPACE_COMMAND: string = 'java.execute.workspaceCommand';
-  // vscode-java standardLanguageClient command, true is full compile, false is incremental compile
+  // Both build commands use true for a full rebuild and false for an incremental build.
   export const COMPILE_WORKSPACE: string = 'java.workspace.compile';
+  export const BUILD_PROJECT: string = 'java.project.build';
   export const GET_CLASSPATHS: string = 'java.project.getClasspaths';
   export const IS_TEST_FILE: string = 'java.project.isTestFile';
   export const GET_ALL_JAVA_PROJECTS: string = 'java.project.getAll';
 }
 
+/** Raw build statuses returned by the Java language server. */
 export enum JavaCompileWorkspaceStatus {
   failed = 0,
   succeeded = 1,
+  withError = 2,
   cancelled = 3,
 }
 

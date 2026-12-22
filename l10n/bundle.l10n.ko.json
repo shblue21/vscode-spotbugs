@@ -234,6 +234,7 @@
   "SpotBugs: No Java projects were reported by the Java Language Server; workspace-folder analysis was used.": "SpotBugs: Java 언어 서버가 보고한 Java 프로젝트가 없어 워크스페이스 폴더 분석을 사용했습니다.",
   "SpotBugs: Java build output metadata was unavailable or unusable for the selected target; output folder fallback was used.": "SpotBugs: 선택한 대상의 Java 빌드 출력 정보를 사용할 수 없어 출력 폴더를 대신 사용했습니다.",
   "SpotBugs: Java project metadata lookup failed; analysis continued with fallback behavior.": "SpotBugs: Java 프로젝트 메타데이터 조회에 실패해 대체 방식으로 분석을 계속했습니다.",
+  "The Java project build did not complete.": "Java 프로젝트 빌드가 완료되지 않았습니다.",
   "Building Java workspace...": "Java 워크스페이스 빌드 중...",
   "No workspace folder found.": "열린 워크스페이스 폴더가 없습니다.",
   "Unknown error": "알 수 없는 오류",
