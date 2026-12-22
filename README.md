@@ -57,6 +57,8 @@ SpotBugs checks compiled Java classes. Workspace and project analysis build thro
 | **Export SpotBugs Results (SARIF)** / **Export SpotBugs Results (HTML)** | Export results matching the current search and filters. |
 | **Reset SpotBugs Results** | Clear results and editor diagnostics. |
 
+If the Java language server returns no projects, workspace analysis checks all workspace folders and looks for nested Maven and Gradle projects. A nested project needs a `pom.xml`, `build.gradle` or `build.gradle.kts` and compiled classes in its standard main output. SpotBugs skips a nested project if a higher-priority output would cause it to analyze different bytecode. This fallback checks files on disk, so it can include projects outside the parent build. Add linked projects as workspace folders to include them.
+
 ### Open a saved XML report
 
 Choose **SpotBugs: Open XML Report...** and select a native SpotBugs XML file, such as Maven's `target/spotbugsXml.xml` or Gradle's `build/reports/spotbugs/main.xml`. The Maven site summary (`target/spotbugs.xml`) is unsupported. The Java language server must be running.
