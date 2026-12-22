@@ -2,7 +2,7 @@ import { Uri, workspace, type CancellationToken } from 'vscode';
 import * as path from 'path';
 import { Logger } from '../core/logger';
 import { requestProjectSourcePaths } from '../lsp/javaLsGateway';
-import type { ProjectSourceLookup, SourceLookupContext } from '../model/analysisExecutionUnit';
+import type { ProjectLookupPolicy, SourceLookupContext } from '../model/analysisExecutionUnit';
 import type { Finding } from '../model/finding';
 import { getClasspaths } from './classpathService';
 import { getProjectRootPaths } from './projectDiscovery';
@@ -103,12 +103,19 @@ export function createPathResolver(overrides: Partial<PathResolverDeps> = {}) {
 
   async function resolveProjectFindings(
     findings: Finding[],
-    project: ProjectSourceLookup,
+    lookup: ProjectLookupPolicy,
     token?: CancellationToken,
   ): Promise<Finding[]> {
+    const fallbackOnly = typeof lookup === 'object' && 'fallback' in lookup;
+    const project = fallbackOnly ? lookup.fallback : lookup;
+    const shouldKeepFullPath = (finding: Finding) =>
+      fallbackOnly && path.isAbsolute(finding.location.fullPath ?? '');
+
     const paths = new Set<string>();
-    for (const { location } of findings) {
-      if (location.realSourcePath) paths.add(location.realSourcePath);
+    for (const finding of findings) {
+      if (shouldKeepFullPath(finding)) continue;
+      const { realSourcePath } = finding.location;
+      if (realSourcePath) paths.add(realSourcePath);
     }
     let resolved: ReadonlyMap<string, string> = new Map();
     if (project !== 'unavailable' && paths.size > 0 && !token?.isCancellationRequested) {
@@ -126,8 +133,8 @@ export function createPathResolver(overrides: Partial<PathResolverDeps> = {}) {
       }
     }
 
-    // The runner's first filesystem match may be excluded or ambiguous in JDT.
     return findings.map((finding) => {
+      if (shouldKeepFullPath(finding)) return finding;
       const { location } = finding;
       const fullPath = location.realSourcePath ? resolved.get(location.realSourcePath) : undefined;
       return {
