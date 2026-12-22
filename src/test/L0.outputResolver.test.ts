@@ -6,6 +6,7 @@ import type { CancellationToken } from 'vscode';
 import { containsMatchingFile } from '../workspace/fileTraversal';
 import {
   findOutputFolderFromProject,
+  hasMatchingMainOutput,
   hasClassTargets,
   hasLooseClassTargets,
   isBytecodeTarget,
@@ -72,6 +73,34 @@ describe('outputResolver', () => {
       assert.strictEqual(visited, 1);
       assert.strictEqual(await hasLooseClassTargets(dir, token as CancellationToken), false);
       assert.strictEqual(await hasLooseClassTargets(dir), true);
+    });
+  });
+
+  it('stops checking earlier outputs when project discovery is cancelled', async () => {
+    await withTempDir(async (dir) => {
+      const token = { isCancellationRequested: false };
+      const root = await fs.promises.realpath(dir);
+      const gradleOutput = path.join(root, 'build/classes/java/main');
+      await writeFile(path.join(gradleOutput, 'nested', 'readme.txt'));
+      await writeFile(path.join(root, 'target/classes/Foo.class'));
+      const directoriesRead: string[] = [];
+      const originalReaddir = fs.promises.readdir;
+      try {
+        fs.promises.readdir = new Proxy(originalReaddir, {
+          apply(target, receiver, args) {
+            directoriesRead.push(args[0]);
+            if (args[0] === gradleOutput) token.isCancellationRequested = true;
+            return Reflect.apply(target, receiver, args);
+          },
+        });
+        assert.strictEqual(
+          await hasMatchingMainOutput(root, 'maven', token as CancellationToken),
+          false,
+        );
+        assert.deepStrictEqual(directoriesRead, [gradleOutput]);
+      } finally {
+        fs.promises.readdir = originalReaddir;
+      }
     });
   });
 

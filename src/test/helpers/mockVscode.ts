@@ -75,6 +75,13 @@ class MockUri {
   }
 }
 
+class MockRelativePattern {
+  constructor(
+    readonly baseUri: MockUri,
+    readonly pattern: string,
+  ) {}
+}
+
 class MockThemeIcon {
   constructor(public readonly id: string) {}
 }
@@ -124,6 +131,7 @@ const MockFileType = { File: 1, Directory: 2, SymbolicLink: 64 };
 type VscodeMock = {
   FileType: typeof MockFileType;
   Uri: typeof MockUri;
+  RelativePattern: typeof MockRelativePattern;
   EventEmitter: typeof MockEventEmitter;
   TreeItem: typeof MockTreeItem;
   TreeItemCollapsibleState: typeof MockTreeItemCollapsibleState;
@@ -132,6 +140,12 @@ type VscodeMock = {
   Range: typeof MockRange;
   workspace: {
     workspaceFolders: WorkspaceFolder[];
+    findFiles: (
+      include: MockRelativePattern,
+      exclude?: string,
+      maxResults?: number,
+      token?: import('vscode').CancellationToken,
+    ) => Promise<MockUri[]>;
     textDocuments: unknown[];
     getConfiguration: (section?: string) => {
       get: <T>(key: string) => T | undefined;
@@ -305,6 +319,7 @@ function createTelemetryWrapperMock(
 
 function updateVscodeMock(target: VscodeMock, source: VscodeMock): void {
   Object.assign(target.workspace.fs, source.workspace.fs);
+  target.workspace.findFiles = source.workspace.findFiles;
   target.workspace.workspaceFolders = source.workspace.workspaceFolders;
   target.workspace.textDocuments = source.workspace.textDocuments;
   target.workspace.getConfiguration = source.workspace.getConfiguration;
@@ -330,6 +345,7 @@ function createVscodeMock(overrides: Partial<VscodeMock> = {}): VscodeMock {
   const workspaceFolders = overrides.workspace?.workspaceFolders ?? [];
   const workspace = {
     workspaceFolders,
+    findFiles: overrides.workspace?.findFiles ?? (async () => []),
     textDocuments: overrides.workspace?.textDocuments ?? [],
     getConfiguration:
       overrides.workspace?.getConfiguration ??
@@ -405,6 +421,7 @@ function createVscodeMock(overrides: Partial<VscodeMock> = {}): VscodeMock {
   return {
     FileType: MockFileType,
     Uri: MockUri,
+    RelativePattern: MockRelativePattern,
     EventEmitter: MockEventEmitter,
     TreeItem: MockTreeItem,
     TreeItemCollapsibleState: MockTreeItemCollapsibleState,

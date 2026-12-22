@@ -1,7 +1,11 @@
-import { Uri, type CancellationToken } from 'vscode';
+import * as fs from 'fs';
+import * as path from 'path';
+import { RelativePattern, Uri, workspace, type CancellationToken } from 'vscode';
 import { Logger } from '../core/logger';
 import type { AnalysisResolutionIssue } from '../lsp/javaLsOutcome';
 import { JavaLsClient } from '../services/javaLsClient';
+import { hasMatchingMainOutput } from './outputResolver';
+import { isPathInsideOrEqual, pathComparisonKey, samePath } from './pathIdentity';
 import { getWorkspaceFolderUris } from './workspaceRoots';
 
 export interface WorkspaceProjectDiscoveryResult {
@@ -26,7 +30,7 @@ export async function getWorkspaceProjectDiscovery(
 
   Logger.log('No Java projects from LS; falling back to workspace folder analysis.');
   return {
-    projectUris: workspaceFolderUris.map((uri) => uri.toString()),
+    projectUris: await discoverFallbackProjects(workspaceFolderUris, token),
     issues: [
       ...outcome.issues,
       {
@@ -38,6 +42,69 @@ export async function getWorkspaceProjectDiscovery(
       },
     ],
   };
+}
+
+async function discoverFallbackProjects(
+  folders: readonly Uri[],
+  token?: CancellationToken,
+): Promise<string[]> {
+  const projects = folders.map((folder) => folder.toString());
+  const roots = await Promise.all(
+    folders
+      .filter((folder) => folder.scheme === 'file')
+      .map(async (folder) => ({
+        folder,
+        realRoot: await fs.promises.realpath(folder.fsPath).catch(() => undefined),
+      })),
+  );
+  const seen = new Set(
+    roots.map(({ folder, realRoot }) => pathComparisonKey(realRoot ?? folder.fsPath)),
+  );
+
+  for (const { folder, realRoot } of roots) {
+    throwIfCancelled(token);
+    if (!realRoot) continue;
+    let markers: Uri[];
+    try {
+      markers = await workspace.findFiles(
+        new RelativePattern(folder, '**/{pom.xml,build.gradle,build.gradle.kts}'),
+        '**/{.git,.gradle,node_modules,build,target,buildSrc}/**',
+        undefined,
+        token,
+      );
+    } catch (error) {
+      if (token?.isCancellationRequested) throw error;
+      Logger.error(`Could not search for nested projects in ${folder.fsPath}`, error);
+      continue;
+    }
+
+    markers.sort((a, b) => a.fsPath.localeCompare(b.fsPath));
+    for (const marker of markers) {
+      throwIfCancelled(token);
+      if (!isPathInsideOrEqual(folder.fsPath, marker.fsPath)) continue;
+
+      // Allow linked workspace roots, but reject markers reached through links below them.
+      const relativeMarker = path.relative(folder.fsPath, marker.fsPath);
+      const expectedMarker = path.join(realRoot, relativeMarker);
+      const projectKey = pathComparisonKey(path.dirname(expectedMarker));
+      if (seen.has(projectKey)) continue;
+
+      const realMarker = await fs.promises.realpath(marker.fsPath).catch(() => undefined);
+      if (!realMarker || !samePath(realMarker, expectedMarker)) continue;
+
+      const buildTool = path.basename(marker.fsPath) === 'pom.xml' ? 'maven' : 'gradle';
+      if (!(await hasMatchingMainOutput(path.dirname(realMarker), buildTool, token))) continue;
+
+      seen.add(projectKey);
+      projects.push(Uri.file(path.dirname(marker.fsPath)).toString());
+    }
+  }
+  throwIfCancelled(token);
+  return projects;
+}
+
+function throwIfCancelled(token: CancellationToken | undefined): void {
+  if (token?.isCancellationRequested) throw new Error('Operation cancelled');
 }
 
 /** An unavailable project list is distinct from a successful search with no projects. */
