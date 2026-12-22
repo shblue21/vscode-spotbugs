@@ -9,7 +9,7 @@ import {
   analyzeWorkspaceFromProjectsDetailed,
 } from '../services/analysisService';
 import type { SpotBugsDiagnosticsManager } from '../services/diagnosticsManager';
-import { buildWorkspaceAuto } from '../services/workspaceBuildService';
+import { buildJavaAuto } from '../services/workspaceBuildService';
 import type { SpotBugsTreeDataProvider } from '../ui/spotbugsTreeDataProvider';
 import { getWorkspaceProjectDiscovery } from '../workspace/projectDiscovery';
 import { getWorkspaceFolderUris } from '../workspace/workspaceRoots';
@@ -105,7 +105,7 @@ function createAnalysisSessionDependencies(): analysisRunSession.AnalysisSession
   return {
     analyzeFileDetailed,
     analyzeWorkspaceFromProjectsDetailed,
-    buildWorkspaceAuto,
+    buildJavaAuto,
     getWorkspaceFolderUris,
     getWorkspaceProjectDiscovery,
     logger: Logger,

@@ -16,7 +16,7 @@ import type { ProjectResult } from '../services/projectResult';
 import { JavaCompileWorkspaceStatus } from '../constants/commands';
 import { installVscodeMock, resetVscodeMock } from './helpers/mockVscode';
 
-installVscodeMock();
+const mock = installVscodeMock();
 const { runFileAnalysisSession, runWorkspaceAnalysisSession } =
   require('../orchestration/analysisRunSession') as typeof import('../orchestration/analysisRunSession');
 
@@ -70,7 +70,7 @@ function createBaseDependencies(
         resolutionIssues: [],
       },
     }),
-    buildWorkspaceAuto: async () => 0,
+    buildJavaAuto: async () => 0,
     getWorkspaceFolderUris: () => [vscode.Uri.file('/workspace') as unknown as Uri],
     getWorkspaceProjectDiscovery: async () => ({
       projectUris: [],
@@ -148,6 +148,11 @@ function createFileHarness() {
 }
 
 describe('analysisRunSession file analysis', () => {
+  const projectSelection = {
+    kind: 'project',
+    resource: mock.Uri.file('/workspace/project-a') as unknown as Uri,
+  } as const;
+
   beforeEach(() => {
     resetVscodeMock();
   });
@@ -272,6 +277,72 @@ describe('analysisRunSession file analysis', () => {
     assert.deepStrictEqual(errors, []);
   });
 
+  it('builds the selected project and publishes usable results despite compilation errors', async () => {
+    const { args, diagnosticUpdates } = createFileHarness();
+    const token = { isCancellationRequested: false } as CancellationToken;
+    args.lease = createCurrentLease(token);
+    const builds: Parameters<AnalysisSessionDependencies['buildJavaAuto']>[] = [];
+    args.dependencies.buildJavaAuto = async (...params) => {
+      builds.push(params);
+      return JavaCompileWorkspaceStatus.withError;
+    };
+
+    await runFileAnalysisSession({ ...args, selection: projectSelection });
+
+    assert.deepStrictEqual(builds, [[projectSelection.resource, token]]);
+    assert.strictEqual(diagnosticUpdates.length, 1);
+  });
+
+  it('stops before analysis and preserves diagnostics after a failed or unanswered build', async () => {
+    for (const result of [1, undefined]) {
+      const { args, calls, errors, tracking } = createFileHarness();
+      args.dependencies.buildJavaAuto = async () => result;
+      args.dependencies.analyzeFileDetailed = async () => assert.fail('Unexpected analysis');
+
+      await runFileAnalysisSession({ ...args, selection: projectSelection });
+
+      const message = 'SpotBugs analysis failed: The Java project build did not complete.';
+      assert.deepStrictEqual(calls, ['loading', 'failure:ANALYSIS_FAILED:' + message]);
+      assert.deepStrictEqual(errors, [message]);
+      assert.deepStrictEqual(tracking, ['start', 'end']);
+    }
+  });
+
+  it('stops before analysis after project build cancellation or reset', async () => {
+    for (const [event, result] of [
+      ['status', JavaCompileWorkspaceStatus.cancelled],
+      ['token', 1],
+      ['reset', 1],
+      ['reset', 0],
+    ] as const) {
+      const { args, calls, errors, tracking } = createFileHarness();
+      const token = { isCancellationRequested: false };
+      const coordinator = new AnalysisRunCoordinator();
+      args.lease = { ...coordinator.begin(), token: token as CancellationToken };
+      const build = createDeferred<number>();
+      args.dependencies.buildJavaAuto = () => build.promise;
+      const analyze = args.dependencies.analyzeFileDetailed;
+      args.dependencies.analyzeFileDetailed = async (...params) => {
+        calls.push('analyze');
+        return analyze(...params);
+      };
+      const pending = runFileAnalysisSession({ ...args, selection: projectSelection });
+      if (event === 'reset') coordinator.invalidate();
+      if (event === 'token') token.isCancellationRequested = true;
+      build.resolve(result);
+      await pending;
+
+      assert.deepStrictEqual(
+        calls,
+        event === 'reset'
+          ? ['loading']
+          : ['loading', 'failure:ANALYSIS_CANCELLED:Analysis cancelled'],
+      );
+      assert.deepStrictEqual(errors, []);
+      assert.deepStrictEqual(tracking, ['start', 'end']);
+    }
+  });
+
   it('shows incomplete project findings without replacing existing diagnostics', async () => {
     const { args, calls, shownResults } = createFileHarness();
     const finding = createFinding();
@@ -284,10 +355,7 @@ describe('analysisRunSession file analysis', () => {
       context: { resolutionIssues: [] },
     });
 
-    await runFileAnalysisSession({
-      ...args,
-      selection: { kind: 'project', resource: args.selection.resource },
-    });
+    await runFileAnalysisSession({ ...args, selection: projectSelection });
 
     assert.deepStrictEqual(calls, ['loading', 'results:1']);
     assert.deepStrictEqual(shownResults[0][0], [finding]);
@@ -492,7 +560,8 @@ describe('analysisRunSession workspace analysis', () => {
     let discoveryCalled = false;
     let analysisCalled = false;
     const harness = createWorkspaceHarness({
-      buildWorkspaceAuto: async (token) => {
+      buildJavaAuto: async (target, token) => {
+        assert.strictEqual(target, 'workspace');
         receivedToken = token;
         return JavaCompileWorkspaceStatus.cancelled;
       },
@@ -725,7 +794,7 @@ describe('analysisRunSession workspace analysis', () => {
   it('logs and continues when workspace build returns non-zero', async () => {
     const logMessages: string[] = [];
     const harness = createWorkspaceHarness({
-      buildWorkspaceAuto: async () => 1,
+      buildJavaAuto: async () => 1,
       logger: {
         log: (message) => logMessages.push(message),
         error: () => undefined,
@@ -1052,7 +1121,7 @@ describe('analysisRunSession workspace analysis', () => {
 
   for (const [stage, dependency, message, prefix, loggedPrefix] of [
     ['discovery', 'getWorkspaceProjectDiscovery', 'discovery boom', [], []],
-    ['build', 'buildWorkspaceAuto', 'build boom', [], []],
+    ['build', 'buildJavaAuto', 'build boom', [], []],
     ['backend', 'analyzeWorkspaceFromProjectsDetailed', 'backend boom', ['progress:1'], []],
     [
       'missing workspace',
