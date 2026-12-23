@@ -754,6 +754,60 @@ describe('analysisTargetResolver', () => {
     );
   });
 
+  it('scopes unregistered source folders without changing analysis roots', async () => {
+    const vscode = installVscodeMock();
+    const { createTargetResolver } = await import('../workspace/analysisTargetResolver');
+    const project = '/workspace/src/test/loose';
+    const main = `${project}/src/main/java`;
+    const test = `${project}/src/test/java`;
+    const src = `${project}/src`;
+    const srcJava = `${src}/java`;
+    const java = `${project}/java`;
+    const peers = [main, test, srcJava, src, java, project];
+    const expectedRoots = (linkable: string[], excluded?: string) =>
+      peers
+        .filter((root) => root !== excluded)
+        .map((root) => ({ root: path.normalize(root), canLink: linkable.includes(root) }));
+    const lookup = async (selected: string, output: string, projects?: string[]) => {
+      const folder = vscode.Uri.file(selected) as unknown as Uri;
+      const resolver = createTargetResolver({
+        ...createResolverDeps(vscode, {
+          isDirectoryTarget: true,
+          containsJavaSources: async () => true,
+          findOutputFolderFromProject: async () => output,
+        }),
+        getJavaProjectRoots: async () => projects,
+      });
+      const { resolution } = await resolver.resolveFileAnalysisTargetDetailed(folder);
+      assert.strictEqual(resolution.status, 'ok');
+      const { unit } = resolution.target;
+      assert.deepStrictEqual(unit.inputs[0].resolutionRoots, [output]);
+      assert.strictEqual(unit.targetSourceRoots, undefined);
+      assert.strictEqual(unit.sourceLookup.roots, undefined);
+      const policy = unit.sourceLookup.project;
+      assert.ok(policy && typeof policy === 'object' && 'fallback' in policy);
+      assert.ok(typeof policy.fallback === 'object' && 'folder' in policy.fallback);
+      assert.strictEqual(policy.fallback.folder.fsPath, folder.fsPath);
+      return policy.fallback.roots;
+    };
+
+    const pkg = `${main}/com/src/test/util`;
+    const classes = `${project}/target/classes`;
+    const testClasses = `${project}/target/test-classes`;
+    assert.deepStrictEqual(await lookup(pkg, classes, ['/other']), expectedRoots([main], test));
+    assert.deepStrictEqual(await lookup(`${test}/demo`, testClasses), expectedRoots([test], main));
+    assert.deepStrictEqual(await lookup(`${test}/demo`, classes), expectedRoots([]));
+    assert.deepStrictEqual(await lookup(`${srcJava}/demo`, classes), expectedRoots([srcJava]));
+    assert.deepStrictEqual(await lookup(src, testClasses, []), expectedRoots([test, srcJava, src]));
+    for (const root of [test, main, java]) {
+      assert.deepStrictEqual(await lookup(`${root}/demo`, `${project}/bin`), expectedRoots([root]));
+    }
+    const custom = `${project}/custom/java`;
+    assert.deepStrictEqual(await lookup(`${custom}/demo`, `${project}/bin`), [
+      { root: path.normalize(custom), canLink: true },
+    ]);
+  });
+
   it('preserves source lookup when a plain Java folder falls back to bin', async () => {
     const vscode = installVscodeMock();
     const { createTargetResolver } = await import('../workspace/analysisTargetResolver');

@@ -1,4 +1,5 @@
 import * as assert from 'assert';
+import * as path from 'path';
 import type { CancellationToken, Uri } from 'vscode';
 import type { Finding } from '../model/finding';
 import type { PathResolverDeps } from '../workspace/pathResolver';
@@ -226,6 +227,177 @@ describe('pathResolver', () => {
     ]);
   });
 
+  it('checks all folder candidates for ambiguity but only links eligible roots', async () => {
+    const { createPathResolver } = await import('../workspace/pathResolver');
+    const { resolveFindingFilePath } = await import('../workspace/findingLocator');
+    const folder = vscodeMock.Uri.file('/b/src') as unknown as Uri;
+    const roots = [
+      { root: '/b/src', canLink: true },
+      { root: '/b/src/main/java', canLink: false },
+      { root: '/b/src/test/java', canLink: true },
+      { root: '/b', canLink: false },
+    ];
+    const calls: unknown[][] = [];
+    const resolver = createPathResolver(
+      makeDeps({
+        requestProjectSourcePaths: async (...args) => {
+          calls.push(args);
+          return new Map([
+            ['demo/Main.java', '/b/src/main/java/demo/Main.java'],
+            ['demo/Test.java', '/b/src/test/java/demo/Test.java'],
+            ['demo/Alias.java', '/b/src/main/java/demo/Alias.java'],
+            ['src/Root.java', '/b/src/Root.java'],
+          ]);
+        },
+        realpath: async (file) =>
+          file === '/b/src/main/java/demo/Alias.java'
+            ? path.normalize('/b/src/test/java/demo/Alias.java')
+            : file,
+        getProjectRootPaths: async () => {
+          calls.push(['global']);
+          return ['/a'];
+        },
+      }),
+    );
+    const known = makeFinding('demo/Known.java');
+    known.location.fullPath = '/b/src/Known.java';
+    const paths = [
+      'demo/Main.java',
+      'demo/Test.java',
+      'demo/Both.java',
+      'demo/Alias.java',
+      'src/Root.java',
+    ];
+    const token = { isCancellationRequested: false } as CancellationToken;
+    const results = await resolver.addFullPaths(
+      [known, ...paths.map(makeFinding), makeFinding('demo/Test.java')],
+      { project: { fallback: { folder, roots } } },
+      token,
+    );
+    const fallbackRootUris = roots.map(({ root }) => vscodeMock.Uri.file(root).toString());
+    assert.deepStrictEqual(calls, [[{ projectUris: [], fallbackRootUris }, paths, 'all', token]]);
+    const [preserved, main, test, ambiguous, alias, projectRoot, duplicate] = results;
+    assert.strictEqual(preserved, known);
+    for (const finding of [main, ambiguous, projectRoot]) {
+      assert.strictEqual(finding.location.sourceResolution, 'unresolved');
+      assert.strictEqual(await resolveFindingFilePath(finding), undefined);
+    }
+    for (const finding of [test, duplicate]) {
+      assert.strictEqual(finding.location.fullPath, '/b/src/test/java/demo/Test.java');
+    }
+    assert.strictEqual(alias.location.fullPath, path.normalize('/b/src/test/java/demo/Alias.java'));
+
+    const blocked = roots.filter(({ canLink }) => !canLink);
+    const [unlinked] = await resolver.addFullPaths([makeFinding('demo/Main.java')], {
+      project: { fallback: { folder, roots: blocked } },
+    });
+    assert.strictEqual(unlinked.location.sourceResolution, 'unresolved');
+    assert.strictEqual(calls.length, 1);
+  });
+
+  it('keeps folder links inside the selection and recovers a local alias of the same file', async () => {
+    const { createPathResolver } = await import('../workspace/pathResolver');
+    const folder = vscodeMock.Uri.file('/b/main/demo') as unknown as Uri;
+    const roots = ['/b/main', '/b/test'].map((root) => ({ root, canLink: true }));
+    const resolver = createPathResolver(
+      makeDeps({
+        requestProjectSourcePaths: async () =>
+          new Map([
+            ['demo/Link.java', '/b/main/demo/Link.java'],
+            ['demo/Alias.java', '/b/test/demo/Alias.java'],
+            ['demo/External.java', '/b/main/demo/External.java'],
+            ['demo/Peer.java', '/b/test/demo/Peer.java'],
+            ['other/Side.java', '/b/main/other/Side.java'],
+          ]),
+        realpath: async (file) => {
+          if (file.endsWith('External.java')) return '/a/External.java';
+          if (file.endsWith('Side.java')) return '/b/main/demo/Side.java';
+          if (file.endsWith('Alias.java')) return path.join(folder.fsPath, 'Alias.java');
+          if (file.endsWith('Link.java')) return '/b/main/demo/nested/Link.java';
+          return file;
+        },
+      }),
+    );
+    const findings = ['demo/Link', 'demo/Alias', 'demo/External', 'demo/Peer', 'other/Side'];
+    const [link, alias, external, peer, side] = await resolver.addFullPaths(
+      findings.map((name) => makeFinding(`${name}.java`)),
+      { project: { fallback: { folder, roots } } },
+    );
+    assert.strictEqual(link.location.fullPath, '/b/main/demo/Link.java');
+    assert.strictEqual(alias.location.fullPath, path.join(folder.fsPath, 'Alias.java'));
+    for (const finding of [external, peer, side]) {
+      assert.strictEqual(finding.location.sourceResolution, 'unresolved');
+    }
+
+    // Both paths are inside the parent. Reanalysis must keep the same diagnostic URI.
+    const parent = vscodeMock.Uri.file('/b') as unknown as Uri;
+    const [fromParent] = await resolver.addFullPaths([makeFinding('demo/Alias.java')], {
+      project: { fallback: { folder: parent, roots } },
+    });
+    assert.strictEqual(fromParent.location.fullPath, alias.location.fullPath);
+
+    const testOnly = roots.map(({ root }) => ({ root, canLink: root === '/b/test' }));
+    const [fromTest] = await resolver.addFullPaths([makeFinding('demo/Alias.java')], {
+      project: { fallback: { folder: parent, roots: testOnly } },
+    });
+    assert.strictEqual(fromTest.location.fullPath, '/b/test/demo/Alias.java');
+  });
+
+  it('keeps the same workspace URI for parent and child lookups through a linked folder', async () => {
+    const { createPathResolver } = await import('../workspace/pathResolver');
+    const parent = vscodeMock.Uri.file('/workspace/B/src') as unknown as Uri;
+    const child = vscodeMock.Uri.file('/workspace/B/src/main/java') as unknown as Uri;
+    const roots = [child.fsPath, '/workspace/B/src/test/java'].map((root) => ({
+      root,
+      canLink: true,
+    }));
+    const relative = 'demo/Broken.java';
+    const resolver = createPathResolver(
+      makeDeps({
+        requestProjectSourcePaths: async () =>
+          new Map([[relative, '/workspace/B/src/test/java/demo/Broken.java']]),
+        realpath: async (file) =>
+          file.endsWith('Broken.java')
+            ? '/physical/B/src/main/java/demo/Broken.java'
+            : file.replace('/workspace/B', '/physical/B'),
+      }),
+    );
+
+    for (const folder of [parent, child]) {
+      const [finding] = await resolver.addFullPaths([makeFinding(relative)], {
+        project: { fallback: { folder, roots } },
+      });
+      assert.strictEqual(finding.location.fullPath, path.join(child.fsPath, relative));
+    }
+  });
+
+  it('discards partial folder matches on cancellation without searching other projects', async () => {
+    const { createPathResolver } = await import('../workspace/pathResolver');
+    const folder = vscodeMock.Uri.file('/b/src') as unknown as Uri;
+    const roots = [{ root: folder.fsPath, canLink: true }];
+    const token = { isCancellationRequested: false };
+    const resolver = createPathResolver(
+      makeDeps({
+        requestProjectSourcePaths: async () =>
+          new Map([
+            ['First.java', '/b/src/First.java'],
+            ['Last.java', '/b/src/Last.java'],
+          ]),
+        realpath: async (file) => {
+          if (file.endsWith('Last.java')) token.isCancellationRequested = true;
+          return file;
+        },
+      }),
+    );
+    const results = await resolver.addFullPaths(
+      [makeFinding('First.java'), makeFinding('Last.java')],
+      { project: { fallback: { folder, roots } } },
+      token as CancellationToken,
+    );
+    assert.ok(token.isCancellationRequested);
+    assert.ok(results.every((finding) => finding.location.sourceResolution === 'unresolved'));
+  });
+
   it('keeps absolute paths and batches only missing project locations without a global retry', async () => {
     const vscode = installVscodeMock();
     const { createPathResolver } = await import('../workspace/pathResolver');
@@ -375,6 +547,7 @@ function makeDeps(overrides: Partial<PathResolverDeps> = {}): PathResolverDeps {
     getClasspaths: async () => undefined,
     getProjectRootPaths: async () => [],
     getPrimaryWorkspaceFolder: () => undefined,
+    realpath: async (candidate) => candidate,
     statPath: async () => {
       throw new Error('not found');
     },
