@@ -1,6 +1,8 @@
 package com.spotbugs.vscode.runner.internal;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
@@ -227,7 +229,8 @@ public class SourceInputMaterializerTest {
         lookups.clear();
         reads.clear();
         ResolvedTargets both = materializer.resolveTargetsWithSources(
-                new String[] { src.getPath(), shared.getPath() }, List.of(out), roots, mappings, List.of(), null);
+                new String[] { src.getPath(), shared.getPath() }, List.of(out), roots, mappings, List.of(), true, null);
+        assertFalse(both.missingSourceOutputs);
         assertEquals(sortedPaths(classes.listFiles()), sorted(both.paths));
         assertEquals(localSource, both.verifiedSource("demo.Keep$Member"));
         assertEquals(localSource, both.verifiedSource("demo.Cash$Flow"));
@@ -245,7 +248,7 @@ public class SourceInputMaterializerTest {
     }
 
     @Test
-    public void projectAnalysisUsesTheVerifiedSourceFromTheSecondInput() throws Exception {
+    public void projectAnalysisPreservesSourceOwnershipAndReportsMissingOutputs() throws Exception {
         Path local = temporaryFolder.newFolder("src").toPath();
         Path shared = temporaryFolder.newFolder("shared").toPath();
         Path output = temporaryFolder.newFolder("bin").toPath();
@@ -264,8 +267,8 @@ public class SourceInputMaterializerTest {
                 "sourceOutputs", Map.of(local.toString(), output.toString(), shared.toString(), output.toString())));
         var config = new ConfigValidator().validate(new ConfigParser().parse(json).getSchema()).getConfig();
         AnalysisInput[] inputs = {
-                new AnalysisInput(AnalysisInput.Kind.SOURCE, local.toString()),
-                new AnalysisInput(AnalysisInput.Kind.SOURCE, shared.toString())
+                new AnalysisInput(AnalysisInput.Kind.SOURCE, local.toString(), List.of(), true),
+                new AnalysisInput(AnalysisInput.Kind.SOURCE, shared.toString(), List.of(), true)
         };
 
         SourceInputMaterializer source = new SourceInputMaterializer() {
@@ -284,6 +287,67 @@ public class SourceInputMaterializerTest {
                 .findFirst().orElseThrow();
         assertEquals("demo.Outside", bug.getClassName());
         assertEquals(owner.toString(), bug.getFullPath());
+        assertTrue(result.getWarnings().isEmpty());
+
+        Path keep = output.resolve("demo/Keep.class");
+        byte[] compiled = Files.readAllBytes(keep);
+        Files.delete(keep);
+        var partial = analyzer.analyzeToBugsWithWarnings(null, false, inputs);
+        assertTrue(partial.getBugs().stream().anyMatch(item -> owner.toString().equals(item.getFullPath())));
+        assertEquals(1, partial.getWarnings().size());
+        assertEquals("ANALYSIS_INCOMPLETE", partial.getWarnings().get(0).getCode());
+        assertNull(partial.getBaselineXml());
+        assertTrue(partial.getMissingClasses().isEmpty());
+
+        Files.write(keep, compiled);
+        var recovered = analyzer.analyzeToBugsWithWarnings(null, true, inputs);
+        assertTrue(recovered.getWarnings().isEmpty());
+        assertNotNull(recovered.getBaselineXml());
+        assertTrue(recovered.getBaselineXml().contains("type=\"NP_ALWAYS_NULL\""));
+
+        Files.delete(output.resolve("demo/Outside.class"));
+        var missingShared = analyzer.analyzeToBugsWithWarnings(null, true, inputs);
+        assertEquals("ANALYSIS_INCOMPLETE", missingShared.getWarnings().get(0).getCode());
+        assertNull(missingShared.getBaselineXml());
+    }
+
+    @Test
+    public void onlyReportsConfirmedMissingOutputsForMappedSources() throws Exception {
+        File src = temporaryFolder.newFolder("src");
+        File output = temporaryFolder.newFolder("classes");
+        File pkg = mkdirs(src, "demo");
+        touch(pkg, "Empty.java");
+        touch(pkg, "Unknown.java");
+        touch(pkg, "Definitions.java");
+        File secondary = writeClassWithoutSource(mkdirs(output, "demo"), "demo.Secondary");
+        var materializer = new SourceInputMaterializer() {
+            @Override
+            ICompilationUnit findCompilationUnit(Path path, Path root, IProgressMonitor monitor) {
+                switch (path.getFileName().toString()) {
+                    case "Empty.java":
+                        return stubCompilationUnit(true);
+                    case "Unknown.java":
+                        return null;
+                    case "Definitions.java":
+                        return stubCompilationUnit(stubType("demo.Secondary", null));
+                    default:
+                        throw new AssertionError(path);
+                }
+            }
+        };
+        String[] inputs = { src.getPath() };
+        var roots = List.of(src.getPath());
+        var outputs = List.of(output);
+        var mappings = Map.of(src.getPath(), output.getPath());
+        assertFalse(materializer.resolveTargetsWithSources(
+                inputs, outputs, roots, mappings, List.of(), true, null).missingSourceOutputs);
+        Files.delete(secondary.toPath());
+        assertFalse(materializer.resolveTargetsWithSources(
+                inputs, outputs, roots, mappings, List.of(), false, null).missingSourceOutputs);
+        assertFalse(materializer.resolveTargetsWithSources(
+                inputs, outputs, roots, Map.of(), List.of(), true, null).missingSourceOutputs);
+        assertTrue(materializer.resolveTargetsWithSources(
+                inputs, outputs, roots, mappings, List.of(), true, null).missingSourceOutputs);
     }
 
     @Test
@@ -376,7 +440,7 @@ public class SourceInputMaterializerTest {
         // Incomplete declarations and invalid UTF-8 both leave ownership unknown.
         Files.writeString(source.toPath(), "package demo; class Saved {} class ");
         ResolvedTargets fallback = materializer.resolveTargetsWithSources(
-                inputs, outputs, roots, Map.of(), List.of(), null);
+                inputs, outputs, roots, Map.of(), List.of(), false, null);
         assertEquals(sortedPaths(saved, outside), sorted(fallback.paths));
         assertNull(fallback.verifiedSource("demo.Saved"));
         assertNull(fallback.verifiedSource("demo.Outside"));

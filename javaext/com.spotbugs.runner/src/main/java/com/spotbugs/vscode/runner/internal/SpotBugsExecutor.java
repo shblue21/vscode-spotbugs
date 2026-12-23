@@ -66,7 +66,8 @@ public class SpotBugsExecutor {
                 DetectorSelection.apply(preferences, options, loadedPlugins.byPath);
                 // Bind filters after plugins are available and the reporter is attached.
                 findBugs.setUserPreferences(preferences);
-                result = runAndCollect(findBugs, reporter, monitor, includeBaselineXml);
+                result = runAndCollect(findBugs, reporter, monitor,
+                        includeBaselineXml, input.hasMissingSourceOutputs());
             } catch (IOException | InterruptedException | RuntimeException | Error failure) {
                 if (loadedPlugins != null) loadedPlugins.closeAfterFailure(failure);
                 throw failure;
@@ -80,14 +81,14 @@ public class SpotBugsExecutor {
     }
 
     private SpotBugsAnalysisResult runAndCollect(FindBugs2 findBugs, DeferredSarifBugReporter defaultBugReporter,
-            IProgressMonitor monitor, boolean includeBaselineXml) throws IOException, InterruptedException {
+            IProgressMonitor monitor, boolean includeBaselineXml, boolean missingSourceOutputs)
+            throws IOException, InterruptedException {
         List<BugInfo> bugs;
         AnalysisReportSummary reportSummary;
         String nativeSarif = null;
         String baselineXml = null;
         CommandWarning sarifWarning = null;
         CommandWarning baselineWarning = null;
-        boolean analysisIncomplete;
         List<String> missingClasses = new ArrayList<>();
         execute(findBugs, monitor);
         try {
@@ -102,7 +103,9 @@ public class SpotBugsExecutor {
         reportSummary = collectReportSummary(defaultBugReporter);
         ((SortedBugCollection) defaultBugReporter.getBugCollection())
                 .missingClassIterator().forEachRemaining(missingClasses::add);
-        analysisIncomplete = !defaultBugReporter.getQueuedErrors().isEmpty() || !missingClasses.isEmpty();
+        boolean analysisIncomplete = missingSourceOutputs
+                || !defaultBugReporter.getQueuedErrors().isEmpty()
+                || !missingClasses.isEmpty();
         if (includeBaselineXml && !analysisIncomplete) {
             try {
                 checkCanceled(monitor);
@@ -125,10 +128,10 @@ public class SpotBugsExecutor {
             warnings.add(baselineWarning);
         }
         if (analysisIncomplete) {
-            warnings.add(new CommandWarning(
-                    "ANALYSIS_INCOMPLETE",
-                    "SpotBugs analysis may be incomplete because classes were missing or recoverable errors occurred."
-            ));
+            String message = missingSourceOutputs
+                    ? "Some compiled classes are missing. Rebuild the Java project and run SpotBugs again."
+                    : "SpotBugs analysis may be incomplete because classes were missing or recoverable errors occurred.";
+            warnings.add(new CommandWarning("ANALYSIS_INCOMPLETE", message));
         }
         return new SpotBugsAnalysisResult(bugs, warnings, reportSummary, nativeSarif, baselineXml,
                 missingClasses);

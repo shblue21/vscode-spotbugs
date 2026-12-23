@@ -17,10 +17,11 @@ export function buildAnalysisRequestPayload(
   }
 
   const payload: AnalysisRequestPayload = {
-    inputs: unit.inputs.map(({ kind, path, nestedSourceRoots }) => {
-      if (!nestedSourceRoots?.length) return { kind, path };
-
-      return { kind, path, nestedSourceRoots: nestedSourceRoots.slice() };
+    inputs: unit.inputs.map(({ kind, path, nestedSourceRoots, checkMissingOutputs }) => {
+      const input: AnalysisRequestPayload['inputs'][number] = { kind, path };
+      if (nestedSourceRoots?.length) input.nestedSourceRoots = nestedSourceRoots.slice();
+      if (checkMissingOutputs) input.checkMissingOutputs = true;
+      return input;
     }),
     effort: settings.effort,
     targetResolutionRoots: unit.inputs.some((input) => Array.isArray(input.resolutionRoots))

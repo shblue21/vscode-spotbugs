@@ -7,6 +7,7 @@ import java.nio.ByteBuffer;
 import java.nio.charset.Charset;
 import java.nio.charset.IllegalCharsetNameException;
 import java.nio.charset.UnsupportedCharsetException;
+import java.nio.file.Files;
 import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
 import java.nio.file.Paths;
@@ -64,16 +65,16 @@ public class SourceInputMaterializer {
             IProgressMonitor monitor
     ) throws IOException {
         ResolvedTargets resolved = resolveTargetsWithSources(
-                inputs, targetResolutionRootDirs, sourcepaths, sourceOutputs, List.of(), monitor);
+                inputs, targetResolutionRootDirs, sourcepaths, sourceOutputs, List.of(), false, monitor);
         return new ArrayList<>(resolved.paths);
     }
 
     ResolvedTargets resolveTargetsWithSources(String[] inputs, List<File> targetResolutionRootDirs,
             List<String> sourcepaths, Map<String, String> sourceOutputs, List<String> nestedSourceRoots,
-            IProgressMonitor monitor) throws IOException {
+            boolean checkMissingOutputs, IProgressMonitor monitor) throws IOException {
         List<String> targets = new ArrayList<>();
         Set<String> seen = new HashSet<>();
-        SourceMetadataCache metadata = new SourceMetadataCache();
+        SourceMetadataCache metadata = new SourceMetadataCache(checkMissingOutputs);
         List<SourceRoot> sourceRoots = normalizeSourceRoots(sourcepaths, sourceOutputs);
         if (inputs == null) {
             return new ResolvedTargets(targets, metadata.verifiedSources);
@@ -131,7 +132,7 @@ public class SourceInputMaterializer {
                 else if (inputFile.isDirectory()) collectTargetsRecursively(inputFile, targetResolutionRootDirs, sourceRoots, targets, seen, metadata, monitor);
             }
         }
-        return new ResolvedTargets(targets, metadata.verifiedSources);
+        return new ResolvedTargets(targets, metadata.verifiedSources, metadata.missingSourceOutputs);
     }
 
     private static boolean isSelectedOutput(Path mappedOutput, List<File> outputRoots) {
@@ -274,8 +275,12 @@ public class SourceInputMaterializer {
                 String relative = normalizeRelativePath(owner.path.relativize(child.toPath()
                         .toAbsolutePath().normalize()).toString());
                 String classRelative = toClassRelativePath(relative);
-                if (classRelative != null) {
-                    addClassFamily(child, owner.outputRoot.toFile(), classRelative, out, seen, metadata, monitor);
+                if (classRelative == null) continue;
+
+                boolean found = addClassFamily(child, owner.outputRoot.toFile(),
+                        classRelative, out, seen, metadata, monitor);
+                if (!found) {
+                    metadata.checkMissingOutput(child, owner.outputRoot, monitor);
                 }
             }
         }
@@ -404,6 +409,7 @@ public class SourceInputMaterializer {
                 return;
             }
         }
+        if (match.outputRoot != null) metadata.checkMissingOutput(source, match.outputRoot, monitor);
     }
 
     private boolean addClassFamily(
@@ -591,6 +597,26 @@ public class SourceInputMaterializer {
         private final Map<Path, Optional<ClassMetadata>> classes = new HashMap<>();
         private final Map<List<Path>, Optional<Set<String>>> declarations = new HashMap<>();
         private final Map<String, Optional<Path>> verifiedSources = new HashMap<>();
+        private final boolean checkMissingOutputs;
+        private boolean missingSourceOutputs;
+
+        SourceMetadataCache(boolean checkMissingOutputs) {
+            this.checkMissingOutputs = checkMissingOutputs;
+        }
+
+        // A class without SourceFile metadata may exist even though no family matched.
+        void checkMissingOutput(File source, Path output, IProgressMonitor monitor) {
+            if (!checkMissingOutputs || missingSourceOutputs) return;
+            Set<String> types = declaredTypes(source.toPath(), output, monitor).orElse(Set.of());
+            for (String name : types) {
+                checkCanceled(monitor);
+                Path classFile = output.resolve(name.replace('.', '/') + ".class");
+                if (Files.notExists(classFile)) {
+                    missingSourceOutputs = true;
+                    return;
+                }
+            }
+        }
 
         void recordVerifiedSource(String className, Path file) {
             verifiedSources.merge(className, Optional.of(file.toAbsolutePath().normalize()),

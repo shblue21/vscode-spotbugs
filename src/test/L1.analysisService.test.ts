@@ -94,7 +94,9 @@ describe('analysisService', () => {
       resource,
       [resource.toString()],
     );
-    assert.deepStrictEqual(requests, [inputs]);
+    assert.deepStrictEqual(requests, [
+      inputs.map((input) => ({ ...input, checkMissingOutputs: true })),
+    ]);
   });
 
   it('plans project diagnostics independently of baseline XML output', async () => {
@@ -102,10 +104,16 @@ describe('analysisService', () => {
     const config = { getAnalysisSettings: () => ({ effort: 'default' }) };
     const sourceRoot = vscode.Uri.file('/workspace/src');
     const target = analysisTarget(project.fsPath, project, { sourcepaths: [sourceRoot.fsPath] });
-    resolverModule.resolveProjectAnalysisTargetDetailed = async () => ({
-      resolution: { status: 'ok', target },
+    const resolveTarget = async () => ({
+      resolution: { status: 'ok' as const, target },
       issues: [],
     });
+    resolverModule.resolveProjectAnalysisTargetDetailed = resolveTarget;
+    resolverModule.resolveFileAnalysisTargetDetailed = resolveTarget;
+
+    const folder = await planAnalysis(config, { kind: 'source', resource: project });
+    const folderPayload = buildAnalysisRequestPayload(folder.units[0].settings, folder.units[0]);
+    assert.deepStrictEqual(folderPayload.inputs, [{ kind: 'source', path: project.fsPath }]);
     const calls: unknown[][] = [];
     vscode.commands.executeCommand = async (...args) => {
       calls.push(args);
@@ -140,7 +148,9 @@ describe('analysisService', () => {
       assert.strictEqual(workspace.units[0].diagnosticScope, undefined);
       for (const unit of [single.units[0], workspace.units[0]]) {
         const payload = buildAnalysisRequestPayload(unit.settings, unit);
-        assert.deepStrictEqual(payload.inputs, [{ kind: 'source', path: project.fsPath }]);
+        assert.deepStrictEqual(payload.inputs, [
+          { kind: 'source', path: project.fsPath, checkMissingOutputs: true },
+        ]);
         assert.strictEqual(payload.includeBaselineXml, includeBaselineXml ? true : undefined);
       }
     }

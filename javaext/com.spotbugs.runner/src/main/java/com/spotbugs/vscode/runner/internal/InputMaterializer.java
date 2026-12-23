@@ -34,19 +34,22 @@ public final class InputMaterializer {
 
         Map<String, Optional<Path>> verifiedSources = new HashMap<>();
         LinkedHashSet<String> targets = new LinkedHashSet<>();
+        boolean missingSourceOutputs = false;
         ArtifactInputMaterializer artifactMaterializer = new ArtifactInputMaterializer();
         for (AnalysisInput input : inputs) {
             if (input.kind == AnalysisInput.Kind.SOURCE) {
                 ResolvedTargets selected = sourceMaterializer.resolveTargetsWithSources(
-                        new String[] { input.path }, outputs, sources, sourceOutputs, input.nestedSourceRoots, monitor);
+                        new String[] { input.path }, outputs, sources, sourceOutputs, input.nestedSourceRoots,
+                        input.checkMissingOutputs, monitor);
                 targets.addAll(selected.paths);
                 selected.mergeSourcesInto(verifiedSources);
+                missingSourceOutputs |= selected.missingSourceOutputs;
             } else if (input.kind == AnalysisInput.Kind.ARTIFACT) {
                 targets.addAll(artifactMaterializer.resolveTargets(input.path, monitor));
             } else {
                 throw new IllegalArgumentException("A compilation unit must be analyzed alone");
             }
         }
-        return new ResolvedTargets(targets, verifiedSources);
+        return new ResolvedTargets(targets, verifiedSources, missingSourceOutputs);
     }
 }

@@ -96,7 +96,10 @@ export async function planAnalysis(
         skipIfNoClassTargetsMessage,
         resource,
         settings: settings[selectionIndex],
-        inputs: unit.inputs.map((input) => ({ ...input })),
+        inputs: unit.inputs.map((input) => ({
+          ...input,
+          checkMissingOutputs: selection.kind === 'project' && input.kind === 'source',
+        })),
         diagnosticScope,
         options: { ...unit.options, includeBaselineXml },
       });

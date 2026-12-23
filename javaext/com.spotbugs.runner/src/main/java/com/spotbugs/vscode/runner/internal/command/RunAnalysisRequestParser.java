@@ -77,13 +77,26 @@ final class RunAnalysisRequestParser {
                 } else {
                     throw new IllegalArgumentException();
                 }
-                result.add(new AnalysisInput(kind, path, nestedRoots));
+                boolean checkMissingOutputs = parseCheckMissingOutputs(input, kind);
+                result.add(new AnalysisInput(kind, path, nestedRoots, checkMissingOutputs));
             }
             return result.toArray(new AnalysisInput[0]);
         } catch (RuntimeException error) {
             throw new AbstractCommandAction.CommandActionException("INVALID_ARGUMENT",
                     "Analysis requires non-empty inputs with a valid kind and path");
         }
+    }
+
+    private static boolean parseCheckMissingOutputs(JsonObject input, AnalysisInput.Kind kind)
+            throws AbstractCommandAction.CommandActionException {
+        JsonElement value = input.get("checkMissingOutputs");
+        if (value == null) return false;
+
+        if (kind != AnalysisInput.Kind.SOURCE || !value.isJsonPrimitive() || !value.getAsJsonPrimitive().isBoolean()) {
+            throw new AbstractCommandAction.CommandActionException("INVALID_ARGUMENT",
+                    "checkMissingOutputs requires a boolean on a source input");
+        }
+        return value.getAsBoolean();
     }
 
     private static List<String> parseNestedSourceRoots(JsonObject input) {
