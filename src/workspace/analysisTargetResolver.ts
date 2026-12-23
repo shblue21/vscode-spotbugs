@@ -7,6 +7,7 @@ import type {
   AnalysisInputKind,
   ProjectLookupPolicy,
   ProjectSourceLookup,
+  SourceFolderLookup,
 } from '../model/analysisExecutionUnit';
 import type { DiagnosticUpdateScope } from '../model/diagnosticScope';
 import { requestJavaProjectSettings } from '../lsp/javaLsGateway';
@@ -565,6 +566,15 @@ export function createTargetResolver(overrides: Partial<TargetResolverDeps> = {}
       } else if (outputResolution.usedFallback) {
         resolutionIssues.push(createOutputFallbackIssue());
       }
+
+      if (
+        isJavaSourceDirectoryTarget &&
+        !owningProjectRoot &&
+        !sourcepaths?.length &&
+        resolvedOutputPath
+      ) {
+        projectLookup = { fallback: createSourceFolderLookup(uri, resolvedOutputPath) };
+      }
     }
 
     // Use the class file's own classpath for analysis. Discover a root only for source lookup.
@@ -868,10 +878,13 @@ function inferProjectRootFromOutputPath(outputPath: string): string | undefined 
   return undefined;
 }
 
+const SOURCE_DIRECTORY_MARKERS = ['/src/main/java', '/src/test/java', '/src/java', '/src'];
+// The project root participates in ambiguity checks only.
+const SOURCE_LOOKUP_ROOTS = [...SOURCE_DIRECTORY_MARKERS, '/java', ''];
+
 function inferProjectRootFromSourceMarker(sourcePath: string): string | undefined {
   const normalized = normalizeForSourceSet(sourcePath);
-  const markers = ['/src/main/java', '/src/test/java', '/src/java', '/src'];
-  for (const marker of markers) {
+  for (const marker of SOURCE_DIRECTORY_MARKERS) {
     const markerWithChild = `${marker}/`;
     const markerIndex = normalized.indexOf(markerWithChild);
     if (markerIndex >= 0) {
@@ -1094,6 +1107,34 @@ async function isJavaSourceDirectoryPath(
   );
 }
 
+function createSourceFolderLookup(folder: Uri, output: string): SourceFolderLookup | 'unavailable' {
+  // Classify paths relative to the selected output's project, ignoring parent directory names.
+  const projectRoot = inferProjectRootFromOutputPath(output);
+  if (!projectRoot || !isPathInsideOrEqual(projectRoot, folder.fsPath)) return 'unavailable';
+  const selected = matchJavaSourceDirectory(`/${relativePath(projectRoot, folder.fsPath)}`);
+  if (!selected) return 'unavailable';
+
+  const selectedSet = classifyJavaSourcePath(selected.root);
+  const outputSet = classifyJavaOutputPath(`/${relativePath(projectRoot, output)}`);
+  // An output directory alone cannot identify the source set.
+  const canNarrowBySourceSet = selectedSet !== 'unknown' && selectedSet === outputSet;
+  const selectsWholeSrc = selected.root === '/src' && !selected.relative;
+  const markers = SOURCE_LOOKUP_ROOTS.includes(selected.root)
+    ? SOURCE_LOOKUP_ROOTS
+    : [selected.root];
+  const roots = [];
+  for (const marker of markers) {
+    const sourceSet = classifyJavaSourcePath(marker);
+    const outputCompatible =
+      outputSet === 'unknown' || sourceSet === 'unknown' || outputSet === sourceSet;
+    if (canNarrowBySourceSet && !outputCompatible) continue;
+
+    const inSelection = marker === selected.root || (selectsWholeSrc && marker.startsWith('/src/'));
+    roots.push({ root: path.join(projectRoot, marker), canLink: outputCompatible && inSelection });
+  }
+  return { folder, roots };
+}
+
 type JavaSourceSet = 'main' | 'test' | 'unknown';
 
 function createJavaSourceOutputSelectionOptions(
@@ -1263,8 +1304,8 @@ function deriveRelativeJavaSourceDirectoryPaths(
     return [relativePath(candidate.root, sourceDir)];
   }
 
-  const markerCandidate = deriveMarkerRelativeJavaSourceDirectoryPath(sourceDir);
-  return markerCandidate === undefined ? [] : [markerCandidate];
+  const match = matchJavaSourceDirectory(sourceDir);
+  return match ? [match.relative] : [];
 }
 
 function normalizeSourcepathCandidates(
@@ -1290,27 +1331,29 @@ function deriveMarkerRelativeJavaSourcePath(sourcePath: string): string | undefi
   return undefined;
 }
 
-function deriveMarkerRelativeJavaSourceDirectoryPath(sourceDir: string): string | undefined {
+function matchJavaSourceDirectory(
+  sourceDir: string,
+): { root: string; relative: string } | undefined {
   const normalized = normalizeForSourceSet(sourceDir);
-  const markers = ['/src/main/java', '/src/test/java', '/src/java', '/src'];
-  for (const marker of markers) {
+  const match = (root: string) => ({ root, relative: normalized.slice(root.length + 1) });
+  for (const marker of SOURCE_DIRECTORY_MARKERS) {
     const markerWithChild = `${marker}/`;
     const markerIndex = normalized.indexOf(markerWithChild);
     if (markerIndex >= 0) {
-      return normalized.substring(markerIndex + markerWithChild.length);
+      return match(normalized.slice(0, markerIndex + marker.length));
     }
     const exactMarkerIndex = normalized.indexOf(marker);
     if (exactMarkerIndex >= 0 && exactMarkerIndex + marker.length === normalized.length) {
-      return '';
+      return match(normalized);
     }
   }
 
   const javaRootIndex = normalized.lastIndexOf('/java/');
   if (javaRootIndex >= 0 && javaRootIndex + '/java/'.length < normalized.length) {
-    return normalized.substring(javaRootIndex + '/java/'.length);
+    return match(normalized.slice(0, javaRootIndex + '/java'.length));
   }
   if (normalized.endsWith('/java')) {
-    return '';
+    return match(normalized);
   }
   return undefined;
 }

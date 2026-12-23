@@ -19,13 +19,19 @@ interface AnalysisEnvironment {
 export type ProjectSourceScope = 'all' | 'runtime';
 export type ProjectSourceLookup = { uri: Uri; scope: ProjectSourceScope } | 'unavailable';
 
+export interface SourceFolderLookup {
+  folder: Uri;
+  /** All roots participate in ambiguity checks. Only roots with canLink may supply a source link. */
+  roots: readonly { root: string; canLink: boolean }[];
+}
+
 /**
  * Project and workspace lookups recheck all runner paths.
  * Fallback lookups preserve absolute paths.
  */
 export type ProjectLookupPolicy =
   | ProjectSourceLookup
-  | { fallback: ProjectSourceLookup }
+  | { fallback: ProjectSourceLookup | SourceFolderLookup }
   | { projectRoots: readonly string[]; workspaceFolders: readonly string[] };
 
 export interface SourceLookupContext {

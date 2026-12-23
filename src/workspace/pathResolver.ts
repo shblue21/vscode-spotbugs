@@ -1,8 +1,13 @@
 import { FileType, Uri, workspace, type CancellationToken, type FileStat } from 'vscode';
+import * as fs from 'fs';
 import * as path from 'path';
 import { Logger } from '../core/logger';
 import { requestProjectSourcePaths } from '../lsp/javaLsGateway';
-import type { ProjectLookupPolicy, SourceLookupContext } from '../model/analysisExecutionUnit';
+import type {
+  ProjectLookupPolicy,
+  SourceFolderLookup,
+  SourceLookupContext,
+} from '../model/analysisExecutionUnit';
 import type { Finding } from '../model/finding';
 import { getClasspaths } from './classpathService';
 import { isPathInsideOrEqual, samePath } from './pathIdentity';
@@ -19,6 +24,7 @@ export interface PathResolverDeps {
   getProjectRootPaths: typeof getProjectRootPaths;
   getPrimaryWorkspaceFolder: typeof getPrimaryWorkspaceFolder;
   statPath(candidate: string): Promise<Pick<FileStat, 'type'>>;
+  realpath(candidate: string): Promise<string>;
   logger: LoggerLike;
 }
 
@@ -28,6 +34,7 @@ const defaultDeps: PathResolverDeps = {
   getProjectRootPaths,
   getPrimaryWorkspaceFolder,
   statPath: async (candidate) => workspace.fs.stat(Uri.file(candidate)),
+  realpath: (candidate) => fs.promises.realpath(candidate),
   logger: Logger,
 };
 
@@ -112,6 +119,65 @@ export function createPathResolver(overrides: Partial<PathResolverDeps> = {}) {
     return resolveWithSourcepaths(realSourcePath, sourcepaths, deps.getProjectRootPaths);
   }
 
+  async function resolveFolderSources(
+    { folder, roots }: SourceFolderLookup,
+    paths: readonly string[],
+    token?: CancellationToken,
+  ): Promise<ReadonlyMap<string, string>> {
+    if (!roots.some(({ canLink }) => canLink)) return new Map();
+
+    const fallbackRootUris = roots.map(({ root }) => Uri.file(root).toString());
+    const matches = await deps.requestProjectSourcePaths(
+      { projectUris: [], fallbackRootUris },
+      paths,
+      'all',
+      token,
+    );
+    const resolved = new Map<string, string>();
+    if (!matches.size || token?.isCancellationRequested) return resolved;
+
+    const realFolder = await deps.realpath(folder.fsPath);
+    for (const [relative, file] of matches) {
+      if (token?.isCancellationRequested) break;
+      const owner = roots.find(({ root }) => samePath(path.join(root, relative), file));
+      if (!owner) continue;
+
+      const realFile = await deps.realpath(file).catch(() => undefined);
+      if (!realFile || !isPathInsideOrEqual(realFolder, realFile)) continue;
+
+      // Express the real file under the selected folder so a linked workspace keeps its URI.
+      const localFile = path.join(folder.fsPath, path.relative(realFolder, realFile));
+      if (
+        !samePath(file, localFile) &&
+        isPathInsideOrEqual(folder.fsPath, localFile) &&
+        roots.some(({ root, canLink }) => canLink && samePath(path.join(root, relative), localFile))
+      ) {
+        resolved.set(relative, localFile);
+        continue;
+      }
+      if (owner.canLink && isPathInsideOrEqual(folder.fsPath, file)) {
+        resolved.set(relative, file);
+        continue;
+      }
+
+      // Java may return a peer's alias. Reveal the same file through a compatible selected root.
+      for (const { root, canLink } of roots) {
+        if (token?.isCancellationRequested) break;
+        if (!canLink) continue;
+
+        const candidate = path.join(root, relative);
+        if (!isPathInsideOrEqual(folder.fsPath, candidate)) continue;
+        const realCandidate = await deps.realpath(candidate).catch(() => undefined);
+        if (realCandidate && samePath(realCandidate, realFile)) {
+          resolved.set(relative, candidate);
+          break;
+        }
+      }
+    }
+    if (token?.isCancellationRequested) resolved.clear();
+    return resolved;
+  }
+
   async function resolveProjectFindings(
     findings: Finding[],
     lookup: ProjectLookupPolicy,
@@ -131,20 +197,24 @@ export function createPathResolver(overrides: Partial<PathResolverDeps> = {}) {
     let resolved: ReadonlyMap<string, string> = new Map();
     if (target !== 'unavailable' && paths.size > 0 && !token?.isCancellationRequested) {
       try {
-        const workspaceLookup = 'projectRoots' in target;
-        resolved = await deps.requestProjectSourcePaths(
-          workspaceLookup
-            ? buildWorkspaceSourceLookup(target.projectRoots, target.workspaceFolders)
-            : target.uri.toString(),
-          [...paths],
-          workspaceLookup ? 'all' : target.scope,
-          token,
-        );
+        if ('folder' in target) {
+          resolved = await resolveFolderSources(target, [...paths], token);
+        } else {
+          const workspaceLookup = 'projectRoots' in target;
+          resolved = await deps.requestProjectSourcePaths(
+            workspaceLookup
+              ? buildWorkspaceSourceLookup(target.projectRoots, target.workspaceFolders)
+              : target.uri.toString(),
+            [...paths],
+            workspaceLookup ? 'all' : target.scope,
+            token,
+          );
+        }
       } catch (error) {
         if (!token?.isCancellationRequested) {
-          deps.logger.log(
-            `Project source lookup failed for ${'uri' in target ? target.uri : 'workspace'}: ${String(error)}`,
-          );
+          const resource =
+            'uri' in target ? target.uri : 'folder' in target ? target.folder : 'workspace';
+          deps.logger.log(`Project source lookup failed for ${resource}: ${String(error)}`);
         }
       }
     }
