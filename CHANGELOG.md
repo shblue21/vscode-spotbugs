@@ -1,4 +1,28 @@
 # Changelog
+## [0.16.0](https://github.com/shblue21/vscode-spotbugs/compare/v0.15.2...v0.16.0) (2026-12-23)
+
+
+### Features
+
+* add a method-level @SuppressFBWarnings Quick Fix ([#268](https://github.com/shblue21/vscode-spotbugs/issues/268)) ([6aab8a6](https://github.com/shblue21/vscode-spotbugs/commit/6aab8a6f7b7ea68dbfadda930c41fee6f82d8612))
+* discover nested Maven and Gradle projects during workspace fallback ([#271](https://github.com/shblue21/vscode-spotbugs/issues/271)) ([d3b13d9](https://github.com/shblue21/vscode-spotbugs/commit/d3b13d9d0d9b856ecad456cd141a9f1fb38526af))
+* explain retained diagnostics after partial workspace analysis ([#270](https://github.com/shblue21/vscode-spotbugs/issues/270)) ([34da2f0](https://github.com/shblue21/vscode-spotbugs/commit/34da2f095380c43e13b9b9ccf51ada282835b1ff))
+* inspect the SpotBugs analysis environment ([#262](https://github.com/shblue21/vscode-spotbugs/issues/262)) ([56903a6](https://github.com/shblue21/vscode-spotbugs/commit/56903a6a3c09188eccee151325b760537ac8cfae)), refs [#72](https://github.com/shblue21/vscode-spotbugs/issues/72)
+* open existing SpotBugs XML reports in VS Code ([#265](https://github.com/shblue21/vscode-spotbugs/issues/265)) ([4aedffb](https://github.com/shblue21/vscode-spotbugs/commit/4aedffb0c94480b3fe911b6d68c6ded6a7a799ba))
+* prepare method-level SpotBugs suppression edits ([#267](https://github.com/shblue21/vscode-spotbugs/issues/267)) ([12ab41c](https://github.com/shblue21/vscode-spotbugs/commit/12ab41cc6b5c2ae6c91775294febbba881c8f018))
+
+
+### Bug Fixes
+
+* include all workspace folders in analysis fallback ([#269](https://github.com/shblue21/vscode-spotbugs/issues/269)) ([0ee3327](https://github.com/shblue21/vscode-spotbugs/commit/0ee33277bbb336292e67cf3a8bc780832379fe94))
+* limit project analysis builds to the selected Java project ([#277](https://github.com/shblue21/vscode-spotbugs/issues/277)) ([3e1db77](https://github.com/shblue21/vscode-spotbugs/commit/3e1db77864ab749e0ac9466556ae3790f735829f))
+* resolve standalone artifact sources across workspace folders ([#274](https://github.com/shblue21/vscode-spotbugs/issues/274)) ([ec8987e](https://github.com/shblue21/vscode-spotbugs/commit/ec8987ebe5dacf673c29e54d31a050a9419f6685))
+* scope bytecode source fallback to the owning Java project ([#272](https://github.com/shblue21/vscode-spotbugs/issues/272)) ([2829186](https://github.com/shblue21/vscode-spotbugs/commit/2829186e12d8922e9211f3dae64fca284e08d459))
+* scope report export defaults to the selected results ([#275](https://github.com/shblue21/vscode-spotbugs/issues/275)) ([ee8e569](https://github.com/shblue21/vscode-spotbugs/commit/ee8e569c40890b6c404f766e9b085c2cb63ebd4f))
+* show the SpotBugs Explorer menu for ZIP and class files ([#264](https://github.com/shblue21/vscode-spotbugs/issues/264)) ([927ef6d](https://github.com/shblue21/vscode-spotbugs/commit/927ef6d4b367af853fe6c8df21267cb96ee96fe6)), refs [#227](https://github.com/shblue21/vscode-spotbugs/issues/227)
+* verify fallback source paths before publishing diagnostics ([#273](https://github.com/shblue21/vscode-spotbugs/issues/273)) ([06a054b](https://github.com/shblue21/vscode-spotbugs/commit/06a054b1704988d00cd4bdfaeedf932a01c21fec))
+* warn when project analysis misses compiled classes ([#278](https://github.com/shblue21/vscode-spotbugs/issues/278)) ([ecb48fa](https://github.com/shblue21/vscode-spotbugs/commit/ecb48fa340de30c92bebd4cdfcb87751849711ad))
+
 ## [0.15.2](https://github.com/shblue21/vscode-spotbugs/compare/v0.15.1...v0.15.2) (2026-12-18)
 
 
