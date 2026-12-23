@@ -16,6 +16,7 @@ export interface ParsedAnalysis {
   ignoredMalformedWarnings?: boolean;
   stats?: AnalysisStats;
   reportSummary?: AnalysisReportSummary;
+  analyzedClassNames?: ReadonlySet<string>;
   nativeSarif?: string;
   baselineXml?: string;
 }
@@ -72,6 +73,7 @@ export function parseAnalysisResponse(raw: string): ParseResult {
       ignoredMalformedWarnings,
       stats,
       reportSummary,
+      analyzedClassNames: normalizeAnalyzedClassNames(envelope.reportSummary),
       nativeSarif,
       baselineXml:
         typeof envelope.baselineXml === 'string' && envelope.baselineXml.trim().length > 0
@@ -88,6 +90,19 @@ function normalizeMissingClasses(value: unknown): string[] | undefined {
     .map((name) => name.trim())
     .filter(Boolean);
   return names.length > 0 ? [...new Set(names)].sort() : undefined;
+}
+
+// Class coverage is only needed during diagnostic updates, not in retained report summaries.
+function normalizeAnalyzedClassNames(summary: unknown): ReadonlySet<string> | undefined {
+  if (!isRecord(summary)) return undefined;
+  const names = summary.analyzedClassNames;
+  if (
+    !Array.isArray(names) ||
+    !names.every((name) => typeof name === 'string' && name.trim().length > 0)
+  ) {
+    return undefined;
+  }
+  return new Set(names);
 }
 
 function normalizeAnalysisReportSummary(value: unknown): AnalysisReportSummary | undefined {

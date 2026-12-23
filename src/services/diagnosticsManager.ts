@@ -1,5 +1,6 @@
 import * as path from 'path';
 import {
+  type CancellationToken,
   Diagnostic,
   DiagnosticCollection,
   DiagnosticSeverity,
@@ -10,13 +11,19 @@ import {
   Uri,
   workspace,
 } from 'vscode';
-import type { DiagnosticUpdateScope, ProjectDiagnosticScope } from '../model/diagnosticScope';
+import type {
+  DiagnosticUpdateScope,
+  FolderDiagnosticOwner,
+  FolderDiagnosticScope,
+  ProjectDiagnosticScope,
+} from '../model/diagnosticScope';
 import { SETTINGS_SECTION, settingKeys } from '../constants/settings';
 import { Finding } from '../model/finding';
 import { Severity } from '../model/severity';
 import { formatFindingSummary, rankToSeverity } from '../formatters/findingFormatting';
 import type { ProjectResult } from './projectResult';
-import { pathComparisonKey } from '../workspace/pathIdentity';
+import { pathComparisonKey, samePath } from '../workspace/pathIdentity';
+import { resolveRealFolder } from '../workspace/analysisTargetResolver';
 import { getBestEffortFileUri } from '../workspace/findingLocator';
 import {
   getFindingDiagnosticCodeValue,
@@ -31,7 +38,14 @@ type FindingRange = {
   diagnostic?: Diagnostic;
   sourceChanged: boolean;
   projectKey?: string;
+  folderOwner?: FolderDiagnosticOwner;
 };
+
+type FolderDecision = 'keep' | 'clear' | { replacementKey: string };
+
+interface PreparedFolderScope extends FolderDiagnosticScope {
+  decisions?: ReadonlyMap<FindingRange, FolderDecision>;
+}
 
 type FindingBucket = {
   uri: Uri;
@@ -136,6 +150,56 @@ export class SpotBugsDiagnosticsManager {
     return false;
   }
 
+  /** Prepare folder updates without changing published diagnostics while I/O is pending. */
+  async prepareFolderScope(
+    scope: FolderDiagnosticScope,
+    findings: readonly Finding[],
+    token?: CancellationToken,
+  ): Promise<PreparedFolderScope> {
+    const owner = scope.folderOwner;
+    const localOnly: FolderDiagnosticScope = { kind: 'folder', uri: scope.uri };
+    if (!owner || token?.isCancellationRequested) return localOnly;
+
+    const decisions = new Map<FindingRange, FolderDecision>();
+    const reported = this.reportedSourcesByClass(findings);
+    // Require complete source lookup only when clearing unreported alias diagnostics.
+    const hasUnresolvedFindings = hasUnresolvedSources(findings);
+
+    // A new analysis replaces the entries. Reopening a document only replaces their diagnostics.
+    for (const [key, entries] of this.findingsByFile) {
+      const uri = Uri.parse(key);
+      const inside = isUriInsideOrEqual(scope.uri, uri);
+      for (const entry of entries) {
+        const previous = entry.folderOwner;
+        const name = entry.finding.className;
+        if (!previous || !name || !samePath(previous.outputRoot, owner.outputRoot)) continue;
+        const projectedUri = resolveFolderSource(owner, previous, uri, entry.finding);
+        if (!projectedUri) continue;
+
+        const reportedUri = reported.get(name);
+        if (reportedUri !== undefined) {
+          const canMove =
+            reportedUri !== null &&
+            scope.analyzedClassNames?.has(name) &&
+            samePath(path.dirname(reportedUri.fsPath), path.dirname(projectedUri.fsPath));
+          const replacement = canMove ? reportedUri : projectedUri;
+          decisions.set(entry, { replacementKey: replacement.toString() });
+        } else if (inside && scope.preserveUnreported) {
+          decisions.set(entry, 'keep');
+        } else if (!inside && !hasUnresolvedFindings && scope.analyzedClassNames?.has(name)) {
+          decisions.set(entry, 'clear');
+        }
+      }
+    }
+
+    // Recheck the link even for a clean run with no source lookup.
+    const current = await resolveRealFolder(scope.uri);
+    if (token?.isCancellationRequested || !current || !samePath(owner.realFolder, current)) {
+      return localOnly;
+    }
+    return { ...scope, decisions };
+  }
+
   replaceForScope(scope: DiagnosticUpdateScope, findings: Finding[]): void {
     if (scope.kind === 'source-roots' || scope.kind === 'project-output') {
       this.replaceProjectFindings(scope, findings);
@@ -147,10 +211,15 @@ export class SpotBugsDiagnosticsManager {
     }
 
     if (scope.kind === 'folder') {
-      this.clearFolderScope(scope.uri);
-      this.publishGrouped(
-        this.groupFindings(findings, (fileUri) => isUriInsideOrEqual(scope.uri, fileUri)),
+      const grouped = this.groupFindings(findings, (fileUri) =>
+        isUriInsideOrEqual(scope.uri, fileUri),
       );
+      if (scope.folderOwner) {
+        for (const { entries } of grouped.values()) {
+          for (const entry of entries) entry.folderOwner = scope.folderOwner;
+        }
+      }
+      this.publishFolderFindings(scope, grouped);
       return;
     }
 
@@ -238,9 +307,7 @@ export class SpotBugsDiagnosticsManager {
     );
 
     const isProjectOutput = scope.kind === 'project-output';
-    const hasUnresolvedFindings =
-      isProjectOutput &&
-      findings.some(({ location }) => location.sourceResolution === 'unresolved');
+    const hasUnresolvedFindings = isProjectOutput && hasUnresolvedSources(findings);
     for (const [key, entries] of this.findingsByFile) {
       const uri = Uri.parse(key);
       if (isSelectedInternal(uri)) {
@@ -378,13 +445,53 @@ export class SpotBugsDiagnosticsManager {
     return getBestEffortFileUri(finding);
   }
 
-  private clearFolderScope(folderUri: Uri): void {
-    const keysToDelete = Array.from(this.findingsByFile.keys()).filter((key) =>
-      isUriInsideOrEqual(folderUri, Uri.parse(key)),
-    );
-    for (const key of keysToDelete) {
-      this.deletePublishedFile(key);
+  /**
+   * A missing key means the class was not reported.
+   * A null value means its source is unresolved or ambiguous.
+   */
+  private reportedSourcesByClass(findings: readonly Finding[]): ReadonlyMap<string, Uri | null> {
+    const sources = new Map<string, Uri | null>();
+    for (const finding of findings) {
+      const name = finding.className;
+      if (!name) continue;
+      const uri = this.resolveFileUri(finding) ?? null;
+      const previous = sources.get(name);
+      if (previous === undefined) sources.set(name, uri);
+      else if (previous?.toString() !== uri?.toString()) sources.set(name, null);
     }
+    return sources;
+  }
+
+  private publishFolderFindings(
+    scope: PreparedFolderScope,
+    grouped: Map<string, FindingBucket>,
+  ): void {
+    const { decisions } = scope;
+    // Only fresh diagnostics can replace an old one, regardless of file iteration order.
+    const merged = decisions?.size ? new Map(grouped) : grouped;
+    for (const [key, entries] of this.findingsByFile) {
+      const uri = Uri.parse(key);
+      const inside = isUriInsideOrEqual(scope.uri, uri);
+      if (!decisions?.size) {
+        if (inside) this.deletePublishedFile(key);
+        continue;
+      }
+      const kept = entries.filter((entry) => {
+        const decision = decisions.get(entry);
+        if (!decision) return !inside;
+        if (decision === 'keep') return true;
+        if (decision === 'clear') return false;
+        const next = grouped.get(decision.replacementKey);
+        return !next?.entries.some((item) => item.finding.className === entry.finding.className);
+      });
+      const incoming = grouped.get(key);
+      if (!kept.length) {
+        this.deletePublishedFile(key);
+      } else if (incoming || kept.length !== entries.length) {
+        merged.set(key, { uri, entries: incoming ? incoming.entries.concat(kept) : kept });
+      }
+    }
+    this.publishGrouped(merged);
   }
 
   private clearReturnedScope(scopeKey: string): void {
@@ -468,6 +575,31 @@ export class SpotBugsDiagnosticsManager {
       publishedFiles?.add(key);
     }
   }
+}
+
+function hasUnresolvedSources(findings: readonly Finding[]): boolean {
+  return findings.some(({ location }) => location.sourceResolution === 'unresolved');
+}
+
+function resolveFolderSource(
+  owner: FolderDiagnosticOwner,
+  previous: FolderDiagnosticOwner,
+  uri: Uri,
+  finding: Finding,
+): Uri | undefined {
+  const relative = finding.location.realSourcePath;
+  if (!relative) return undefined;
+
+  // The old link may no longer exist. Use its location at publication time.
+  const file = path.join(previous.realFolder, path.relative(previous.folder.fsPath, uri.fsPath));
+  if (!isPathInsideOrEqual(owner.realFolder, file)) return undefined;
+
+  // A directory linked at a different package depth can refer to a different class.
+  const candidate = path.join(owner.folder.fsPath, path.relative(owner.realFolder, file));
+  const canLink = owner.roots.some(
+    ({ root, canLink }) => canLink && samePath(path.join(root, relative), candidate),
+  );
+  return canLink ? Uri.file(candidate) : undefined;
 }
 
 function getScopeKey(scope: Extract<DiagnosticUpdateScope, { kind: 'returned-files' }>): string {

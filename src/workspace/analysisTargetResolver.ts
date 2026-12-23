@@ -409,6 +409,7 @@ export function createTargetResolver(overrides: Partial<TargetResolverDeps> = {}
     let metadataUri: Uri | undefined = uri;
     let owningProjectRoot: string | undefined;
     let projectLookup: ProjectLookupPolicy | undefined;
+    let sourceFolder: SourceFolderLookup | undefined;
     let projectRoots: string[] | undefined;
 
     if (isDirectoryTarget || isArchive) {
@@ -573,7 +574,9 @@ export function createTargetResolver(overrides: Partial<TargetResolverDeps> = {}
         !sourcepaths?.length &&
         resolvedOutputPath
       ) {
-        projectLookup = { fallback: createSourceFolderLookup(uri, resolvedOutputPath) };
+        const fallback = createSourceFolderLookup(uri, resolvedOutputPath);
+        projectLookup = { fallback };
+        if (fallback !== 'unavailable') sourceFolder = fallback;
       }
     }
 
@@ -630,6 +633,20 @@ export function createTargetResolver(overrides: Partial<TargetResolverDeps> = {}
     });
     if (isJavaSourceDirectoryTarget) {
       target.isJavaSourceDirectory = true;
+    }
+    if (
+      target.diagnosticScope?.kind === 'folder' &&
+      classTargetRoots.length === 1 &&
+      sourceFolder?.roots.some(({ canLink }) => canLink)
+    ) {
+      const realFolder = await resolveRealFolder(uri);
+      if (realFolder) {
+        target.diagnosticScope.folderOwner = {
+          ...sourceFolder,
+          realFolder,
+          outputRoot: classTargetRoots[0],
+        };
+      }
     }
     return { resolution: { status: 'ok', target }, issues: resolutionIssues };
   }
@@ -801,6 +818,10 @@ export function createTargetResolver(overrides: Partial<TargetResolverDeps> = {}
 }
 
 const defaultResolver = createTargetResolver();
+
+export function resolveRealFolder(folder: Uri): Promise<string | undefined> {
+  return fs.promises.realpath(folder.fsPath).catch(() => undefined);
+}
 
 export async function resolveFileAnalysisTargetDetailed(
   uri: Uri,

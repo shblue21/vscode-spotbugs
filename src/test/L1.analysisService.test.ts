@@ -152,6 +152,7 @@ describe('analysisService', () => {
           { kind: 'source', path: project.fsPath, checkMissingOutputs: true },
         ]);
         assert.strictEqual(payload.includeBaselineXml, includeBaselineXml ? true : undefined);
+        assert.strictEqual(payload.includeAnalyzedClassNames, undefined);
       }
     }
   });
@@ -297,6 +298,7 @@ describe('analysisService', () => {
     spotbugsClient.runSpotBugsAnalysis = (async (request, actualToken) => {
       receivedToken = actualToken;
       assert.strictEqual(request.payload.includeBaselineXml, undefined);
+      assert.strictEqual(request.payload.includeAnalyzedClassNames, undefined);
       return JSON.stringify({
         results: [{ type: ruleId, fullPath: fileUri.fsPath }],
         nativeSarif,
@@ -369,6 +371,71 @@ describe('analysisService', () => {
       detailed.results.map((project) => projectReportRun(project).analysisStatus),
       ['skipped', 'skipped'],
     );
+  });
+
+  it('keeps class coverage after a source lookup failure in a complete run', async () => {
+    const config = { getAnalysisSettings: () => ({ effort: 'default' }) } as any;
+    const resource = vscode.Uri.file('/app/src/test/java') as unknown as Uri;
+    const folderOwner = {
+      folder: resource,
+      realFolder: '/app/src/main/java',
+      outputRoot: '/app/bin',
+      roots: [{ root: resource.fsPath, canLink: true }],
+    };
+    const scope = { kind: 'folder' as const, uri: resource, folderOwner };
+    const target = analysisTarget(resource.fsPath, resource, { diagnosticScope: scope });
+    resolverModule.resolveFileAnalysisTargetDetailed = async () => ({
+      resolution: {
+        status: 'ok',
+        target: {
+          ...target,
+          unit: { ...target.unit, sourceLookup: { project: { fallback: 'unavailable' } } },
+          isJavaSourceDirectory: true,
+        },
+      },
+      issues: [],
+    });
+    const analyzedClassNames = ['demo.Different', 'demo.Stable'];
+    const run = (response = {}) => {
+      spotbugsClient.runSpotBugsAnalysis = async (request) => {
+        assert.strictEqual(request.payload.includeAnalyzedClassNames, true);
+        return JSON.stringify({
+          results: [],
+          stats: { targetCount: 2 },
+          reportSummary: { analyzedClassCount: 2, analyzedClassNames },
+          ...response,
+        });
+      };
+      return service.analyzeFileDetailed(config, { kind: 'source', resource });
+    };
+    const complete = await run();
+    const checkedScope = { ...scope, analyzedClassNames: new Set(analyzedClassNames) };
+    assert.deepStrictEqual(complete.context.diagnosticScope, checkedScope);
+    assert.deepStrictEqual(complete.reportRuns[0].summary, { analyzedClassCount: 2 });
+    const legacy = await run({ reportSummary: { analyzedClassCount: 2 } });
+    assert.deepStrictEqual(legacy.context.diagnosticScope, scope);
+    const noCount = await run({ stats: {} });
+    assert.deepStrictEqual(noCount.context.diagnosticScope, scope);
+    const partialScope = { ...scope, preserveUnreported: true };
+    const incomplete = await run({
+      warnings: [{ code: 'ANALYSIS_INCOMPLETE', message: 'Missing class' }],
+    });
+    assert.deepStrictEqual(incomplete.context.diagnosticScope, partialScope);
+    const partial = await run({
+      results: [{ type: 'NP_ALWAYS_NULL', fullPath: '/app/src/test/java/demo/Stable.java' }],
+      errors: [{ code: 'ANALYSIS_FAILED', message: 'Partial results' }],
+    });
+    assert.strictEqual(partial.outcome.failure, undefined);
+    assert.deepStrictEqual(partial.context.diagnosticScope, partialScope);
+    const mixed = await run({
+      results: [
+        { type: 'NP_ALWAYS_NULL', realSourcePath: 'demo/Missing.java' },
+        { type: 'NP_ALWAYS_NULL', fullPath: '/app/src/test/java/demo/Stable.java' },
+      ],
+    });
+    assert.strictEqual(mixed.outcome.findings[0].location.sourceResolution, 'unresolved');
+    assert.ok(mixed.outcome.findings[1].location.fullPath);
+    assert.deepStrictEqual(mixed.context.diagnosticScope, checkedScope);
   });
 
   it('skips projects, Java source folders and deferred files when the runner resolves no targets', async () => {

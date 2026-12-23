@@ -32,6 +32,7 @@ export interface AnalysisRequestPayload {
   plugins?: AnalysisPlugin[];
   detectors?: DetectorOverrides;
   includeBaselineXml?: boolean;
+  includeAnalyzedClassNames?: boolean;
 }
 
 export interface AnalysisRequest {
@@ -65,7 +66,7 @@ export interface AnalysisResponse<TBug = Bug> {
   errors?: AnalysisError[];
   warnings?: AnalysisWarning[];
   stats?: AnalysisStats;
-  reportSummary?: AnalysisReportSummary;
+  reportSummary?: AnalysisReportSummary & { analyzedClassNames?: string[] };
   nativeSarif?: string;
   baselineXml?: string;
 }

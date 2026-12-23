@@ -197,6 +197,7 @@ export function createAnalysisExecutor(overrides: Partial<AnalysisExecutorDeps> 
       findings: withFullPaths,
       stats,
       reportSummary,
+      analyzedClassNames: parsed.analyzedClassNames,
       nativeSarif,
       baselineXml: parsed.baselineXml,
       targetPath,

@@ -808,6 +808,49 @@ describe('analysisTargetResolver', () => {
     ]);
   });
 
+  it('captures real paths and outputs only for unregistered source folders', async () => {
+    const vscode = installVscodeMock();
+    const project = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'spotbugs-folder-alias-'));
+    try {
+      const main = path.join(project, 'src', 'main', 'java');
+      const alias = path.join(project, 'src', 'test', 'java');
+      const output = path.join(project, 'bin');
+      await fs.promises.mkdir(path.join(main, 'demo'), { recursive: true });
+      await fs.promises.mkdir(path.dirname(alias));
+      await fs.promises.symlink(main, alias, 'junction');
+      const folder = vscode.Uri.file(path.join(alias, 'demo')) as unknown as Uri;
+      const resolver = createResolver(vscode, {
+        isDirectoryTarget: true,
+        containsJavaSources: async () => true,
+        findOutputFolderFromProject: async () => output,
+      });
+      const { resolution } = await resolver.resolveFileAnalysisTargetDetailed(folder);
+      assert.strictEqual(resolution.status, 'ok');
+      const scope = resolution.target.diagnosticScope;
+      assert.ok(scope?.kind === 'folder' && scope.folderOwner);
+      assert.strictEqual(scope.folderOwner.folder, folder);
+      assert.strictEqual(
+        scope.folderOwner.realFolder,
+        await fs.promises.realpath(path.join(main, 'demo')),
+      );
+      assert.strictEqual(scope.folderOwner.outputRoot, output);
+      assert.deepStrictEqual(
+        scope.folderOwner.roots.filter((root) => root.canLink),
+        [{ root: alias, canLink: true }],
+      );
+
+      await fs.promises.unlink(alias);
+      const missing = await resolver.resolveFileAnalysisTargetDetailed(folder);
+      assert.strictEqual(missing.resolution.status, 'ok');
+      assert.deepStrictEqual(missing.resolution.target.diagnosticScope, {
+        kind: 'folder',
+        uri: folder,
+      });
+    } finally {
+      await fs.promises.rm(project, { recursive: true, force: true });
+    }
+  });
+
   it('preserves source lookup when a plain Java folder falls back to bin', async () => {
     const vscode = installVscodeMock();
     const { createTargetResolver } = await import('../workspace/analysisTargetResolver');
@@ -1018,7 +1061,10 @@ describe('analysisTargetResolver', () => {
         assert.strictEqual(resolution.status, 'ok');
         const { target } = resolution;
         assert.strictEqual(target.isJavaSourceDirectory, true);
-        assert.strictEqual(target.diagnosticScope?.kind, 'folder');
+        assert.deepStrictEqual(target.diagnosticScope, {
+          kind: 'folder',
+          uri: vscode.Uri.file(folder),
+        });
         assert.deepStrictEqual(target.unit.inputs[0].resolutionRoots, outputs);
         assert.deepStrictEqual(target.unit.inputs[0].sourceOutputs, sourceOutputs);
         assert.deepStrictEqual(issues, []);

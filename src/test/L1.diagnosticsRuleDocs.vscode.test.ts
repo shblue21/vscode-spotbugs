@@ -9,6 +9,7 @@ import {
   SpotBugsCommands,
   SpotBugsLSCommands,
 } from '../constants/commands';
+import type { FolderDiagnosticScope } from '../model/diagnosticScope';
 import { Finding } from '../model/finding';
 import { SpotBugsDiagnosticsManager } from '../services/diagnosticsManager';
 import { SpotBugsDiagnosticCodeActionProvider } from '../services/spotbugsDiagnosticCodeActionProvider';
@@ -790,6 +791,337 @@ describe('SpotBugs scoped diagnostics', () => {
     } finally {
       manager.dispose();
     }
+  });
+
+  describe('folder aliases', () => {
+    let manager: SpotBugsDiagnosticsManager;
+    let fixture: Awaited<ReturnType<typeof createAliasFixture>>;
+
+    beforeEach(async () => {
+      manager = new SpotBugsDiagnosticsManager();
+      fixture = await createAliasFixture();
+    });
+
+    afterEach(() => manager.dispose());
+
+    async function createAliasFixture() {
+      const { rootUri, fileUri } = await createTempJavaFile('src/main/java/demo/Broken.java');
+      const src = vscode.Uri.joinPath(rootUri, 'src');
+      const main = vscode.Uri.joinPath(src, 'main/java');
+      const alias = vscode.Uri.joinPath(src, 'test/java');
+      const linked = vscode.Uri.joinPath(alias, 'demo/Broken.java');
+      const bin = path.join(rootUri.fsPath, 'bin');
+      await fs.mkdir(path.dirname(alias.fsPath), { recursive: true });
+      await fs.symlink(main.fsPath, alias.fsPath, 'junction');
+      const scope = async (uri: vscode.Uri, root = uri, outputRoot = bin) => ({
+        kind: 'folder' as const,
+        uri,
+        analyzedClassNames: new Set(['demo.Broken']),
+        folderOwner: {
+          folder: uri,
+          realFolder: await fs.realpath(uri.fsPath),
+          outputRoot,
+          roots: [{ root: root.fsPath, canLink: true }],
+        },
+      });
+      return {
+        rootUri,
+        fileUri,
+        alias,
+        linked,
+        scope,
+        parent: await scope(src, main),
+        child: await scope(alias),
+        original: await scope(main),
+      };
+    }
+
+    function finding(uri: vscode.Uri, className = 'demo.Broken', startLine = 1) {
+      return createFinding(uri, {
+        className,
+        location: { fullPath: uri.fsPath, realSourcePath: 'demo/Broken.java', startLine },
+      });
+    }
+
+    function movedFinding(folder: vscode.Uri, realSourcePath: string, startLine = 1) {
+      const uri = vscode.Uri.joinPath(folder, realSourcePath);
+      return createFinding(uri, {
+        className: 'demo.Different',
+        location: { fullPath: uri.fsPath, realSourcePath, startLine },
+      });
+    }
+
+    async function refresh(scope: FolderDiagnosticScope, findings: Finding[] = []) {
+      const prepared = await manager.prepareFolderScope(scope, findings);
+      manager.replaceForScope(prepared, findings);
+    }
+
+    it('clears unreported aliases only for matching outputs', async () => {
+      const { rootUri, fileUri, linked, parent, child, original, scope } = fixture;
+      manager.replaceForScope(parent, [finding(fileUri)]);
+      await vscode.workspace.openTextDocument(fileUri);
+      const [old] = spotbugsDiagnostics(fileUri);
+      assertPublishedFinding(manager, fileUri, 'NP_ALWAYS_NULL');
+
+      await refresh({ ...child, analyzedClassNames: new Set() });
+      assertPublishedFinding(manager, fileUri, 'NP_ALWAYS_NULL');
+      await refresh({ ...child, analyzedClassNames: undefined }, [finding(linked)]);
+      assert.deepStrictEqual(spotbugsDiagnostics(fileUri), []);
+      assert.strictEqual(manager.getFindingForDiagnostic(fileUri, old), undefined);
+      assertPublishedFinding(manager, linked, 'NP_ALWAYS_NULL');
+
+      await refresh({ ...original, analyzedClassNames: undefined });
+      const otherBin = path.join(rootUri.fsPath, 'test-bin');
+      await refresh(await scope(original.uri, original.uri, otherBin));
+      assertPublishedFinding(manager, linked, 'NP_ALWAYS_NULL');
+      await refresh(original);
+      assert.deepStrictEqual(spotbugsDiagnostics(linked), []);
+    });
+
+    it('clears a secondary class only when the runner analyzed it', async () => {
+      const { fileUri, parent, child } = fixture;
+      const secondary = finding(fileUri, 'demo.Different');
+      manager.replaceForScope(parent, [secondary]);
+
+      await refresh(child);
+      assertPublishedFinding(manager, fileUri, 'NP_ALWAYS_NULL');
+      await refresh({ ...child, analyzedClassNames: new Set(['demo.Different']) });
+      assert.deepStrictEqual(spotbugsDiagnostics(fileUri), []);
+    });
+
+    it('replaces a moved class only once its new file has publishable diagnostics', async () => {
+      const { fileUri, parent, original, child } = fixture;
+      const className = 'demo.Different';
+      const realSourcePath = 'demo/Different.java';
+      const analyzedClassNames = new Set([className]);
+      for (const scope of [original, child]) {
+        manager.clearAll();
+        manager.replaceForScope(parent, [finding(fileUri, className)]);
+        const moved = vscode.Uri.joinPath(scope.uri, realSourcePath);
+        const atLine = (line: number) => movedFinding(scope.uri, realSourcePath, line);
+
+        await refresh({ ...scope, analyzedClassNames }, [atLine(0)]);
+        assertPublishedFinding(manager, fileUri, 'NP_ALWAYS_NULL');
+        assert.deepStrictEqual(spotbugsDiagnostics(moved), []);
+
+        await refresh({ ...scope, analyzedClassNames }, [atLine(1), atLine(2)]);
+        assert.deepStrictEqual(spotbugsDiagnostics(fileUri), []);
+        assert.strictEqual(spotbugsDiagnostics(moved).length, 2);
+      }
+    });
+
+    it('preserves diagnostics for uncertain or cross-package moves', async () => {
+      const { fileUri, parent, child, alias } = fixture;
+      const className = 'demo.Different';
+      const next = movedFinding(alias, 'demo/Different.java');
+      const other = movedFinding(alias, 'demo/Other.java');
+      const unresolved = createFinding(fileUri, {
+        className,
+        location: { sourceResolution: 'unresolved' },
+      });
+      const checked = { ...child, analyzedClassNames: new Set([className]) };
+      manager.replaceForScope(parent, [finding(fileUri, className)]);
+      for (const findings of [
+        [next, other, next],
+        [unresolved, next],
+        [next, unresolved],
+        [movedFinding(alias, 'other/Different.java')],
+      ]) {
+        await refresh(checked, findings);
+        assertPublishedFinding(manager, fileUri, 'NP_ALWAYS_NULL');
+      }
+      await refresh(child, [next]);
+      assertPublishedFinding(manager, fileUri, 'NP_ALWAYS_NULL');
+      await refresh({ ...child, preserveUnreported: true, analyzedClassNames: undefined }, [next]);
+      assertPublishedFinding(manager, fileUri, 'NP_ALWAYS_NULL');
+      await refresh(checked, [next]);
+      assert.deepStrictEqual(spotbugsDiagnostics(fileUri), []);
+    });
+
+    it('keeps unreported aliases without blocking confirmed moves', async () => {
+      const { fileUri, parent, child, alias } = fixture;
+      const stable = finding(fileUri, 'demo.Stable');
+      const unreported = finding(fileUri, 'demo.Unreported');
+      const moved = movedFinding(alias, 'demo/Different.java');
+      const movedUri = vscode.Uri.joinPath(alias, 'demo/Different.java');
+      const checked = {
+        ...child,
+        analyzedClassNames: new Set(['demo.Different', 'demo.Stable', 'demo.Unreported']),
+      };
+      // An unresolved finding may have no class name to index.
+      for (const className of ['demo.Stable', undefined]) {
+        manager.clearAll();
+        manager.replaceForScope(parent, [finding(fileUri, 'demo.Different'), stable, unreported]);
+        const unresolved = createFinding(fileUri, {
+          className,
+          location: { sourceResolution: 'unresolved' },
+        });
+        await refresh(checked, [moved, unresolved]);
+        const retained = spotbugsDiagnostics(fileUri).map((d) =>
+          manager.getFindingForDiagnostic(fileUri, d),
+        );
+        assert.strictEqual(retained.length, 2);
+        assert.ok(retained.includes(stable));
+        assert.ok(retained.includes(unreported));
+        assertPublishedFinding(manager, movedUri, 'NP_ALWAYS_NULL');
+      }
+
+      await refresh(checked, [moved]);
+      assert.deepStrictEqual(spotbugsDiagnostics(fileUri), []);
+      assertPublishedFinding(manager, movedUri, 'NP_ALWAYS_NULL');
+    });
+
+    it('preserves the original diagnostic if the selected link changes targets', async () => {
+      const { rootUri, fileUri, alias, parent, child } = fixture;
+      manager.replaceForScope(parent, [finding(fileUri)]);
+      const other = path.join(rootUri.fsPath, 'other');
+      await fs.mkdir(other);
+      await fs.unlink(alias.fsPath);
+      await fs.symlink(other, alias.fsPath, 'junction');
+
+      await refresh(child);
+      assertPublishedFinding(manager, fileUri, 'NP_ALWAYS_NULL');
+    });
+
+    it('preserves missing inner classes and their edit state', async () => {
+      const { fileUri, linked, parent, child } = fixture;
+      const document = await vscode.workspace.openTextDocument(fileUri);
+      const outer = finding(fileUri);
+      const helper = finding(fileUri, 'demo.Broken$Helper');
+      manager.replaceForScope(parent, [outer, helper]);
+      await editDocument(document);
+      await document.save();
+      const previous = spotbugsDiagnostics(fileUri);
+      await refresh(child, [finding(linked)]);
+      const retained = spotbugsDiagnostics(fileUri);
+      assert.strictEqual(retained.length, 1);
+      assert.strictEqual(manager.getFindingForDiagnostic(fileUri, retained[0]), helper);
+      assert.strictEqual(manager.getFindingForSourceEdit(fileUri, retained[0]), undefined);
+      assert.ok(
+        previous.every((diagnostic) => !manager.getFindingForDiagnostic(fileUri, diagnostic)),
+      );
+      assertPublishedFinding(manager, linked, 'NP_ALWAYS_NULL');
+    });
+
+    it('keeps only the reported class when its finding has no line', async () => {
+      const { fileUri, linked, parent, child } = fixture;
+      const analyzedClassNames = new Set(['demo.Broken', 'demo.Broken$Helper']);
+      const outer = finding(fileUri);
+      const helper = finding(fileUri, 'demo.Broken$Helper');
+      for (const remaining of [outer, helper]) {
+        manager.replaceForScope(parent, [outer, helper]);
+        await refresh({ ...child, analyzedClassNames }, [finding(linked, remaining.className, 0)]);
+        const retained = spotbugsDiagnostics(fileUri);
+        assert.strictEqual(retained.length, 1);
+        assert.strictEqual(manager.getFindingForDiagnostic(fileUri, retained[0]), remaining);
+        assert.deepStrictEqual(spotbugsDiagnostics(linked), []);
+      }
+    });
+
+    it('requires a publishable replacement for the same class', async () => {
+      const { fileUri, linked, parent, child } = fixture;
+      const outer = finding(fileUri);
+      const helper = finding(fileUri, 'demo.Broken$Helper');
+      manager.replaceForScope(parent, [outer, helper]);
+      await refresh(child, [
+        finding(linked, 'demo.Broken', 0),
+        finding(linked, 'demo.Broken$Helper'),
+      ]);
+      assertPublishedFinding(manager, fileUri, 'NP_ALWAYS_NULL');
+      const [diagnostic] = spotbugsDiagnostics(fileUri);
+      assert.strictEqual(manager.getFindingForDiagnostic(fileUri, diagnostic), outer);
+      assertPublishedFinding(manager, linked, 'NP_ALWAYS_NULL');
+    });
+
+    it('keeps a line-less warning on the same URI until a complete rerun clears it', async () => {
+      const { fileUri, linked, parent, child } = fixture;
+      manager.replaceForScope(parent, [finding(fileUri)]);
+      const previous = finding(linked);
+      await refresh(child, [previous]);
+      assert.deepStrictEqual(spotbugsDiagnostics(fileUri), []);
+
+      await refresh(child, [finding(linked, 'demo.Broken', 0)]);
+      assertPublishedFinding(manager, linked, 'NP_ALWAYS_NULL');
+      const [diagnostic] = spotbugsDiagnostics(linked);
+      assert.strictEqual(manager.getFindingForDiagnostic(linked, diagnostic), previous);
+      await refresh(child);
+      assert.deepStrictEqual(spotbugsDiagnostics(linked), []);
+    });
+
+    it('uses only fresh diagnostics to replace alias warnings', async () => {
+      const { alias, child, original, fileUri } = fixture;
+      const className = 'demo.Different';
+      const source = 'demo/Different.java';
+      const checked = { ...child, analyzedClassNames: new Set([className]) };
+      const partial = { ...original, preserveUnreported: true, analyzedClassNames: undefined };
+
+      await refresh(checked, [movedFinding(alias, source)]);
+      await refresh(partial, [finding(fileUri, className)]);
+      // Retaining the first warning must leave the second one intact.
+      await refresh(checked, [movedFinding(alias, source, 0)]);
+      assertPublishedFinding(manager, vscode.Uri.joinPath(alias, source), 'NP_ALWAYS_NULL');
+      assertPublishedFinding(manager, fileUri, 'NP_ALWAYS_NULL');
+    });
+
+    it('merges partial results and clears deleted classes on success', async () => {
+      const { linked, child } = fixture;
+      const helper = finding(linked, 'demo.Broken$Helper');
+      const document = await vscode.workspace.openTextDocument(linked);
+      manager.replaceForScope(child, [finding(linked), helper]);
+      await editDocument(document);
+      await document.save();
+      const partial = { ...child, analyzedClassNames: undefined, preserveUnreported: true };
+      const current = finding(linked);
+      await refresh(partial, [current]);
+      const entries = spotbugsDiagnostics(linked);
+      assert.strictEqual(entries.length, 2);
+      const retained = entries.find((d) => manager.getFindingForDiagnostic(linked, d) === helper);
+      assert.ok(retained);
+      assert.strictEqual(manager.getFindingForSourceEdit(linked, retained), undefined);
+      assert.ok(entries.some((d) => manager.getFindingForDiagnostic(linked, d) === current));
+
+      await refresh(child, [current, finding(linked, 'demo.Broken$Helper', 0)]);
+      assert.strictEqual(spotbugsDiagnostics(linked).length, 2);
+      await refresh(child, [current]);
+      assertPublishedFinding(manager, linked, 'NP_ALWAYS_NULL');
+      const [diagnostic] = spotbugsDiagnostics(linked);
+      assert.strictEqual(manager.getFindingForDiagnostic(linked, diagnostic), current);
+    });
+
+    it('preserves diagnostics when a package is selected as a different source root', async () => {
+      const { fileUri, alias, scope, parent } = fixture;
+      const pkg = vscode.Uri.joinPath(alias, 'demo');
+      manager.replaceForScope(parent, [finding(fileUri)]);
+      await refresh(await scope(pkg));
+      assertPublishedFinding(manager, fileUri, 'NP_ALWAYS_NULL');
+    });
+
+    it('preserves diagnostics claimed by a newer publisher', async () => {
+      const { rootUri, fileUri, parent, child } = fixture;
+      const outer = finding(fileUri);
+      manager.replaceForScope(parent, [outer]);
+      const pending = await manager.prepareFolderScope(child, []);
+      // Even the same finding and owner get a new entry when published again.
+      manager.replaceForScope(parent, [outer]);
+      manager.replaceForScope(pending, []);
+      assertPublishedFinding(manager, fileUri, 'NP_ALWAYS_NULL');
+
+      const artifact = {
+        kind: 'returned-files' as const,
+        uri: vscode.Uri.joinPath(rootUri, 'a.jar'),
+      };
+      for (const newer of [{ kind: 'file' as const, uri: fileUri }, artifact]) {
+        manager.replaceForScope(parent, [finding(fileUri)]);
+        manager.replaceForScope(newer, [finding(fileUri)]);
+        await refresh(child);
+        assertPublishedFinding(manager, fileUri, 'NP_ALWAYS_NULL');
+      }
+      manager.replaceForScope(artifact, []);
+      assert.deepStrictEqual(spotbugsDiagnostics(fileUri), []);
+      manager.replaceAll([{ projectUri: rootUri.toString(), findings: [finding(fileUri)] }]);
+      await refresh(child);
+      assertPublishedFinding(manager, fileUri, 'NP_ALWAYS_NULL');
+    });
   });
 
   it('replaces in-folder diagnostics while preserving prefix-siblings and ignoring out-of-scope findings', async () => {

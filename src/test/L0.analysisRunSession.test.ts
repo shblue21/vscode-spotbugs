@@ -121,6 +121,7 @@ function createFileHarness() {
       },
       diagnostics: {
         trackSourceChanges: () => trackSourceChanges(tracking),
+        prepareFolderScope: async (...args) => args[0],
         replaceForScope: (...args) => {
           tracking.push('publish');
           diagnosticUpdates.push(args);
@@ -429,6 +430,58 @@ describe('analysisRunSession file analysis', () => {
     assert.deepStrictEqual(loggedErrors, ['An error occurred during SpotBugs analysis']);
   });
 
+  it('guards the tree and diagnostics while folder cleanup is pending', async () => {
+    for (const action of ['cancel', 'reset', 'supersede', 'finish']) {
+      const { args, calls, tracking, diagnosticUpdates } = createFileHarness();
+      const coordinator = new AnalysisRunCoordinator();
+      const token = { isCancellationRequested: false };
+      args.lease = { ...coordinator.begin(), token: token as CancellationToken };
+      const uri = mock.Uri.file('/app/src') as unknown as Uri;
+      args.selection.resource = uri;
+      const scope = {
+        kind: 'folder' as const,
+        uri,
+        folderOwner: { folder: uri, realFolder: uri.fsPath, outputRoot: '/app/bin', roots: [] },
+      };
+      args.dependencies.analyzeFileDetailed = async () => ({
+        reportRuns: [],
+        outcome: { findings: [], targetPath: uri.fsPath },
+        context: { resolutionIssues: [], diagnosticScope: scope },
+      });
+      const started = createDeferred<void>();
+      const pending = createDeferred<void>();
+      const prepared = { ...scope };
+      args.diagnostics.prepareFolderScope = async (input, findings, receivedToken) => {
+        started.resolve();
+        assert.strictEqual(input, scope);
+        assert.deepStrictEqual(findings, []);
+        assert.strictEqual(receivedToken, token);
+        await pending.promise;
+        return prepared;
+      };
+      const run = runFileAnalysisSession(args);
+      await started.promise;
+      assert.deepStrictEqual(calls, ['loading']);
+      if (action === 'cancel') token.isCancellationRequested = true;
+      if (action === 'reset') coordinator.invalidate();
+      if (action === 'supersede') coordinator.begin();
+      pending.resolve();
+      await run;
+      if (action === 'finish') {
+        assert.strictEqual(diagnosticUpdates[0][0], prepared);
+        assert.deepStrictEqual(tracking, ['start', 'publish', 'end']);
+      } else {
+        assert.deepStrictEqual(tracking, ['start', 'end']);
+        assert.deepStrictEqual(
+          calls,
+          action === 'cancel'
+            ? ['loading', 'failure:ANALYSIS_CANCELLED:Analysis cancelled']
+            : ['loading'],
+        );
+      }
+    }
+  });
+
   it('does not apply a file result after a newer run begins', async () => {
     const { args, calls, infos, warnings, errors } = createFileHarness();
     const uri = args.selection.resource;
@@ -529,6 +582,7 @@ function createWorkspaceHarness(overrides: Partial<AnalysisSessionDependencies> 
       },
       diagnostics: {
         trackSourceChanges: () => trackSourceChanges(tracking),
+        prepareFolderScope: async () => assert.fail('Unexpected folder cleanup'),
         replaceForScope: () => assert.fail('Workspace analysis must update diagnostics by project'),
         replaceAll: (projects) => {
           tracking.push('publish');

@@ -5,7 +5,7 @@ import type { Notifier } from '../core/notifier';
 import { isIncompleteAnalysisWarning } from '../model/analysisErrors';
 import type { AnalysisNotice } from '../model/analysisOutcome';
 import type { AnalysisSelection } from '../model/analysisPlan';
-import type { DiagnosticUpdateScope } from '../model/diagnosticScope';
+import type { DiagnosticUpdateScope, FolderDiagnosticScope } from '../model/diagnosticScope';
 import type { Finding } from '../model/finding';
 import type { AnalysisReportRun } from '../model/analysisReport';
 import type {
@@ -54,6 +54,11 @@ interface WorkspaceAnalysisSessionTree {
 
 interface AnalysisSessionDiagnostics {
   trackSourceChanges(): Disposable;
+  prepareFolderScope(
+    scope: FolderDiagnosticScope,
+    findings: readonly Finding[],
+    token?: CancellationToken,
+  ): Promise<FolderDiagnosticScope>;
   replaceForScope(scope: DiagnosticUpdateScope, findings: Finding[]): void;
   replaceAll(projects: ProjectResult[]): void;
   replaceProjects(projects: ProjectResult[]): void;
@@ -142,14 +147,23 @@ async function runFileBody(args: RunFileAnalysisSessionArgs): Promise<void> {
       outcome.failure.code,
     );
   } else {
+    let scope: DiagnosticUpdateScope = result.context.diagnosticScope ?? {
+      kind: 'file',
+      uri: resource,
+    };
+    if (scope.kind === 'folder' && scope.folderOwner) {
+      scope = await args.diagnostics.prepareFolderScope(scope, findings, args.lease.token);
+      if (!args.lease.isCurrent()) return;
+      if (args.lease.token?.isCancellationRequested) {
+        args.tree.showAnalysisFailure(l10n.t('Analysis cancelled'), ERROR_ANALYSIS_CANCELLED);
+        return;
+      }
+    }
     args.tree.showResults(findings, resource, result.reportRuns);
     const isIncompleteProject =
       kind === 'project' && outcome.warnings?.some(isIncompleteAnalysisWarning);
     if (!isIncompleteProject) {
-      args.diagnostics.replaceForScope(
-        result.context.diagnosticScope ?? { kind: 'file', uri: resource },
-        findings,
-      );
+      args.diagnostics.replaceForScope(scope, findings);
     }
   }
 
