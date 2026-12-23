@@ -25,6 +25,7 @@ export interface AnalysisOutcome {
   warnings?: AnalysisWarning[];
   stats?: AnalysisStats;
   reportSummary?: AnalysisReportSummary;
+  analyzedClassNames?: ReadonlySet<string>;
   nativeSarif?: string;
   baselineXml?: string;
   targetPath?: string;

@@ -42,6 +42,7 @@ export interface SourceLookupContext {
 
 export interface AnalysisExecutionOptions {
   includeBaselineXml?: boolean;
+  includeAnalyzedClassNames?: boolean;
 }
 
 export interface AnalysisExecutionUnit {

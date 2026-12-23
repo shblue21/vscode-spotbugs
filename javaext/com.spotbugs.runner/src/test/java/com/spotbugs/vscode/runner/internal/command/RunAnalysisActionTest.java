@@ -2,8 +2,10 @@ package com.spotbugs.vscode.runner.internal.command;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertTrue;
 
+import java.io.File;
 import java.util.Collections;
 import java.util.Locale;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -26,6 +28,7 @@ import com.spotbugs.vscode.runner.internal.AnalysisInput;
 import com.spotbugs.vscode.runner.internal.AnalyzerService;
 import com.spotbugs.vscode.runner.internal.SpotBugsAnalysisResult;
 import com.spotbugs.vscode.runner.internal.config.AnalysisConfig;
+import com.spotbugs.vscode.runner.internal.fixtures.NegativeShiftFixture;
 
 @RunWith(Parameterized.class)
 public class RunAnalysisActionTest {
@@ -124,12 +127,30 @@ public class RunAnalysisActionTest {
         assertEquals("com.example.Missing", response.getAsJsonArray("missingClasses").get(0).getAsString());
         assertFalse(response.has("warnings"));
         assertEquals(1200, response.getAsJsonObject("reportSummary").get("analyzedCodeSize").getAsInt());
+        assertFalse(response.getAsJsonObject("reportSummary").has("analyzedClassNames"));
         assertEquals(0, response.getAsJsonArray("errors").size());
         assertEquals(2, response.getAsJsonArray("results").size());
         assertEquals(2, response.getAsJsonObject("stats").get("findingCount").getAsInt());
         assertEquals("2.1.0", JsonParser.parseString(response.get("nativeSarif").getAsString())
                 .getAsJsonObject().get("version").getAsString());
         assertTrue(response.get("baselineXml").getAsString().contains("BugCollection"));
+    }
+
+    @Test
+    public void reportsAnalyzedClassNamesWithoutRequestingBaselineXml() throws Exception {
+        var fixture = NegativeShiftFixture.class.getResource("NegativeShiftFixture.class");
+        assertNotNull(fixture);
+        String path = new File(fixture.toURI()).getAbsolutePath();
+        JsonObject request = validRequest(path);
+        request.addProperty("includeAnalyzedClassNames", true);
+        JsonObject response = execute(new RunAnalysisAction(command), path, request.toString());
+
+        assertEquals(0, response.getAsJsonArray("errors").size());
+        assertFalse(response.has("baselineXml"));
+        JsonArray names = response.getAsJsonObject("reportSummary").getAsJsonArray("analyzedClassNames");
+        assertNotNull(names);
+        assertEquals(1, names.size());
+        assertEquals(NegativeShiftFixture.class.getName(), names.get(0).getAsString());
     }
 
     @Test

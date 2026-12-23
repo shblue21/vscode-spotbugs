@@ -113,12 +113,21 @@ export async function executeAnalysisPlan(
         },
       };
     }
-    result.outcomes.push({
-      selectionIndex: item.selectionIndex,
-      outcome,
-      diagnosticScope: unit?.diagnosticScope,
-    });
     const project = projectResultFromOutcome(uri, outcome);
+    let diagnosticScope = unit?.diagnosticScope;
+    if (diagnosticScope?.kind === 'folder' && diagnosticScope.folderOwner) {
+      // A partial run can still replace reported classes, but cannot clear the rest of the folder.
+      if (project.analysisIncomplete || outcome.errors?.length) {
+        diagnosticScope = { ...diagnosticScope, preserveUnreported: true };
+      } else if (
+        !outcome.failure &&
+        outcome.analyzedClassNames &&
+        (outcome.stats?.targetCount ?? 0) > 0
+      ) {
+        diagnosticScope = { ...diagnosticScope, analyzedClassNames: outcome.analyzedClassNames };
+      }
+    }
+    result.outcomes.push({ selectionIndex: item.selectionIndex, outcome, diagnosticScope });
     result.results.push(project);
     result.context.projectWarnings?.push(
       ...(outcome.warnings ?? []).map((warning) => ({ projectUri: uri, warning })),

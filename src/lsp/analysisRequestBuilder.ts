@@ -32,8 +32,10 @@ export function buildAnalysisRequestPayload(
       ? settings.extraAuxClasspaths.slice()
       : null,
     sourcepaths: unit.targetSourceRoots?.slice() ?? null,
-    ...(unit.options?.includeBaselineXml === true ? { includeBaselineXml: true } : {}),
   };
+
+  if (unit.options?.includeBaselineXml === true) payload.includeBaselineXml = true;
+  if (unit.options?.includeAnalyzedClassNames === true) payload.includeAnalyzedClassNames = true;
 
   if (Array.isArray(unit.sourceLookup.roots)) {
     payload.sourceLookupPaths = unit.sourceLookup.roots.slice();

@@ -23,6 +23,7 @@ import edu.umd.cs.findbugs.BugInstance;
 import edu.umd.cs.findbugs.DetectorFactoryCollection;
 import edu.umd.cs.findbugs.FindBugs2;
 import edu.umd.cs.findbugs.NoOpFindBugsProgress;
+import edu.umd.cs.findbugs.PackageStats;
 import edu.umd.cs.findbugs.Project;
 import edu.umd.cs.findbugs.ProjectStats;
 import edu.umd.cs.findbugs.SortedBugCollection;
@@ -66,7 +67,7 @@ public class SpotBugsExecutor {
                 DetectorSelection.apply(preferences, options, loadedPlugins.byPath);
                 // Bind filters after plugins are available and the reporter is attached.
                 findBugs.setUserPreferences(preferences);
-                result = runAndCollect(findBugs, reporter, monitor,
+                result = runAndCollect(findBugs, reporter, options, monitor,
                         includeBaselineXml, input.hasMissingSourceOutputs());
             } catch (IOException | InterruptedException | RuntimeException | Error failure) {
                 if (loadedPlugins != null) loadedPlugins.closeAfterFailure(failure);
@@ -81,7 +82,8 @@ public class SpotBugsExecutor {
     }
 
     private SpotBugsAnalysisResult runAndCollect(FindBugs2 findBugs, DeferredSarifBugReporter defaultBugReporter,
-            IProgressMonitor monitor, boolean includeBaselineXml, boolean missingSourceOutputs)
+            AnalysisExecutionOptions options, IProgressMonitor monitor,
+            boolean includeBaselineXml, boolean missingSourceOutputs)
             throws IOException, InterruptedException {
         List<BugInfo> bugs;
         AnalysisReportSummary reportSummary;
@@ -100,7 +102,7 @@ public class SpotBugsExecutor {
             );
         }
         bugs = collectBugs(defaultBugReporter);
-        reportSummary = collectReportSummary(defaultBugReporter);
+        reportSummary = collectReportSummary(defaultBugReporter, options.isIncludeAnalyzedClassNames());
         ((SortedBugCollection) defaultBugReporter.getBugCollection())
                 .missingClassIterator().forEachRemaining(missingClasses::add);
         boolean analysisIncomplete = missingSourceOutputs
@@ -204,13 +206,26 @@ public class SpotBugsExecutor {
         return bugList;
     }
 
-    private AnalysisReportSummary collectReportSummary(BugCollectionBugReporter reporter) {
+    private AnalysisReportSummary collectReportSummary(BugCollectionBugReporter reporter,
+            boolean includeAnalyzedClassNames) {
         ProjectStats stats = reporter.getBugCollection().getProjectStats();
         return new AnalysisReportSummary(
                 stats.getCodeSize(),
                 stats.getNumClasses(),
-                stats.getPackageStats().size()
+                stats.getPackageStats().size(),
+                includeAnalyzedClassNames ? collectAnalyzedClassNames(stats) : null
         );
+    }
+
+    private List<String> collectAnalyzedClassNames(ProjectStats stats) {
+        List<String> names = new ArrayList<>(stats.getNumClasses());
+        for (PackageStats pkg : stats.getPackageStats()) {
+            for (PackageStats.ClassStats cls : pkg.getClassStats()) {
+                // A reported source location alone can create a zero-size entry for an unvisited class.
+                if (cls.size() > 0) names.add(cls.getName());
+            }
+        }
+        return names;
     }
 
     private static String failureMessage(Throwable failure) {

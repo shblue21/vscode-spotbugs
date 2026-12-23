@@ -12,6 +12,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 import org.junit.Test;
@@ -30,7 +31,10 @@ import com.spotbugs.vscode.runner.internal.config.ConfigValidationResult;
 import com.spotbugs.vscode.runner.internal.config.ConfigValidator;
 import com.spotbugs.vscode.runner.internal.fixtures.NegativeShiftFixture;
 
+import edu.umd.cs.findbugs.BugInstance;
 import edu.umd.cs.findbugs.ExcludingHashesBugReporter;
+import edu.umd.cs.findbugs.FindBugs2;
+import edu.umd.cs.findbugs.SourceLineAnnotation;
 
 public class AnalyzerServiceRankThresholdTest {
 
@@ -99,6 +103,7 @@ public class AnalyzerServiceRankThresholdTest {
         BugInfo fixtureBug = onlyFixtureBug(result.getBugs());
 
         assertNotNull(summary);
+        assertNull(summary.getAnalyzedClassNames());
         assertEquals(1, summary.getAnalyzedClassCount());
         assertEquals(1, summary.getAnalyzedPackageCount());
         assertTrue(summary.getAnalyzedCodeSize() > 0);
@@ -127,6 +132,32 @@ public class AnalyzerServiceRankThresholdTest {
     }
 
     @Test
+    public void incompleteAnalysisReportsOnlyVisitedClassesAndWithholdsBaseline() throws Exception {
+        FindBugs2 engine = new FindBugs2() {
+            @Override
+            public void execute() {
+                var collection = getBugReporter().getBugCollection();
+                collection.getProjectStats().addClass("demo.Checked", "Checked.java", false, 4);
+                collection.getProjectStats().addClass("demo.Checked$Marker", "Checked.java", true, 1);
+                collection.add(new BugInstance("NP_ALWAYS_NULL", 1)
+                        .addClass("demo.Checked", "Checked.java")
+                        .addSourceLine(new SourceLineAnnotation("demo.Related", "Related.java", 3, 3, 0, 1)));
+            }
+        };
+        var config = new ConfigValidator().validate(
+                new ConfigParser().parse("{\"includeAnalyzedClassNames\":true}").getSchema()).getConfig();
+        var targets = new ResolvedTargets(List.of(fixtureClassPath()), Map.of(), true);
+        var input = new PreparedAnalysisInput(targets, List.of(), List.of());
+        var result = new SpotBugsExecutor(() -> engine, PluginLifecycle.DEFAULT)
+                .execute(input, config.getExecutionOptions(), null, true);
+
+        assertEquals(Set.of("demo.Checked", "demo.Checked$Marker"),
+                Set.copyOf(result.getReportSummary().getAnalyzedClassNames()));
+        assertTrue(result.getWarnings().stream().anyMatch(w -> "ANALYSIS_INCOMPLETE".equals(w.getCode())));
+        assertNull(result.getBaselineXml());
+    }
+
+    @Test
     public void ownedEngineAppliesIncludeExcludeAndBaselineFiltersToAllReports() throws Exception {
         String baselineXml = configuredAnalyzer(20)
                 .analyzeToBugsWithWarnings(null, true, fixtureInputs()).getBaselineXml();
@@ -144,6 +175,7 @@ public class AnalyzerServiceRankThresholdTest {
             for (int i = 0; i < fields.length; i++) {
                 JsonObject json = new JsonObject();
                 json.addProperty("priorityThreshold", 20);
+                json.addProperty("includeAnalyzedClassNames", true);
                 JsonArray filters = new JsonArray();
                 filters.add(paths[i].toString());
                 json.add(fields[i], filters);
@@ -152,6 +184,8 @@ public class AnalyzerServiceRankThresholdTest {
                 SpotBugsAnalysisResult result = new AnalyzerService(config)
                         .analyzeToBugsWithWarnings(null, true, fixtureInputs());
                 assertTrue(fields[i], result.getBugs().isEmpty());
+                assertEquals(List.of(NegativeShiftFixture.class.getName()),
+                        result.getReportSummary().getAnalyzedClassNames());
                 assertEquals(fields[i], 0, JsonParser.parseString(result.getNativeSarif()).getAsJsonObject()
                         .getAsJsonArray("runs").get(0).getAsJsonObject().getAsJsonArray("results").size());
                 assertFalse(fields[i], result.getBaselineXml().contains("type=\"" + BUG_TYPE + "\""));

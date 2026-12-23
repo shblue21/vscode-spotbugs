@@ -101,7 +101,12 @@ export async function planAnalysis(
           checkMissingOutputs: selection.kind === 'project' && input.kind === 'source',
         })),
         diagnosticScope,
-        options: { ...unit.options, includeBaselineXml },
+        options: {
+          ...unit.options,
+          includeBaselineXml,
+          includeAnalyzedClassNames:
+            diagnosticScope?.kind === 'folder' && !!diagnosticScope.folderOwner,
+        },
       });
     } catch (error) {
       if (token?.isCancellationRequested) {

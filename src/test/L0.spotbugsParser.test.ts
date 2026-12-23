@@ -193,6 +193,27 @@ describe('spotbugsParser', () => {
     }
   });
 
+  it('keeps class coverage separate from report metrics and ignores malformed lists', () => {
+    const parse = (analyzedClassNames: unknown) => {
+      const result = parseAnalysisResponse(
+        JSON.stringify({
+          results: [{ type: 'UR' }],
+          reportSummary: { analyzedClassCount: 2, analyzedClassNames },
+        }),
+      );
+      assert.ok(result.ok);
+      assert.deepStrictEqual(result.value.reportSummary, { analyzedClassCount: 2 });
+      assert.strictEqual(result.value.bugs.length, 1);
+      return result.value.analyzedClassNames;
+    };
+    const names = ['demo.Broken', 'demo.Broken$Helper'];
+    assert.deepStrictEqual(parse(names), new Set(names));
+    assert.deepStrictEqual(parse([]), new Set());
+    for (const invalid of [null, 'demo.Broken', ['demo.Broken', null], [' ']]) {
+      assert.strictEqual(parse(invalid), undefined);
+    }
+  });
+
   it('ignores malformed stats values without rejecting the envelope', () => {
     const samples = [
       JSON.stringify({

@@ -24,6 +24,7 @@ public class ConfigSchema {
     private List<AnalysisPlugin> plugins;
     private Map<String, Boolean> detectors;             // optional
     private Boolean includeBaselineXml;       // optional command output
+    private Boolean includeAnalyzedClassNames; // optional command output
 
     public String getEffort() { return effort; }
     public List<String> getTargetResolutionRoots() { return targetResolutionRoots; }
@@ -40,4 +41,5 @@ public class ConfigSchema {
     public Map<String, Boolean> getDetectors() { return detectors; }
     public List<AnalysisPlugin> getPlugins() { return plugins; }
     public Boolean getIncludeBaselineXml() { return includeBaselineXml; }
+    public Boolean getIncludeAnalyzedClassNames() { return includeAnalyzedClassNames; }
 }

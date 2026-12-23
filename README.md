@@ -131,6 +131,7 @@ If a project fails, is skipped, or returns incomplete results, its previous diag
 Findings from incomplete analyses still appear in the SpotBugs view.
 
 If SpotBugs finds no compiled classes to analyze in a Java source folder, it keeps the folder's existing diagnostics until a successful analysis or reset.
+When you analyze an unregistered Java source folder through a directory symlink, SpotBugs refreshes diagnostics for matching source files that share the same output directory.
 
 Set `spotbugs.results.revealSourceOnSelection` to `false` to turn off automatic source preview.
 
