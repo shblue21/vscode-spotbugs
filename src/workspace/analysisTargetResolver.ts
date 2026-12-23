@@ -146,6 +146,13 @@ export function createTargetResolver(overrides: Partial<TargetResolverDeps> = {}
     sourceOutputs?: Record<string, string>;
     diagnosticScope?: DiagnosticUpdateScope;
   }): AnalysisTarget {
+    let projectLookup = args.projectLookup;
+
+    // Keep runner-resolved paths and prevent fallback to unrelated projects.
+    if (projectLookup === undefined && args.kind !== 'artifact' && args.sourcepaths?.length) {
+      projectLookup = { fallback: 'unavailable' };
+    }
+
     return {
       unit: {
         inputs: [
@@ -160,7 +167,7 @@ export function createTargetResolver(overrides: Partial<TargetResolverDeps> = {}
         targetSourceRoots: args.sourcepaths,
         sourceLookup: {
           preferredResource: args.sourceLookupResource,
-          project: args.projectLookup,
+          project: projectLookup,
           roots: args.sourcepaths?.slice(),
         },
       },

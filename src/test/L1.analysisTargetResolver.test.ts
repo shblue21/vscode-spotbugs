@@ -260,7 +260,7 @@ describe('analysisTargetResolver', () => {
     assert.strictEqual(result.resolution.status, 'no-class-targets');
   });
 
-  it('uses runtime source lookup for managed project artifacts but not ordinary source inputs', async () => {
+  it('preserves runner paths for project sources and rechecks artifacts with JDT', async () => {
     const vscode = installVscodeMock();
     const project = vscode.Uri.file('/workspace/project') as unknown as Uri;
     const workspace = vscode.Uri.file('/workspace') as unknown as Uri;
@@ -285,7 +285,7 @@ describe('analysisTargetResolver', () => {
       assert.strictEqual(inputs[0].path, hasLooseClasses ? project.fsPath : outputPath);
       assert.deepStrictEqual(
         sourceLookup.project,
-        hasLooseClasses ? undefined : { uri: project, scope: 'runtime' },
+        hasLooseClasses ? { fallback: 'unavailable' } : { uri: project, scope: 'runtime' },
       );
     }
   });
@@ -675,6 +675,9 @@ describe('analysisTargetResolver', () => {
       assert.strictEqual(resolved.status, 'ok');
       assert.strictEqual(resolved.target.isJavaSourceDirectory, undefined);
       assert.strictEqual(resolved.target.unit.inputs[0].kind, 'compilation-unit');
+      assert.deepStrictEqual(resolved.target.unit.sourceLookup.project, {
+        fallback: 'unavailable',
+      });
       assert.deepStrictEqual(resolved.target.unit.inputs[0].resolutionRoots, [output]);
       assert.deepStrictEqual(resolved.target.diagnosticScope, { kind: 'file', uri: file });
 
@@ -751,6 +754,32 @@ describe('analysisTargetResolver', () => {
     );
   });
 
+  it('preserves source lookup when a plain Java folder falls back to bin', async () => {
+    const vscode = installVscodeMock();
+    const { createTargetResolver } = await import('../workspace/analysisTargetResolver');
+    const project = '/workspace/project';
+    const bin = `${project}/bin`;
+    const resolver = createTargetResolver({
+      ...createResolverDeps(vscode, {
+        isDirectoryTarget: true,
+        projectRootPaths: [project],
+        containsJavaSources: async () => true,
+        findOutputFolderFromProject: async () => bin,
+      }),
+      getClasspathsOutcome: async () => unavailableClasspath('JAVA_PROJECT_METADATA_MISMATCH'),
+    });
+
+    const folder = vscode.Uri.file(`${project}/src/main/java/demo`) as unknown as Uri;
+    const { resolution, issues } = await resolver.resolveFileAnalysisTargetDetailed(folder);
+    assert.strictEqual(resolution.status, 'ok');
+    assert.ok(issues.some((issue) => issue.code === 'JAVA_PROJECT_METADATA_MISMATCH'));
+    const { unit, isJavaSourceDirectory } = resolution.target;
+    assert.strictEqual(isJavaSourceDirectory, true);
+    assert.deepStrictEqual(unit.inputs[0].resolutionRoots, [bin]);
+    assert.strictEqual(unit.sourceLookup.roots, undefined);
+    assert.strictEqual(unit.sourceLookup.project, undefined);
+  });
+
   it('falls back from archive-only output for Java source folder analysis', async () => {
     const vscode = installVscodeMock();
     const archiveOutput = '/workspace/project/build/classes/java/main';
@@ -787,6 +816,7 @@ describe('analysisTargetResolver', () => {
 
       assert.strictEqual(result.resolution.status, 'ok', selectedFolder);
       assert.strictEqual(result.resolution.target.isJavaSourceDirectory, true);
+      assert.strictEqual(result.resolution.target.unit.sourceLookup.project, undefined);
       assert.deepStrictEqual(
         result.resolution.target.unit.inputs[0].resolutionRoots,
         [looseOutput],
@@ -1081,6 +1111,7 @@ describe('analysisTargetResolver', () => {
       assert.strictEqual(result.resolution.status, 'ok', testCase.sourcepath);
       const unit = result.resolution.target.unit;
       assert.deepStrictEqual(unit.inputs[0].resolutionRoots, [outputRoot], testCase.sourcepath);
+      assert.deepStrictEqual(unit.sourceLookup.project, { fallback: 'unavailable' });
       const lookupRoots = unit.sourceLookup.roots;
       assert.deepStrictEqual(lookupRoots, [testCase.sourcepath]);
       assert.ok(Array.isArray(lookupRoots));
@@ -1151,7 +1182,7 @@ describe('analysisTargetResolver', () => {
     assert.deepStrictEqual(analysisResources, ['file:///workspace/project-a/module/src/test/java']);
   });
 
-  it('rechecks archives but only fills missing paths for project classes and bytecode folders', async () => {
+  it('selects source lookup policies for archives, bytecode and Java sources', async () => {
     const vscode = installVscodeMock();
     const { createTargetResolver } = await import('../workspace/analysisTargetResolver');
     const requested: string[] = [];
@@ -1222,7 +1253,10 @@ describe('analysisTargetResolver', () => {
     assert.deepStrictEqual(await lookup(options.outputPath, true, 'source'), {
       fallback: expected,
     });
-    assert.strictEqual(await lookup(sourceRoot, true, 'source'), undefined);
+    assert.deepStrictEqual(await lookup(sourceRoot, true, 'source'), { fallback: 'unavailable' });
+    assert.deepStrictEqual(await lookup(`${sourceRoot}/Foo.java`, false, 'source'), {
+      fallback: 'unavailable',
+    });
   });
 
   it('requires a verified link before using a plain Java folder for bytecode lookup', async () => {
@@ -1236,13 +1270,8 @@ describe('analysisTargetResolver', () => {
     });
     const file = vscode.Uri.file('/workspace/b/bin/Test.class') as unknown as Uri;
     const folder = vscode.Uri.file('/workspace/b/bin') as unknown as Uri;
-    type Failure = 'JAVA_PROJECT_METADATA_MISMATCH' | 'JAVA_LS_REQUEST_FAILED';
-    const unavailableClasspath = (code: Failure): ClasspathLookupOutcome => ({
-      status: 'unavailable',
-      issues: [{ code, level: 'warn', source: 'java-ls', phase: 'get-classpaths', message: code }],
-    });
 
-    const lookup = async (target: Uri, link?: string | Error, failure?: Failure) => {
+    const lookup = async (target: Uri, link?: string | Error, failure?: ClasspathFailure) => {
       const resolver = createTargetResolver({
         ...deps,
         isDirectory: async (targetPath) => targetPath === folder.fsPath,
@@ -1413,6 +1442,15 @@ describe('analysisTargetResolver', () => {
     );
   });
 });
+
+type ClasspathFailure = 'JAVA_PROJECT_METADATA_MISMATCH' | 'JAVA_LS_REQUEST_FAILED';
+
+function unavailableClasspath(code: ClasspathFailure): ClasspathLookupOutcome {
+  return {
+    status: 'unavailable',
+    issues: [{ code, level: 'warn', source: 'java-ls', phase: 'get-classpaths', message: code }],
+  };
+}
 
 function createResolver(
   vscode: ReturnType<typeof installVscodeMock>,
