@@ -115,6 +115,22 @@ public class RunAnalysisRequestParserTest {
     }
 
     @Test
+    public void analyzedClassNamesAreOptInAndIndependentOfBaselineXml() throws Exception {
+        JsonObject payload = JsonParser.parseString(
+                "{\"inputs\":[{\"kind\":\"source\",\"path\":\"/src\"}]}").getAsJsonObject();
+        payload.addProperty("includeBaselineXml", true);
+        assertFalse(parser.parse(context("/src", payload.toString())).getConfig()
+                .getExecutionOptions().isIncludeAnalyzedClassNames());
+        for (String value : List.of("null", "false", "true")) {
+            payload.add("includeAnalyzedClassNames", JsonParser.parseString(value));
+            RunAnalysisRequest request = parser.parse(context("/src", payload.toString()));
+            assertTrue(request.isIncludeBaselineXml());
+            assertEquals("true".equals(value),
+                    request.getConfig().getExecutionOptions().isIncludeAnalyzedClassNames());
+        }
+    }
+
+    @Test
     public void parsesLessEffort() throws Exception {
         RunAnalysisRequest request = parser.parse(context("/project",
                 "{\"effort\":\"less\",\"inputs\":[{\"kind\":\"source\",\"path\":\"/project/A.java\"}]}"));
