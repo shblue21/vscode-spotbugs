@@ -104,6 +104,8 @@ public class AnalyzerServiceRankThresholdTest {
 
         assertNotNull(summary);
         assertNull(summary.getAnalyzedClassNames());
+        assertNull(summary.getAnalyzedSourcePaths());
+        assertNull(summary.getUnknownSourcePackages());
         assertEquals(1, summary.getAnalyzedClassCount());
         assertEquals(1, summary.getAnalyzedPackageCount());
         assertTrue(summary.getAnalyzedCodeSize() > 0);
@@ -137,22 +139,33 @@ public class AnalyzerServiceRankThresholdTest {
             @Override
             public void execute() {
                 var collection = getBugReporter().getBugCollection();
-                collection.getProjectStats().addClass("demo.Checked", "Checked.java", false, 4);
-                collection.getProjectStats().addClass("demo.Checked$Marker", "Checked.java", true, 1);
+                var stats = collection.getProjectStats();
+                stats.addClass("demo.Checked", "Definitions.java", false, 4);
+                stats.addClass("demo.Checked$Marker", "Definitions.java", true, 1);
+                stats.addClass("extra.Silent", "Silent.java", false, 2);
+                stats.addClass("Hidden", SourceLineAnnotation.UNKNOWN_SOURCE_FILE, false, 3);
                 collection.add(new BugInstance("NP_ALWAYS_NULL", 1)
-                        .addClass("demo.Checked", "Checked.java")
+                        .addClass("demo.Checked", "Definitions.java")
                         .addSourceLine(new SourceLineAnnotation("demo.Related", "Related.java", 3, 3, 0, 1)));
             }
         };
+        JsonObject json = new JsonObject();
+        json.addProperty("includeAnalyzedClassNames", true);
+        json.addProperty("includeAnalyzedSourcePaths", true);
         var config = new ConfigValidator().validate(
-                new ConfigParser().parse("{\"includeAnalyzedClassNames\":true}").getSchema()).getConfig();
+                new ConfigParser().parse(json.toString()).getSchema()).getConfig();
         var targets = new ResolvedTargets(List.of(fixtureClassPath()), Map.of(), true);
         var input = new PreparedAnalysisInput(targets, List.of(), List.of());
         var result = new SpotBugsExecutor(() -> engine, PluginLifecycle.DEFAULT)
                 .execute(input, config.getExecutionOptions(), null, true);
 
-        assertEquals(Set.of("demo.Checked", "demo.Checked$Marker"),
-                Set.copyOf(result.getReportSummary().getAnalyzedClassNames()));
+        AnalysisReportSummary summary = result.getReportSummary();
+        assertEquals(Set.of("demo.Checked", "demo.Checked$Marker", "extra.Silent", "Hidden"),
+                Set.copyOf(summary.getAnalyzedClassNames()));
+        assertEquals(2, summary.getAnalyzedSourcePaths().size());
+        assertEquals(Set.of("demo/Definitions.java", "extra/Silent.java"),
+                Set.copyOf(summary.getAnalyzedSourcePaths()));
+        assertEquals(List.of(""), summary.getUnknownSourcePackages());
         assertTrue(result.getWarnings().stream().anyMatch(w -> "ANALYSIS_INCOMPLETE".equals(w.getCode())));
         assertNull(result.getBaselineXml());
     }
@@ -176,6 +189,7 @@ public class AnalyzerServiceRankThresholdTest {
                 JsonObject json = new JsonObject();
                 json.addProperty("priorityThreshold", 20);
                 json.addProperty("includeAnalyzedClassNames", true);
+                json.addProperty("includeAnalyzedSourcePaths", true);
                 JsonArray filters = new JsonArray();
                 filters.add(paths[i].toString());
                 json.add(fields[i], filters);
@@ -186,6 +200,8 @@ public class AnalyzerServiceRankThresholdTest {
                 assertTrue(fields[i], result.getBugs().isEmpty());
                 assertEquals(List.of(NegativeShiftFixture.class.getName()),
                         result.getReportSummary().getAnalyzedClassNames());
+                assertNull(result.getReportSummary().getAnalyzedSourcePaths());
+                assertNull(result.getReportSummary().getUnknownSourcePackages());
                 assertEquals(fields[i], 0, JsonParser.parseString(result.getNativeSarif()).getAsJsonObject()
                         .getAsJsonArray("runs").get(0).getAsJsonObject().getAsJsonArray("results").size());
                 assertFalse(fields[i], result.getBaselineXml().contains("type=\"" + BUG_TYPE + "\""));

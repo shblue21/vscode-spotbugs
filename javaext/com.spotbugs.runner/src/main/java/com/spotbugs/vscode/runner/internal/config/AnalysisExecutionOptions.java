@@ -19,11 +19,12 @@ public final class AnalysisExecutionOptions {
     private final List<AnalysisPlugin> plugins;
     private final Map<String, Boolean> detectors;
     private final boolean includeAnalyzedClassNames;
+    private final boolean includeAnalyzedSourcePaths;
 
     AnalysisExecutionOptions(Effort effort, int rankThreshold, int confidenceThreshold,
             List<String> includeFilterPaths, List<String> excludeFilterPaths,
             List<String> excludeBaselineBugsPaths, List<AnalysisPlugin> plugins, Map<String, Boolean> detectors,
-            boolean includeAnalyzedClassNames) {
+            boolean includeAnalyzedClassNames, boolean includeAnalyzedSourcePaths) {
         this.effort = effort;
         this.rankThreshold = rankThreshold;
         this.confidenceThreshold = confidenceThreshold;
@@ -33,6 +34,7 @@ public final class AnalysisExecutionOptions {
         this.plugins = List.copyOf(plugins);
         this.detectors = Collections.unmodifiableMap(new LinkedHashMap<>(detectors));
         this.includeAnalyzedClassNames = includeAnalyzedClassNames;
+        this.includeAnalyzedSourcePaths = includeAnalyzedSourcePaths;
     }
 
     public Effort getEffort() { return effort; }
@@ -44,6 +46,7 @@ public final class AnalysisExecutionOptions {
     public List<AnalysisPlugin> getPlugins() { return plugins; }
     public Map<String, Boolean> getDetectors() { return detectors; }
     public boolean isIncludeAnalyzedClassNames() { return includeAnalyzedClassNames; }
+    public boolean isIncludeAnalyzedSourcePaths() { return includeAnalyzedSourcePaths; }
     public List<String> getPluginPaths() {
         List<String> paths = new ArrayList<>();
         for (AnalysisPlugin plugin : plugins) paths.add(plugin.getPath());

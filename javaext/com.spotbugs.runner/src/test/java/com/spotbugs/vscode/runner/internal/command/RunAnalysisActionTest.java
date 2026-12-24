@@ -6,9 +6,12 @@ import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertTrue;
 
 import java.io.File;
+import java.nio.file.Files;
 import java.util.Collections;
 import java.util.Locale;
 import java.util.concurrent.atomic.AtomicInteger;
+
+import javax.tools.ToolProvider;
 
 import org.eclipse.core.runtime.IProgressMonitor;
 import org.eclipse.core.runtime.NullProgressMonitor;
@@ -32,6 +35,9 @@ import com.spotbugs.vscode.runner.internal.fixtures.NegativeShiftFixture;
 
 @RunWith(Parameterized.class)
 public class RunAnalysisActionTest {
+
+    private static final String FIXTURE_SOURCE_PATH =
+            NegativeShiftFixture.class.getName().replace('.', '/') + ".java";
 
     @Rule
     public TemporaryFolder temporary = new TemporaryFolder();
@@ -138,19 +144,70 @@ public class RunAnalysisActionTest {
 
     @Test
     public void reportsAnalyzedClassNamesWithoutRequestingBaselineXml() throws Exception {
-        var fixture = NegativeShiftFixture.class.getResource("NegativeShiftFixture.class");
-        assertNotNull(fixture);
-        String path = new File(fixture.toURI()).getAbsolutePath();
+        String path = fixtureClassPath();
         JsonObject request = validRequest(path);
+        request.addProperty("priorityThreshold", 20);
         request.addProperty("includeAnalyzedClassNames", true);
         JsonObject response = execute(new RunAnalysisAction(command), path, request.toString());
 
         assertEquals(0, response.getAsJsonArray("errors").size());
+        assertEquals(1, response.getAsJsonArray("results").size());
         assertFalse(response.has("baselineXml"));
-        JsonArray names = response.getAsJsonObject("reportSummary").getAsJsonArray("analyzedClassNames");
-        assertNotNull(names);
-        assertEquals(1, names.size());
-        assertEquals(NegativeShiftFixture.class.getName(), names.get(0).getAsString());
+        JsonObject summary = response.getAsJsonObject("reportSummary");
+        assertFalse(summary.has("analyzedSourcePaths"));
+        assertFalse(summary.has("unknownSourcePackages"));
+        assertStringArray(summary, "analyzedClassNames", NegativeShiftFixture.class.getName());
+    }
+
+    @Test
+    public void reportsKnownSourcePathsWithoutRequestingBaselineXml() throws Exception {
+        String path = fixtureClassPath();
+        JsonObject request = validRequest(path);
+        request.addProperty("priorityThreshold", 20);
+        request.addProperty("includeAnalyzedSourcePaths", true);
+        JsonObject response = execute(new RunAnalysisAction(command), path, request.toString());
+
+        assertFalse(response.has("baselineXml"));
+        JsonObject summary = response.getAsJsonObject("reportSummary");
+        assertStringArray(summary, "analyzedSourcePaths", FIXTURE_SOURCE_PATH);
+        assertFalse(summary.has("unknownSourcePackages"));
+    }
+
+    @Test
+    public void reportsEmptySourcePathsWhenAllSourceFilesAreUnknown() throws Exception {
+        File output = compileWithoutDebugInfo(
+                "package demo.extra; class Shift { public int shift(int value) { return value << -1; } }");
+        JsonObject request = validRequest(output.getAbsolutePath());
+        request.addProperty("priorityThreshold", 20);
+        request.addProperty("includeAnalyzedSourcePaths", true);
+        JsonObject response = execute(new RunAnalysisAction(command), output.getAbsolutePath(), request.toString());
+
+        assertEquals(1, response.getAsJsonArray("results").size());
+        JsonObject summary = response.getAsJsonObject("reportSummary");
+        assertStringArray(summary, "analyzedSourcePaths");
+        assertStringArray(summary, "unknownSourcePackages", "demo.extra");
+    }
+
+    @Test
+    public void missingDebugInfoPreservesKnownSourcesAndCompleteReports() throws Exception {
+        File output = compileWithoutDebugInfo("package demo.extra; class Secondary {} class Other {}");
+
+        JsonObject request = validRequest(fixtureClassPath(), output.getAbsolutePath());
+        request.addProperty("priorityThreshold", 20);
+        request.addProperty("includeAnalyzedSourcePaths", true);
+        request.addProperty("includeBaselineXml", true);
+        JsonObject response = execute(new RunAnalysisAction(command), output.getAbsolutePath(), request.toString());
+
+        assertEquals(0, response.getAsJsonArray("errors").size());
+        assertEquals(1, response.getAsJsonArray("results").size());
+        assertFalse(response.has("warnings"));
+        JsonObject summary = response.getAsJsonObject("reportSummary");
+        assertFalse(summary.has("analyzedClassNames"));
+        assertEquals(3, summary.get("analyzedClassCount").getAsInt());
+        assertStringArray(summary, "analyzedSourcePaths", FIXTURE_SOURCE_PATH);
+        assertStringArray(summary, "unknownSourcePackages", "demo.extra");
+        assertTrue(response.get("nativeSarif").getAsString().contains("ICAST_BAD_SHIFT_AMOUNT"));
+        assertTrue(response.get("baselineXml").getAsString().contains("ICAST_BAD_SHIFT_AMOUNT"));
     }
 
     @Test
@@ -381,6 +438,29 @@ public class RunAnalysisActionTest {
         assertEquals(0, response.getAsJsonArray("errors").size());
         assertEquals(1, executions.get());
         assertEquals("/workspace", response.getAsJsonObject("stats").get("target").getAsString());
+    }
+
+    private static String fixtureClassPath() throws Exception {
+        var fixture = NegativeShiftFixture.class.getResource("NegativeShiftFixture.class");
+        assertNotNull(fixture);
+        return new File(fixture.toURI()).getAbsolutePath();
+    }
+
+    private static void assertStringArray(JsonObject object, String name, String... values) {
+        JsonArray expected = new JsonArray();
+        for (String value : values) {
+            expected.add(value);
+        }
+        assertEquals(name, expected, object.get(name));
+    }
+
+    private File compileWithoutDebugInfo(String sourceText) throws Exception {
+        File output = temporary.newFolder("classes");
+        File source = temporary.newFile("Definitions.java");
+        Files.writeString(source.toPath(), sourceText);
+        assertEquals(0, ToolProvider.getSystemJavaCompiler().run(null, null, null,
+                "-proc:none", "-g:none", "-d", output.getPath(), source.getPath()));
+        return output;
     }
 
     private String kindName() {

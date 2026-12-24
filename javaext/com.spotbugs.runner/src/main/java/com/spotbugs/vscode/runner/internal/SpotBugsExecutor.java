@@ -4,10 +4,12 @@ import java.io.IOException;
 import java.io.StringWriter;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.LinkedHashSet;
 import java.util.List;
-import java.util.function.Supplier;
 import java.util.Objects;
+import java.util.Set;
 import java.util.concurrent.CancellationException;
+import java.util.function.Supplier;
 
 import com.spotbugs.vscode.runner.internal.config.AnalysisExecutionOptions;
 import com.spotbugs.vscode.runner.internal.config.PreferencesApplier;
@@ -18,7 +20,6 @@ import com.spotbugs.vscode.runner.api.CommandWarning;
 
 import org.eclipse.core.runtime.IProgressMonitor;
 
-import edu.umd.cs.findbugs.BugCollectionBugReporter;
 import edu.umd.cs.findbugs.BugInstance;
 import edu.umd.cs.findbugs.DetectorFactoryCollection;
 import edu.umd.cs.findbugs.FindBugs2;
@@ -27,6 +28,7 @@ import edu.umd.cs.findbugs.PackageStats;
 import edu.umd.cs.findbugs.Project;
 import edu.umd.cs.findbugs.ProjectStats;
 import edu.umd.cs.findbugs.SortedBugCollection;
+import edu.umd.cs.findbugs.SourceLineAnnotation;
 import edu.umd.cs.findbugs.config.UserPreferences;
 
 public class SpotBugsExecutor {
@@ -85,8 +87,6 @@ public class SpotBugsExecutor {
             AnalysisExecutionOptions options, IProgressMonitor monitor,
             boolean includeBaselineXml, boolean missingSourceOutputs)
             throws IOException, InterruptedException {
-        List<BugInfo> bugs;
-        AnalysisReportSummary reportSummary;
         String nativeSarif = null;
         String baselineXml = null;
         CommandWarning sarifWarning = null;
@@ -101,17 +101,20 @@ public class SpotBugsExecutor {
                     "Failed to generate the native SpotBugs SARIF report: " + failureMessage(e)
             );
         }
-        bugs = collectBugs(defaultBugReporter);
-        reportSummary = collectReportSummary(defaultBugReporter, options.isIncludeAnalyzedClassNames());
-        ((SortedBugCollection) defaultBugReporter.getBugCollection())
-                .missingClassIterator().forEachRemaining(missingClasses::add);
+        var collection = (SortedBugCollection) defaultBugReporter.getBugCollection();
+        Collection<BugInstance> instances = collection.getCollection();
+        List<BugInfo> bugs = collectBugs(instances);
+        boolean includeSourcePaths = options.isIncludeAnalyzedSourcePaths() && !bugs.isEmpty();
+        AnalysisReportSummary reportSummary = collectReportSummary(collection.getProjectStats(),
+                options.isIncludeAnalyzedClassNames(), includeSourcePaths, monitor);
+        collection.missingClassIterator().forEachRemaining(missingClasses::add);
         boolean analysisIncomplete = missingSourceOutputs
                 || !defaultBugReporter.getQueuedErrors().isEmpty()
                 || !missingClasses.isEmpty();
         if (includeBaselineXml && !analysisIncomplete) {
             try {
                 checkCanceled(monitor);
-                baselineXml = writeBaselineXml(defaultBugReporter.getBugCollection().getCollection());
+                baselineXml = writeBaselineXml(instances);
                 checkCanceled(monitor);
             } catch (CancellationException cancellation) {
                 throw cancellation;
@@ -197,35 +200,49 @@ public class SpotBugsExecutor {
         }
     }
 
-    private List<BugInfo> collectBugs(BugCollectionBugReporter reporter) {
-        Collection<BugInstance> bugs = reporter.getBugCollection().getCollection();
-        List<BugInfo> bugList = new ArrayList<>();
-        for (BugInstance bug : bugs) {
+    private static List<BugInfo> collectBugs(Collection<BugInstance> instances) {
+        List<BugInfo> bugList = new ArrayList<>(instances.size());
+        for (BugInstance bug : instances) {
             bugList.add(new BugInfo(bug));
         }
         return bugList;
     }
 
-    private AnalysisReportSummary collectReportSummary(BugCollectionBugReporter reporter,
-            boolean includeAnalyzedClassNames) {
-        ProjectStats stats = reporter.getBugCollection().getProjectStats();
-        return new AnalysisReportSummary(
-                stats.getCodeSize(),
-                stats.getNumClasses(),
-                stats.getPackageStats().size(),
-                includeAnalyzedClassNames ? collectAnalyzedClassNames(stats) : null
-        );
-    }
+    private static AnalysisReportSummary collectReportSummary(ProjectStats stats, boolean includeClassNames,
+            boolean includeSourcePaths, IProgressMonitor monitor) {
+        int packageCount = stats.getPackageStats().size();
+        if (!includeClassNames && !includeSourcePaths) {
+            return new AnalysisReportSummary(stats.getCodeSize(), stats.getNumClasses(), packageCount);
+        }
 
-    private List<String> collectAnalyzedClassNames(ProjectStats stats) {
-        List<String> names = new ArrayList<>(stats.getNumClasses());
+        List<String> classNames = includeClassNames ? new ArrayList<>(stats.getNumClasses()) : null;
+        Set<String> sourcePaths = includeSourcePaths ? new LinkedHashSet<>() : null;
+        Set<String> unknownPackages = includeSourcePaths ? new LinkedHashSet<>() : null;
         for (PackageStats pkg : stats.getPackageStats()) {
+            checkCanceled(monitor);
+            String packageName = pkg.getPackageName();
+            String directory = includeSourcePaths ? sourceDirectory(packageName) : null;
             for (PackageStats.ClassStats cls : pkg.getClassStats()) {
                 // A reported source location alone can create a zero-size entry for an unvisited class.
-                if (cls.size() > 0) names.add(cls.getName());
+                if (cls.size() <= 0) continue;
+                if (includeClassNames) classNames.add(cls.getName());
+                if (directory == null) continue;
+
+                String file = SourcePathPolicy.sourceFileName(cls.getSourceFile());
+                if (file == null || SourceLineAnnotation.UNKNOWN_SOURCE_FILE.equals(file)) {
+                    unknownPackages.add(packageName);
+                } else {
+                    sourcePaths.add(directory.isEmpty() ? file : directory + "/" + file);
+                }
             }
         }
-        return names;
+        return new AnalysisReportSummary(stats.getCodeSize(), stats.getNumClasses(), packageCount,
+                classNames, sourcePaths, unknownPackages);
+    }
+
+    private static String sourceDirectory(String packageName) {
+        // The default package has no directory. A null path means the package is invalid.
+        return packageName.isEmpty() ? "" : SourcePathPolicy.relativeSourcePath(packageName.replace('.', '/'));
     }
 
     private static String failureMessage(Throwable failure) {

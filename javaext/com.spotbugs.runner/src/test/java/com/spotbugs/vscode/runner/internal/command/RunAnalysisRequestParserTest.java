@@ -115,18 +115,25 @@ public class RunAnalysisRequestParserTest {
     }
 
     @Test
-    public void analyzedClassNamesAreOptInAndIndependentOfBaselineXml() throws Exception {
+    public void analysisOutputOptionsAreIndependent() throws Exception {
         JsonObject payload = JsonParser.parseString(
                 "{\"inputs\":[{\"kind\":\"source\",\"path\":\"/src\"}]}").getAsJsonObject();
         payload.addProperty("includeBaselineXml", true);
-        assertFalse(parser.parse(context("/src", payload.toString())).getConfig()
-                .getExecutionOptions().isIncludeAnalyzedClassNames());
-        for (String value : List.of("null", "false", "true")) {
-            payload.add("includeAnalyzedClassNames", JsonParser.parseString(value));
-            RunAnalysisRequest request = parser.parse(context("/src", payload.toString()));
-            assertTrue(request.isIncludeBaselineXml());
-            assertEquals("true".equals(value),
-                    request.getConfig().getExecutionOptions().isIncludeAnalyzedClassNames());
+        var defaults = parser.parse(context("/src", payload.toString())).getConfig().getExecutionOptions();
+        assertFalse(defaults.isIncludeAnalyzedClassNames());
+        assertFalse(defaults.isIncludeAnalyzedSourcePaths());
+
+        List<Boolean> flags = Arrays.asList(null, false, true);
+        for (Boolean includeClassNames : flags) {
+            payload.addProperty("includeAnalyzedClassNames", includeClassNames);
+            for (Boolean includeSourcePaths : flags) {
+                payload.addProperty("includeAnalyzedSourcePaths", includeSourcePaths);
+                RunAnalysisRequest request = parser.parse(context("/src", payload.toString()));
+                assertTrue(request.isIncludeBaselineXml());
+                var options = request.getConfig().getExecutionOptions();
+                assertEquals(Boolean.TRUE.equals(includeClassNames), options.isIncludeAnalyzedClassNames());
+                assertEquals(Boolean.TRUE.equals(includeSourcePaths), options.isIncludeAnalyzedSourcePaths());
+            }
         }
     }
 
