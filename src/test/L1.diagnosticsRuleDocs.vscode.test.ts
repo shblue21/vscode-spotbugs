@@ -24,16 +24,35 @@ const rewrittenHelpUri =
   'https://spotbugs.readthedocs.io/en/latest/bugDescriptions.html#np-always-null';
 const detailHtml = '<p>Local SpotBugs detail.</p>';
 
-describe('SpotBugs diagnostic explanations', () => {
+describe('SpotBugs diagnostic severities', () => {
+  const severityKeys = ['scariest', 'scary', 'troubling', 'ofConcern'].map(
+    (band) => `diagnostics.severity.${band}`,
+  );
+  let config: vscode.WorkspaceConfiguration;
+  let previousValues: unknown[];
+  let document: vscode.TextDocument;
+  let restoring = false;
+
+  before(async () => {
+    config = vscode.workspace.getConfiguration('spotbugs');
+    previousValues = severityKeys.map((key) => config.inspect(key)?.globalValue);
+    document = await openTempJavaDocument();
+  });
+
+  after(async () => {
+    restoring = true;
+    try {
+      await removeTempFiles();
+    } finally {
+      for (const [index, key] of severityKeys.entries()) {
+        await config.update(key, previousValues[index], vscode.ConfigurationTarget.Global);
+      }
+    }
+  });
+
   it('applies rank defaults and refreshes configured severities without losing scope ownership', async () => {
     const manager = new SpotBugsDiagnosticsManager();
-    const config = vscode.workspace.getConfiguration('spotbugs');
-    const keys = ['scariest', 'scary', 'troubling', 'ofConcern'].map(
-      (band) => `diagnostics.severity.${band}`,
-    );
-    const previous = keys.map((key) => config.inspect(key)?.globalValue);
     try {
-      const document = await openTempJavaDocument();
       const findings = [1, 4, 5, 9, 10, 14, 15, 20].map((rank) =>
         createFinding(document.uri, { rank }),
       );
@@ -48,13 +67,15 @@ describe('SpotBugs diagnostic explanations', () => {
           vscode.DiagnosticSeverity.Information,
         ].flatMap((severity) => [severity, severity]),
       );
-      const values = ['warning', 'information', 'error', 'warning'];
+      const overrides = ['warning', 'information', 'error', 'warning'];
       const [original] = spotbugsDiagnostics(document.uri);
       assert.strictEqual(manager.getFindingForSourceEdit(document.uri, original), findings[0]);
       await editDocument(document);
       await document.save();
-      for (let i = 0; i < keys.length; i++) {
-        await config.update(keys[i], values[i], vscode.ConfigurationTarget.Global);
+      for (const [index, key] of severityKeys.entries()) {
+        // Mocha can start teardown while a timed-out test is still running.
+        if (restoring) return;
+        await config.update(key, overrides[index], vscode.ConfigurationTarget.Global);
       }
       const [republished] = spotbugsDiagnostics(document.uri);
       assert.notStrictEqual(republished, original);
@@ -73,18 +94,12 @@ describe('SpotBugs diagnostic explanations', () => {
       assert.deepStrictEqual(spotbugsDiagnostics(document.uri), []);
     } finally {
       manager.dispose();
-      for (let i = 0; i < keys.length; i++) {
-        await config.update(keys[i], previous[i], vscode.ConfigurationTarget.Global);
-      }
     }
   });
+});
 
-  afterEach(async () => {
-    for (const targetPath of cleanupPaths) {
-      await fs.rm(targetPath, { recursive: true, force: true });
-    }
-    cleanupPaths.clear();
-  });
+describe('SpotBugs diagnostic explanations', () => {
+  afterEach(removeTempFiles);
 
   it('uses a plain diagnostic code when local HTML detail is available', async () => {
     const manager = new SpotBugsDiagnosticsManager();
@@ -459,6 +474,8 @@ describe('SpotBugs diagnostic explanations', () => {
 });
 
 describe('SpotBugs scoped diagnostics', () => {
+  afterEach(removeTempFiles);
+
   it('project source-root replacement preserves diagnostics of nested projects', async () => {
     const manager = new SpotBugsDiagnosticsManager();
     try {
@@ -482,13 +499,6 @@ describe('SpotBugs scoped diagnostics', () => {
     } finally {
       manager.dispose();
     }
-  });
-
-  afterEach(async () => {
-    for (const targetPath of cleanupPaths) {
-      await fs.rm(targetPath, { recursive: true, force: true });
-    }
-    cleanupPaths.clear();
   });
 
   it('refreshes only the selected project on shared files after opening the document', async () => {
@@ -1367,6 +1377,13 @@ function spotbugsDiagnostics(uri: vscode.Uri): vscode.Diagnostic[] {
 
 function cleanupPath(targetPath: string): void {
   cleanupPaths.add(targetPath);
+}
+
+async function removeTempFiles(): Promise<void> {
+  for (const targetPath of [...cleanupPaths]) {
+    await fs.rm(targetPath, { recursive: true, force: true });
+    cleanupPaths.delete(targetPath);
+  }
 }
 
 function createFinding(uri: vscode.Uri, overrides: Partial<Finding> = {}): Finding {
