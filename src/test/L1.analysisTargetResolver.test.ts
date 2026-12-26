@@ -299,14 +299,18 @@ describe('analysisTargetResolver', () => {
     const bin = '/workspace/app/bin';
     const jdt = '/jdt/app/bin';
     const empty = '/jdt/empty';
-    const resolve = async (outputs: string[], mappedOutput: string) => {
+    const resolve = async (
+      outputs: string[],
+      mappedOutput: string,
+      sourceSelection: 'selected' | 'unknown' = 'selected',
+    ) => {
       const resolver = createTargetResolver({
         getClasspathsOutcome: async () => ({
           status: 'resolved',
           classpath: {
             projectRoot: project.toString(),
             hasVerifiedProjectLink: true,
-            sourceSelection: 'selected',
+            sourceSelection,
             runtimeClasspaths: [jdt],
             sourcepaths: [src],
             sourceOutputs: { [src]: mappedOutput },
@@ -318,27 +322,36 @@ describe('analysisTargetResolver', () => {
         hasLooseClassTargets: async () => true,
         findOutputFolderFromProject: async () => bin,
       });
-      const { resolution } = await resolver.resolveProjectAnalysisTargetDetailed(project, project);
+      const { resolution, issues } = await resolver.resolveProjectAnalysisTargetDetailed(
+        project,
+        project,
+      );
       assert.strictEqual(resolution.status, 'ok');
       const unit = resolution.target.unit;
       assert.deepStrictEqual(unit.sourceLookup.project, { uri: project, scope: 'runtime' });
       assert.deepStrictEqual(unit.targetSourceRoots, [src]);
-      return unit.inputs[0];
+      return { input: unit.inputs[0], issues };
     };
 
-    const preferred = await resolve([jdt], jdt);
+    const { input: preferred } = await resolve([jdt], jdt);
     assert.strictEqual(preferred.kind, 'source');
     assert.strictEqual(preferred.path, project.fsPath);
 
-    const alternate = await resolve([empty, jdt], jdt);
+    const { input: alternate } = await resolve([empty, jdt], jdt);
     assert.strictEqual(alternate.kind, 'source');
     assert.deepStrictEqual(alternate.sourceOutputs, { [src]: jdt });
 
-    const fallback = await resolve([empty], empty);
-    assert.strictEqual(fallback.kind, 'artifact');
-    assert.strictEqual(fallback.path, bin);
-    assert.deepStrictEqual(fallback.resolutionRoots, [bin]);
-    assert.strictEqual(fallback.sourceOutputs, undefined);
+    for (const selection of ['selected', 'unknown'] as const) {
+      const { input: fallback, issues } = await resolve([empty], empty, selection);
+      assert.deepStrictEqual(
+        issues.map((issue) => issue.code),
+        ['OUTPUT_FALLBACK_USED'],
+      );
+      assert.strictEqual(fallback.kind, 'artifact');
+      assert.strictEqual(fallback.path, bin);
+      assert.deepStrictEqual(fallback.resolutionRoots, [bin]);
+      assert.strictEqual(fallback.sourceOutputs, undefined);
+    }
   });
 
   it('keeps test bytecode out of project fallbacks without blocking an empty test subtree', async () => {
@@ -671,8 +684,10 @@ describe('analysisTargetResolver', () => {
       assert.strictEqual((await resolve()).status, 'no-class-targets');
 
       mappings[nested] = output;
-      const resolved = await resolve();
+      const { resolution: resolved, issues } =
+        await resolver.resolveFileAnalysisTargetDetailed(file);
       assert.strictEqual(resolved.status, 'ok');
+      assert.deepStrictEqual(issues, []);
       assert.strictEqual(resolved.target.isJavaSourceDirectory, undefined);
       assert.strictEqual(resolved.target.unit.inputs[0].kind, 'compilation-unit');
       assert.deepStrictEqual(resolved.target.unit.sourceLookup.project, {
@@ -828,12 +843,16 @@ describe('analysisTargetResolver', () => {
       assert.strictEqual(resolution.status, 'ok');
       const scope = resolution.target.diagnosticScope;
       assert.ok(scope?.kind === 'folder' && scope.folderOwner);
+      const policy = resolution.target.unit.sourceLookup.project;
+      assert.ok(policy && typeof policy === 'object' && 'fallback' in policy);
+      assert.ok(typeof policy.fallback === 'object' && 'folder' in policy.fallback);
       assert.strictEqual(scope.folderOwner.folder, folder);
-      assert.strictEqual(
-        scope.folderOwner.realFolder,
-        await fs.promises.realpath(path.join(main, 'demo')),
-      );
-      assert.strictEqual(scope.folderOwner.outputRoot, output);
+      assert.deepStrictEqual(scope.folderOwner, {
+        folder,
+        roots: policy.fallback.roots,
+        realFolder: await fs.promises.realpath(path.join(main, 'demo')),
+        outputRoot: output,
+      });
       assert.deepStrictEqual(
         scope.folderOwner.roots.filter((root) => root.canLink),
         [{ root: alias, canLink: true }],
@@ -1036,10 +1055,15 @@ describe('analysisTargetResolver', () => {
     const generated = `${src}/demo/generated`;
     const output = '/workspace/project/custom';
     const generatedOutput = '/workspace/project/target/classes';
+    const testSource = '/workspace/project/src/test/java';
 
     const mappings: Record<string, string>[] = [
       { [src]: output },
       { [src]: output, [generated]: generatedOutput },
+      {
+        [testSource]: '/workspace/project/target/test-classes',
+        [src]: generatedOutput,
+      },
     ];
     for (const sourceOutputs of mappings) {
       const outputs = Object.values(sourceOutputs);

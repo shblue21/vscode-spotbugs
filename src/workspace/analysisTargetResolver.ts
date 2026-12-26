@@ -7,7 +7,6 @@ import type {
   AnalysisInputKind,
   ProjectLookupPolicy,
   ProjectSourceLookup,
-  SourceFolderLookup,
 } from '../model/analysisExecutionUnit';
 import type { DiagnosticUpdateScope } from '../model/diagnosticScope';
 import { requestJavaProjectSettings } from '../lsp/javaLsGateway';
@@ -33,6 +32,20 @@ import {
   uniquePaths,
 } from './pathIdentity';
 import { getJavaProjectRoots } from './projectDiscovery';
+import {
+  classifyJavaOutputPath,
+  classifyJavaSourcePath,
+  inferProjectRootFromOutputPath,
+  matchJavaSourceDirectory,
+  normalizeForSourceSet,
+  SOURCE_DIRECTORY_MARKERS,
+  type JavaSourceSet,
+} from './javaSourcePaths';
+import {
+  createSourceLookup,
+  planFolderLookup,
+  type ResourceLookupPlan,
+} from './sourceLookupPolicy';
 import { getWorkspaceFolderUris } from './workspaceRoots';
 import type { MappedSourceRoot, ProjectSourceInfo, SourceSelection } from './classpathTypes';
 
@@ -147,13 +160,6 @@ export function createTargetResolver(overrides: Partial<TargetResolverDeps> = {}
     sourceOutputs?: Record<string, string>;
     diagnosticScope?: DiagnosticUpdateScope;
   }): AnalysisTarget {
-    let projectLookup = args.projectLookup;
-
-    // Keep runner-resolved paths and prevent fallback to unrelated projects.
-    if (projectLookup === undefined && args.kind !== 'artifact' && args.sourcepaths?.length) {
-      projectLookup = { fallback: 'unavailable' };
-    }
-
     return {
       unit: {
         inputs: [
@@ -166,11 +172,12 @@ export function createTargetResolver(overrides: Partial<TargetResolverDeps> = {}
         ],
         environment: { runtimeClasspaths: args.runtimeClasspaths },
         targetSourceRoots: args.sourcepaths,
-        sourceLookup: {
-          preferredResource: args.sourceLookupResource,
-          project: projectLookup,
-          roots: args.sourcepaths?.slice(),
-        },
+        sourceLookup: createSourceLookup(
+          args.sourceLookupResource,
+          args.kind,
+          args.sourcepaths,
+          args.projectLookup,
+        ),
       },
       diagnosticScope: args.diagnosticScope,
     };
@@ -409,7 +416,7 @@ export function createTargetResolver(overrides: Partial<TargetResolverDeps> = {}
     let metadataUri: Uri | undefined = uri;
     let owningProjectRoot: string | undefined;
     let projectLookup: ProjectLookupPolicy | undefined;
-    let sourceFolder: SourceFolderLookup | undefined;
+    let folderLookup: ResourceLookupPlan | undefined;
     let projectRoots: string[] | undefined;
 
     if (isDirectoryTarget || isArchive) {
@@ -574,9 +581,7 @@ export function createTargetResolver(overrides: Partial<TargetResolverDeps> = {}
         !sourcepaths?.length &&
         resolvedOutputPath
       ) {
-        const fallback = createSourceFolderLookup(uri, resolvedOutputPath);
-        projectLookup = { fallback };
-        if (fallback !== 'unavailable') sourceFolder = fallback;
+        folderLookup = planFolderLookup(uri, { kind: 'source', outputPath: resolvedOutputPath });
       }
     }
 
@@ -621,7 +626,7 @@ export function createTargetResolver(overrides: Partial<TargetResolverDeps> = {}
       kind: inputKind,
       targetPath,
       sourceLookupResource: uri,
-      projectLookup,
+      projectLookup: projectLookup ?? folderLookup?.projectLookup,
       targetResolutionRoots: classTargetRoots.length > 0 ? classTargetRoots : targetResolutionRoots,
       runtimeClasspaths,
       sourcepaths,
@@ -634,6 +639,7 @@ export function createTargetResolver(overrides: Partial<TargetResolverDeps> = {}
     if (isJavaSourceDirectoryTarget) {
       target.isJavaSourceDirectory = true;
     }
+    const sourceFolder = folderLookup?.sourceFolder;
     if (
       target.diagnosticScope?.kind === 'folder' &&
       classTargetRoots.length === 1 &&
@@ -839,22 +845,6 @@ export async function resolveProjectAnalysisTargetDetailed(
   return defaultResolver.resolveProjectAnalysisTargetDetailed(projectUri, workspaceFolder, token);
 }
 
-const OUTPUT_PROJECT_ROOT_SUFFIXES = [
-  '/build/classes/java/main',
-  '/build/classes/kotlin/main',
-  '/build/classes/java/test',
-  '/build/classes/kotlin/test',
-  '/target/test-classes',
-  '/target/classes',
-  '/bin/main',
-  '/bin/test',
-  '/out/production',
-  '/build/classes',
-  '/classes',
-  '/bin',
-  '/out',
-];
-
 function inferAnalysisFallbackRoot(
   targetPath: string,
   sourcepaths: readonly string[] | undefined,
@@ -885,23 +875,6 @@ function inferAnalysisFallbackRoot(
 
   return workspacePath;
 }
-
-function inferProjectRootFromOutputPath(outputPath: string): string | undefined {
-  const normalized = normalizeForSourceSet(outputPath);
-  for (const suffix of OUTPUT_PROJECT_ROOT_SUFFIXES) {
-    if (normalized.endsWith(suffix)) {
-      const root = normalized.slice(0, normalized.length - suffix.length);
-      if (root) {
-        return root;
-      }
-    }
-  }
-  return undefined;
-}
-
-const SOURCE_DIRECTORY_MARKERS = ['/src/main/java', '/src/test/java', '/src/java', '/src'];
-// The project root participates in ambiguity checks only.
-const SOURCE_LOOKUP_ROOTS = [...SOURCE_DIRECTORY_MARKERS, '/java', ''];
 
 function inferProjectRootFromSourceMarker(sourcePath: string): string | undefined {
   const normalized = normalizeForSourceSet(sourcePath);
@@ -1128,36 +1101,6 @@ async function isJavaSourceDirectoryPath(
   );
 }
 
-function createSourceFolderLookup(folder: Uri, output: string): SourceFolderLookup | 'unavailable' {
-  // Classify paths relative to the selected output's project, ignoring parent directory names.
-  const projectRoot = inferProjectRootFromOutputPath(output);
-  if (!projectRoot || !isPathInsideOrEqual(projectRoot, folder.fsPath)) return 'unavailable';
-  const selected = matchJavaSourceDirectory(`/${relativePath(projectRoot, folder.fsPath)}`);
-  if (!selected) return 'unavailable';
-
-  const selectedSet = classifyJavaSourcePath(selected.root);
-  const outputSet = classifyJavaOutputPath(`/${relativePath(projectRoot, output)}`);
-  // An output directory alone cannot identify the source set.
-  const canNarrowBySourceSet = selectedSet !== 'unknown' && selectedSet === outputSet;
-  const selectsWholeSrc = selected.root === '/src' && !selected.relative;
-  const markers = SOURCE_LOOKUP_ROOTS.includes(selected.root)
-    ? SOURCE_LOOKUP_ROOTS
-    : [selected.root];
-  const roots = [];
-  for (const marker of markers) {
-    const sourceSet = classifyJavaSourcePath(marker);
-    const outputCompatible =
-      outputSet === 'unknown' || sourceSet === 'unknown' || outputSet === sourceSet;
-    if (canNarrowBySourceSet && !outputCompatible) continue;
-
-    const inSelection = marker === selected.root || (selectsWholeSrc && marker.startsWith('/src/'));
-    roots.push({ root: path.join(projectRoot, marker), canLink: outputCompatible && inSelection });
-  }
-  return { folder, roots };
-}
-
-type JavaSourceSet = 'main' | 'test' | 'unknown';
-
 function createJavaSourceOutputSelectionOptions(
   sourcePath: string,
   sourcepaths: readonly string[] | undefined,
@@ -1219,66 +1162,6 @@ function rankOutputFolderForSourceSet(
     return 1;
   }
   return 2;
-}
-
-function classifyJavaSourcePath(sourcePath: string): JavaSourceSet {
-  const normalized = normalizeForSourceSet(sourcePath);
-  if (
-    normalized.includes('/src/test/java/') ||
-    normalized.endsWith('/src/test/java') ||
-    normalized.includes('/src/test/') ||
-    normalized.endsWith('/src/test')
-  ) {
-    return 'test';
-  }
-  if (
-    normalized.includes('/src/main/java/') ||
-    normalized.endsWith('/src/main/java') ||
-    normalized.includes('/src/main/') ||
-    normalized.endsWith('/src/main')
-  ) {
-    return 'main';
-  }
-  return 'unknown';
-}
-
-function classifyJavaOutputPath(outputPath: string): JavaSourceSet {
-  const normalized = normalizeForSourceSet(outputPath);
-  if (
-    normalized.endsWith('/target/test-classes') ||
-    normalized.includes('/target/test-classes/') ||
-    normalized.endsWith('/build/classes/java/test') ||
-    normalized.includes('/build/classes/java/test/') ||
-    normalized.endsWith('/build/classes/kotlin/test') ||
-    normalized.includes('/build/classes/kotlin/test/') ||
-    normalized.endsWith('/bin/test') ||
-    normalized.includes('/bin/test/')
-  ) {
-    return 'test';
-  }
-  if (
-    normalized.endsWith('/target/classes') ||
-    normalized.includes('/target/classes/') ||
-    normalized.endsWith('/build/classes/java/main') ||
-    normalized.includes('/build/classes/java/main/') ||
-    normalized.endsWith('/build/classes/kotlin/main') ||
-    normalized.includes('/build/classes/kotlin/main/') ||
-    normalized.endsWith('/bin/main') ||
-    normalized.includes('/bin/main/') ||
-    normalized.endsWith('/out/production') ||
-    normalized.includes('/out/production/')
-  ) {
-    return 'main';
-  }
-  return 'unknown';
-}
-
-function normalizeForSourceSet(value: string): string {
-  let normalized = value.replace(/\\/g, '/').replace(/\/+$/, '');
-  while (normalized.endsWith('/.')) {
-    normalized = normalized.slice(0, -2).replace(/\/+$/, '');
-  }
-  return normalized;
 }
 
 function resolveJavaSourceClassPaths(
@@ -1348,33 +1231,6 @@ function deriveMarkerRelativeJavaSourcePath(sourcePath: string): string | undefi
   const javaRootIndex = normalized.lastIndexOf('/java/');
   if (javaRootIndex >= 0 && javaRootIndex + '/java/'.length < normalized.length) {
     return normalized.substring(javaRootIndex + '/java/'.length);
-  }
-  return undefined;
-}
-
-function matchJavaSourceDirectory(
-  sourceDir: string,
-): { root: string; relative: string } | undefined {
-  const normalized = normalizeForSourceSet(sourceDir);
-  const match = (root: string) => ({ root, relative: normalized.slice(root.length + 1) });
-  for (const marker of SOURCE_DIRECTORY_MARKERS) {
-    const markerWithChild = `${marker}/`;
-    const markerIndex = normalized.indexOf(markerWithChild);
-    if (markerIndex >= 0) {
-      return match(normalized.slice(0, markerIndex + marker.length));
-    }
-    const exactMarkerIndex = normalized.indexOf(marker);
-    if (exactMarkerIndex >= 0 && exactMarkerIndex + marker.length === normalized.length) {
-      return match(normalized);
-    }
-  }
-
-  const javaRootIndex = normalized.lastIndexOf('/java/');
-  if (javaRootIndex >= 0 && javaRootIndex + '/java/'.length < normalized.length) {
-    return match(normalized.slice(0, javaRootIndex + '/java'.length));
-  }
-  if (normalized.endsWith('/java')) {
-    return match(normalized);
   }
   return undefined;
 }
