@@ -687,7 +687,7 @@
   },
   "dependencies": {
     "fs-extra": "^11.3.3",
-    "sanitize-html": "^2.18.1",
+    "sanitize-html": "^2.18.2",
     "vscode-extension-telemetry-wrapper": "^0.15.3"
   }
 }
