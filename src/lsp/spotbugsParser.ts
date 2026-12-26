@@ -1,22 +1,29 @@
 import { AnalysisError, AnalysisStats, AnalysisWarning } from '../model/analysisProtocol';
 import { Bug } from '../model/bug';
+import type { DiagnosticMetadata } from '../model/analysisMetadata';
 import type { AnalysisReportSummary } from '../model/analysisReport';
-import { decodeCommandResponseEnvelope, normalizeCommandIssues } from './commandResponseEnvelope';
+import {
+  decodeCommandResponseEnvelope,
+  isRecord,
+  normalizeCommandIssues,
+} from './commandResponseEnvelope';
 
 interface ParseError {
   message: string;
   cause?: unknown;
 }
 
-export interface ParsedAnalysis {
+interface ParsedSummary extends DiagnosticMetadata {
+  reportSummary?: AnalysisReportSummary;
+}
+
+export interface ParsedAnalysis extends ParsedSummary {
   bugs: Bug[];
   missingClasses?: string[];
   errors?: AnalysisError[];
   warnings?: AnalysisWarning[];
   ignoredMalformedWarnings?: boolean;
   stats?: AnalysisStats;
-  reportSummary?: AnalysisReportSummary;
-  analyzedClassNames?: ReadonlySet<string>;
   nativeSarif?: string;
   baselineXml?: string;
 }
@@ -58,7 +65,6 @@ export function parseAnalysisResponse(raw: string): ParseResult {
     hasWarnings && !Array.isArray(envelope.warnings) ? true : undefined;
   const bugs = results ? (results as Bug[]) : [];
   const stats = normalizeAnalysisStats(envelope.stats);
-  const reportSummary = normalizeAnalysisReportSummary(envelope.reportSummary);
   const nativeSarif =
     typeof envelope.nativeSarif === 'string' && envelope.nativeSarif.trim().length > 0
       ? envelope.nativeSarif
@@ -72,8 +78,7 @@ export function parseAnalysisResponse(raw: string): ParseResult {
       warnings,
       ignoredMalformedWarnings,
       stats,
-      reportSummary,
-      analyzedClassNames: normalizeAnalyzedClassNames(envelope.reportSummary),
+      ...decodeAnalysisSummary(envelope.reportSummary),
       nativeSarif,
       baselineXml:
         typeof envelope.baselineXml === 'string' && envelope.baselineXml.trim().length > 0
@@ -92,10 +97,20 @@ function normalizeMissingClasses(value: unknown): string[] | undefined {
   return names.length > 0 ? [...new Set(names)].sort() : undefined;
 }
 
-// Class coverage is only needed during diagnostic updates, not in retained report summaries.
-function normalizeAnalyzedClassNames(summary: unknown): ReadonlySet<string> | undefined {
-  if (!isRecord(summary)) return undefined;
-  const names = summary.analyzedClassNames;
+// Only the three metrics belong in retained reports. Validate each optional data set independently.
+function decodeAnalysisSummary(value: unknown): ParsedSummary {
+  const summary = isRecord(value) ? value : {};
+  const metrics: AnalysisReportSummary = {};
+  copyNonNegativeInteger(summary, metrics, 'analyzedCodeSize');
+  copyNonNegativeInteger(summary, metrics, 'analyzedClassCount');
+  copyNonNegativeInteger(summary, metrics, 'analyzedPackageCount');
+  return {
+    reportSummary: Object.keys(metrics).length > 0 ? metrics : undefined,
+    analyzedClassNames: normalizeAnalyzedClassNames(summary.analyzedClassNames),
+  };
+}
+
+function normalizeAnalyzedClassNames(names: unknown): ReadonlySet<string> | undefined {
   if (
     !Array.isArray(names) ||
     !names.every((name) => typeof name === 'string' && name.trim().length > 0)
@@ -103,18 +118,6 @@ function normalizeAnalyzedClassNames(summary: unknown): ReadonlySet<string> | un
     return undefined;
   }
   return new Set(names);
-}
-
-function normalizeAnalysisReportSummary(value: unknown): AnalysisReportSummary | undefined {
-  if (!isRecord(value)) {
-    return undefined;
-  }
-
-  const summary: AnalysisReportSummary = {};
-  copyNonNegativeInteger(value, summary, 'analyzedCodeSize');
-  copyNonNegativeInteger(value, summary, 'analyzedClassCount');
-  copyNonNegativeInteger(value, summary, 'analyzedPackageCount');
-  return Object.keys(summary).length > 0 ? summary : undefined;
 }
 
 function invalidResponse(): ParseResult {
@@ -176,17 +179,17 @@ function copyNumberField<T extends keyof AnalysisStats>(
   }
 }
 
+function isNonNegativeInteger(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
+}
+
 function copyNonNegativeInteger<T extends keyof AnalysisReportSummary>(
   source: Record<string, unknown>,
   target: AnalysisReportSummary,
   key: T,
 ): void {
   const value = source[key];
-  if (typeof value === 'number' && Number.isSafeInteger(value) && value >= 0) {
+  if (isNonNegativeInteger(value)) {
     target[key] = value as AnalysisReportSummary[T];
   }
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return !!value && typeof value === 'object' && !Array.isArray(value);
 }

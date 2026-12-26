@@ -5,6 +5,7 @@ import { buildAnalysisRequestPayload } from '../lsp/analysisRequestBuilder';
 import type { AnalysisExecutionUnit } from '../model/analysisExecutionUnit';
 import type { AnalysisExecutorDeps } from '../services/analysisExecution';
 import type { Finding } from '../model/finding';
+import { readAnalysisProtocolFixtureJson } from './helpers/analysisProtocolFixtures';
 import { installVscodeMock, resetVscodeMock } from './helpers/mockVscode';
 
 type AnalysisExecutionModule = typeof import('../services/analysisExecution');
@@ -340,6 +341,39 @@ describe('analysisExecution', () => {
     assert.strictEqual(outcome.stats?.durationMs, 12);
     assert.strictEqual(outcome.reportSummary?.analyzedClassCount, 3);
     assert.strictEqual(outcome.nativeSarif, '{"version":"2.1.0","runs":[]}');
+  });
+
+  it('separates source lookup, diagnostic coverage and report metrics from the same run', async () => {
+    const { createAnalysisExecutor } = loadAnalysisExecution();
+    const { sourcePackage } = readAnalysisProtocolFixtureJson<{ sourcePackage: unknown }>(
+      'run-analysis-success-responses.json',
+    );
+    const target = makeTarget(installVscodeMock());
+    target.options = {
+      includeBaselineXml: false,
+      includeAnalyzedClassNames: true,
+    };
+    let lookup: Parameters<AnalysisExecutorDeps['addFullPaths']>[1];
+    const executor = createAnalysisExecutor({
+      runSpotBugsAnalysis: async ({ payload }) => {
+        assert.strictEqual('includeBaselineXml' in payload, false);
+        assert.strictEqual(payload.includeAnalyzedClassNames, true);
+        return JSON.stringify(sourcePackage);
+      },
+      addFullPaths: async (findings, context) => {
+        lookup = context;
+        return findings;
+      },
+    });
+
+    const outcome = await executor.run({ effort: 'default' }, target);
+    assert.deepStrictEqual(lookup, target.sourceLookup);
+    assert.deepStrictEqual(outcome.analyzedClassNames, new Set(['demo.extra.Shift']));
+    assert.deepStrictEqual(outcome.reportSummary, {
+      analyzedCodeSize: 4,
+      analyzedClassCount: 1,
+      analyzedPackageCount: 1,
+    });
   });
 
   it('keeps the analysis-start sourcepath snapshot through backend execution', async () => {

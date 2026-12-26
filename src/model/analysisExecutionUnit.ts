@@ -40,10 +40,15 @@ export interface SourceLookupContext {
   project?: ProjectLookupPolicy;
 }
 
-export interface AnalysisExecutionOptions {
-  includeBaselineXml?: boolean;
-  includeAnalyzedClassNames?: boolean;
-}
+/** Optional runner outputs. Only explicitly enabled flags are sent. */
+export const ANALYSIS_EXECUTION_FLAGS = [
+  'includeBaselineXml',
+  'includeAnalyzedClassNames',
+] as const;
+
+export type AnalysisExecutionOptions = Partial<
+  Record<(typeof ANALYSIS_EXECUTION_FLAGS)[number], boolean>
+>;
 
 export interface AnalysisExecutionUnit {
   inputs: readonly PathAnalysisInput[];

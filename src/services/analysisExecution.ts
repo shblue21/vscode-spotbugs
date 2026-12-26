@@ -2,6 +2,7 @@ import type { CancellationToken } from 'vscode';
 import { Logger } from '../core/logger';
 import type { AnalysisSettings } from '../core/config';
 import type { AnalysisExecutionUnit } from '../model/analysisExecutionUnit';
+import { splitAnalysisMetadata } from '../model/analysisMetadata';
 import type { AnalysisOutcome } from '../model/analysisOutcome';
 import { formatAnalysisErrors } from '../model/analysisErrors';
 import type { AnalysisStats } from '../model/analysisProtocol';
@@ -191,13 +192,14 @@ export function createAnalysisExecutor(overrides: Partial<AnalysisExecutorDeps> 
     }
 
     const findings = deps.mapBugsToFindings(bugs);
-    const withFullPaths = await deps.addFullPaths(findings, context.sourceLookup, token);
+    const { sourceLookup, diagnostics } = splitAnalysisMetadata(context.sourceLookup, parsed);
+    const withFullPaths = await deps.addFullPaths(findings, sourceLookup, token);
     logSuccessfulAnalysis(withFullPaths.length, stats);
     const outcome: AnalysisOutcome = {
       findings: withFullPaths,
       stats,
       reportSummary,
-      analyzedClassNames: parsed.analyzedClassNames,
+      ...diagnostics,
       nativeSarif,
       baselineXml: parsed.baselineXml,
       targetPath,

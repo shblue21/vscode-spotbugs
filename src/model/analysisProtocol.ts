@@ -1,5 +1,5 @@
 import type { DetectorOverrides } from '../services/pluginConfiguration';
-import type { AnalysisInputKind } from './analysisExecutionUnit';
+import type { AnalysisExecutionOptions, AnalysisInputKind } from './analysisExecutionUnit';
 import type { AnalysisReportSummary } from './analysisReport';
 import type { Bug } from './bug';
 
@@ -8,7 +8,7 @@ export interface AnalysisPlugin {
   detectors: DetectorOverrides;
 }
 
-export interface AnalysisRequestPayload {
+export interface AnalysisRequestPayload extends AnalysisExecutionOptions {
   inputs: Array<{
     kind: AnalysisInputKind;
     path: string;
@@ -31,8 +31,6 @@ export interface AnalysisRequestPayload {
   excludeBaselineBugsPaths?: string[];
   plugins?: AnalysisPlugin[];
   detectors?: DetectorOverrides;
-  includeBaselineXml?: boolean;
-  includeAnalyzedClassNames?: boolean;
 }
 
 export interface AnalysisRequest {
