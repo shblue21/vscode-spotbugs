@@ -64,7 +64,12 @@ export interface AnalysisResponse<TBug = Bug> {
   errors?: AnalysisError[];
   warnings?: AnalysisWarning[];
   stats?: AnalysisStats;
-  reportSummary?: AnalysisReportSummary & { analyzedClassNames?: string[] };
+  reportSummary?: AnalysisReportSummary & {
+    analyzedClassNames?: string[];
+    analyzedSourcePaths?: string[];
+    unknownSourcePackages?: string[];
+    analyzedOutputDepth?: number;
+  };
   nativeSarif?: string;
   baselineXml?: string;
 }

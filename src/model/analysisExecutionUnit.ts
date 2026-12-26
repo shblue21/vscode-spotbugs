@@ -19,6 +19,12 @@ interface AnalysisEnvironment {
 export type ProjectSourceScope = 'all' | 'runtime';
 export type ProjectSourceLookup = { uri: Uri; scope: ProjectSourceScope } | 'unavailable';
 
+/** Output and source roots are resolved after the runner verifies the selected layout. */
+export interface BytecodeFolderLookup {
+  selected: Uri;
+  workspaceFolder: Uri;
+}
+
 export interface SourceFolderLookup {
   folder: Uri;
   /** All roots participate in ambiguity checks. Only roots with canLink may supply a source link. */
@@ -31,7 +37,7 @@ export interface SourceFolderLookup {
  */
 export type ProjectLookupPolicy =
   | ProjectSourceLookup
-  | { fallback: ProjectSourceLookup | SourceFolderLookup }
+  | { fallback: ProjectSourceLookup | SourceFolderLookup | BytecodeFolderLookup }
   | { projectRoots: readonly string[]; workspaceFolders: readonly string[] };
 
 export interface SourceLookupContext {
@@ -44,6 +50,7 @@ export interface SourceLookupContext {
 export const ANALYSIS_EXECUTION_FLAGS = [
   'includeBaselineXml',
   'includeAnalyzedClassNames',
+  'includeAnalyzedSourcePaths',
 ] as const;
 
 export type AnalysisExecutionOptions = Partial<

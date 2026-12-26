@@ -4,7 +4,7 @@ import type { Uri } from 'vscode';
 import { installVscodeMock } from './helpers/mockVscode';
 
 const vscode = installVscodeMock();
-const { createSourceLookup, planFolderLookup } =
+const { bytecodeLayout, bytecodeSourceRoots, createSourceLookup, planFolderLookup } =
   require('../workspace/sourceLookupPolicy') as typeof import('../workspace/sourceLookupPolicy');
 
 describe('source lookup policy', () => {
@@ -28,7 +28,7 @@ describe('source lookup policy', () => {
     );
   });
 
-  it('supplies diagnostic ownership for source selections', () => {
+  it('only supplies diagnostic ownership for source selections', () => {
     const source = folder('module/src/main/java');
     const output = folder('module/target/classes');
     const plan = planFolderLookup(source, { kind: 'source', outputPath: output.fsPath });
@@ -37,5 +37,65 @@ describe('source lookup policy', () => {
       plan.sourceFolder?.roots.filter((root) => root.canLink),
       [{ root: source.fsPath, canLink: true }],
     );
+
+    const bytecode = planFolderLookup(output, { kind: 'bytecode', workspaceFolder });
+    assert.strictEqual(bytecode.sourceFolder, undefined);
+    assert.strictEqual(bytecode.includeAnalyzedSourcePaths, true);
+  });
+
+  it('defers nested bytecode layout decisions until the depth is available', () => {
+    const selection = { kind: 'bytecode' as const, workspaceFolder };
+    for (const name of ['', 'bin', 'custom-output']) {
+      assert.strictEqual(
+        planFolderLookup(folder(name), selection).includeAnalyzedSourcePaths,
+        false,
+      );
+    }
+    for (const name of ['bin/demo', 'module/bin/demo', 'target/classes']) {
+      const selected = folder(name);
+      const plan = planFolderLookup(selected, selection);
+      assert.strictEqual(plan.includeAnalyzedSourcePaths, true);
+      assert.deepStrictEqual(plan.projectLookup, { fallback: { selected, workspaceFolder } });
+    }
+    const outside = planFolderLookup(folder('../outside/bin'), selection);
+    assert.deepStrictEqual(outside.projectLookup, { fallback: 'unavailable' });
+    assert.strictEqual(outside.includeAnalyzedSourcePaths, false);
+  });
+
+  it('classifies the output itself and uses path markers only for unverified packages', () => {
+    const workspace = folder('src/test/loose').fsPath;
+    for (const [selected, depth, base, sourceSet] of [
+      ['bin/demo/classes', 2, '', 'unknown'],
+      ['target/classes', 0, '', 'main'],
+      ['custom-output', 0, '', undefined],
+      ['dist/classes', 0, 'dist', 'unknown'],
+      ['module/target/classes/demo', 1, 'module', 'main'],
+      ['module/build/classes/java/test', 0, 'module', 'test'],
+      ['module/target/classes/demo', undefined, 'module', 'main'],
+      ['module/target/test-classes/demo', undefined, 'module', 'test'],
+      [
+        'module/target/test-classes/demo/target/classes',
+        0,
+        'module/target/test-classes/demo',
+        'main',
+      ],
+    ] as const) {
+      const layout = bytecodeLayout(path.join(workspace, selected), workspace, depth);
+      assert.ok(layout);
+      assert.strictEqual(layout.start, path.join(workspace, base), selected);
+      assert.strictEqual(layout.outputSet, sourceSet, selected);
+      const { roots } = bytecodeSourceRoots(layout.start, layout.outputSet);
+      const linkable = ['', 'src'];
+      if (sourceSet !== 'test') linkable.push('src/main/java');
+      if (sourceSet !== 'main') linkable.push('src/test/java');
+      assert.deepStrictEqual(
+        roots,
+        ['src/main/java', 'src/test/java', 'src/java', 'src', 'java', ''].map((marker) => ({
+          root: path.join(layout.start, marker),
+          canLink: linkable.includes(marker),
+        })),
+      );
+    }
+    assert.strictEqual(bytecodeLayout(path.join(workspace, 'bin/demo'), workspace, 3), undefined);
   });
 });

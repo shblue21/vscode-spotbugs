@@ -1509,6 +1509,397 @@ describe('analysisTargetResolver', () => {
     ]);
   });
 
+  const bytecodeCandidates = ['src/main/java', 'src/test/java', 'src/java', 'src', 'java', ''];
+
+  it('scopes bytecode lookups without changing analysis inputs or diagnostics', async () => {
+    const vscode = installVscodeMock();
+    const workspace = '/workspace/src/test/loose';
+    const output = `${workspace}/bin`;
+    const resolver = createResolver(vscode, {
+      isDirectoryTarget: true,
+      workspacePath: workspace,
+      projectRootPaths: ['/other'],
+      findOutputFolderFromProject: async () => output,
+    });
+    for (const selected of ['bin/demo/classes', 'target/classes', 'custom-output', 'module/bin']) {
+      const uri = vscode.Uri.file(`${workspace}/${selected}`) as unknown as Uri;
+      const { resolution } = await resolver.resolveFileAnalysisTargetDetailed(uri);
+      assert.strictEqual(resolution.status, 'ok');
+      const { unit, diagnosticScope } = resolution.target;
+      assert.deepStrictEqual(unit.inputs[0].resolutionRoots, [output]);
+      assert.strictEqual(unit.targetSourceRoots, undefined);
+      assert.strictEqual(unit.sourceLookup.roots, undefined);
+      assert.strictEqual(
+        unit.options?.includeAnalyzedSourcePaths,
+        selected === 'custom-output' ? undefined : true,
+        selected,
+      );
+      const kind = selected === 'bin/demo/classes' ? 'returned-files' : 'folder';
+      assert.deepStrictEqual(diagnosticScope, { kind, uri });
+      const policy = unit.sourceLookup.project;
+      assert.ok(policy && typeof policy === 'object' && 'fallback' in policy);
+      assert.ok(typeof policy.fallback === 'object' && 'selected' in policy.fallback);
+      assert.strictEqual(policy.fallback.selected, uri);
+      assert.strictEqual(policy.fallback.workspaceFolder.fsPath, workspace);
+    }
+  });
+
+  it('keeps a stable source boundary across packages, extra build files and finding batches', async () => {
+    const vscode = installVscodeMock();
+    const { createPathResolver } = await import('../workspace/pathResolver');
+    const { createAnalysisExecutor } = await import('../services/analysisExecution');
+    const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'spotbugs-bytecode-'));
+    const resolver = createResolver(vscode, { workspacePath: workspace, isDirectoryTarget: true });
+    const searches: string[][] = [];
+    const paths = createPathResolver({
+      // Some selections in this layout test have no files on disk.
+      realpath: async (file) => file,
+      getProjectRootPaths: async () => [],
+      getClasspathsOutcome: async () => unavailableClasspath('JAVA_LS_REQUEST_FAILED'),
+      requestProjectSourcePaths: async (target) => {
+        if (typeof target !== 'string') searches.push([...target.fallbackRootUris]);
+        return new Map();
+      },
+    });
+    const broken = 'demo/Broken.java';
+    const check = async (
+      selection: string,
+      expected: string,
+      {
+        depth,
+        sources = [broken],
+        unknown = [],
+        findings = [broken],
+      }: {
+        depth?: number;
+        sources?: string[] | null;
+        unknown?: string[];
+        findings?: string[];
+      } = {},
+    ) => {
+      const uri = vscode.Uri.file(path.join(workspace, selection)) as unknown as Uri;
+      const { resolution } = await resolver.resolveFileAnalysisTargetDetailed(uri);
+      assert.strictEqual(resolution.status, 'ok');
+      searches.length = 0;
+      const executor = createAnalysisExecutor({
+        runSpotBugsAnalysis: async ({ payload }) => {
+          assert.strictEqual(payload.includeAnalyzedSourcePaths, true);
+          return JSON.stringify({
+            results: findings.map((realSourcePath) => ({ type: 'NP', realSourcePath })),
+            reportSummary: sources && {
+              analyzedSourcePaths: sources,
+              unknownSourcePackages: unknown,
+              analyzedOutputDepth: depth,
+            },
+          });
+        },
+        addFullPaths: paths.addFullPaths,
+      });
+      const outcome = await executor.run({ effort: 'default' }, resolution.target.unit);
+      assert.strictEqual(outcome.reportSummary, undefined);
+      const roots = bytecodeCandidates.map((marker) =>
+        vscode.Uri.file(path.join(workspace, expected, marker)).toString(),
+      );
+      assert.deepStrictEqual(searches, [roots], selection);
+    };
+    const add = (file: string) => {
+      const target = path.join(workspace, file);
+      fs.mkdirSync(path.dirname(target), { recursive: true });
+      fs.writeFileSync(target, '');
+    };
+    const linkDirectory = (target: string, alias: string) => {
+      const link = path.join(workspace, alias);
+      fs.mkdirSync(path.dirname(link), { recursive: true });
+      fs.symlinkSync(path.join(workspace, target), link, 'junction');
+    };
+    try {
+      add('module-link/real/' + broken);
+      add('module-link/custom-output/demo/Broken.class');
+      linkDirectory('module-link/real/demo', 'module-link/src/demo');
+      await check('module-link/custom-output', 'module-link');
+      await check('module-link/custom-output/demo', 'module-link');
+      await check('module-link/custom-output/demo', 'module-link', { depth: 1 });
+
+      for (const name of ['classes', 'bin', 'out']) {
+        const module = `container/${name}/client`;
+        add(`${module}/pom.xml`);
+        add(`${module}/target/classes/demo/Broken.class`);
+        await check(`${module}/target/classes`, module, { depth: 0 });
+        await check(`${module}/target/classes/demo`, module, { depth: 1 });
+      }
+
+      add('custom-output/demo/Broken.class');
+      await check('custom-output/demo', '');
+      add('custom-output/src/Clean.class');
+      add('custom-output/src/main/Clean.class');
+      const collision = 'company/classes/Broken.java';
+      add('custom-output/company/classes/Broken.class');
+      await check('custom-output/company/classes', '', {
+        sources: [collision],
+        findings: [collision],
+        depth: 2,
+      });
+      await check('custom-output/demo', '', { depth: 1 });
+      const nested = 'com/example/Nested.java';
+      const nestedSource = { sources: [nested], findings: [nested] };
+      add('custom-output/com/example/Nested.class');
+      add('custom-output/src/example/Clean.class');
+      await check('custom-output/com', '', { ...nestedSource, depth: 1 });
+      add('custom-output/src/com/other/Clean.class');
+      await check('custom-output/com/example', '', { ...nestedSource, depth: 2 });
+      add('custom-output/src/com/example/Clean.class');
+      await check('custom-output/com', '', { ...nestedSource, depth: 1 });
+      await check('custom-output/com', '', nestedSource);
+      add('dist/classes/classes/Extra.class');
+      add('dist/classes/demo/Broken.class');
+      add('dist/classes/com/example/Nested.class');
+      add('dist/com/example/resource.txt');
+      const analyzed = [broken, 'classes/Extra.java', nested];
+      await check('dist/classes', '', { sources: analyzed, depth: 0 });
+      add('dist/com/example/Other.java');
+      add('dist/BuildInfo.java');
+      await check('dist/classes', '', {
+        sources: analyzed,
+        findings: ['classes/Extra.java', broken],
+      });
+      await check('dist/classes', 'dist', { sources: null });
+      await check('dist/classes/demo', '');
+      add('dist/classes/BuildInfo.class');
+      await check('dist/classes', 'dist', { sources: [...analyzed, 'BuildInfo.java'] });
+      add('child/dist/classes/demo/Broken.class');
+      add('child/custom-output/demo/Broken.class');
+      add('child/' + broken);
+      await check('child/dist/classes', 'child');
+      await check('child/dist/classes/demo', 'child');
+      await check('child/custom-output/demo', 'child');
+      add('child/com/example/Definitions.java');
+      await check('child/bin', 'child', {
+        sources: ['com/example/Definitions.java', 'demo/Missing.java'],
+        findings: ['demo/Missing.java'],
+      });
+      add('partial/other/extra/Definitions.java');
+      await check('partial/classes', '', { sources: [broken, 'other/extra/Other.java'] });
+      await check('partial/classes', '', { unknown: ['other'] });
+      await check('partial/classes', 'partial', { unknown: ['other.extra'] });
+      add('partial/Default.java');
+      await check('partial/classes', 'partial', { unknown: [''] });
+      add('linked/sources/' + broken);
+      linkDirectory('linked/sources', 'linked/src');
+      await check('linked/bin', 'linked');
+      await check('linked/custom-output', 'linked');
+      add('deleted/src/demo/.keep');
+      add('deleted/custom-output/demo/Broken.class');
+      await check('deleted/custom-output', 'deleted');
+      add('sibling/custom-output/demo/Broken.class');
+      add('sibling/custom-output/other/Secondary.class');
+      add('sibling/src/other/resource.txt');
+      await check('sibling/custom-output/demo', '', { depth: 1 });
+      add('sibling/src/other/Definitions.java');
+      await check('sibling/custom-output/demo', 'sibling', { depth: 1 });
+      await check('sibling/custom-output/demo', 'sibling');
+      add('dupe/com/example/Nested.class');
+      add('dupe/com/util/Another.class');
+      add('dupe/src/util/Other.java');
+      await check('dupe/com/example', '', { ...nestedSource, depth: 2 });
+      add('boundary/src/demo/sub/config.json');
+      add('boundary/demo/demo/Broken.class');
+      await check('boundary/demo', 'boundary', { depth: 0 });
+      await check('boundary/demo', '', { depth: 1 });
+      await check('boundary/demo', 'boundary');
+      linkDirectory('missing', 'stale/src/com/example');
+      add('stale/custom-output/com/example/Nested.class');
+      await check('stale/custom-output/com/example', 'stale', { ...nestedSource, depth: 2 });
+      add('module/dist/classes/demo/Broken.class');
+      add('module/src/Other.java');
+      await check('module/dist/classes', 'module');
+      await check('missing/classes', 'missing');
+      add('custom-output/pom.xml');
+      await check('custom-output/demo', 'custom-output', { depth: 1 });
+      await check('child/bin', 'child', { depth: 0 });
+      await check('child/bin/demo', 'child', { depth: 1 });
+    } finally {
+      fs.rmSync(workspace, { recursive: true, force: true });
+    }
+  });
+
+  it('checks a linked output through its workspace root but excludes the shared parent', async () => {
+    const vscode = installVscodeMock();
+    const { createPathResolver } = await import('../workspace/pathResolver');
+    const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'spotbugs-output-link-'));
+    try {
+      const root = fs.realpathSync(temp);
+      const workspace = path.join(root, 'workspace');
+      const shared = path.join(root, 'real', 'shared');
+      const client = path.join(shared, 'client');
+      const storage = path.join(shared, 'storage');
+      const output = path.join(storage, 'dist/classes');
+      const sharedOutput = path.join(shared, 'target/classes');
+      const relative = 'demo/Broken.java';
+      for (const folder of [client, shared]) {
+        fs.mkdirSync(path.join(folder, 'src/demo'), { recursive: true });
+        fs.writeFileSync(path.join(folder, 'src', relative), '');
+      }
+      fs.mkdirSync(output, { recursive: true });
+      fs.mkdirSync(sharedOutput, { recursive: true });
+      fs.symlinkSync(path.dirname(shared), workspace, 'junction');
+      fs.symlinkSync(output, path.join(client, 'bin'), 'junction');
+      fs.symlinkSync(sharedOutput, path.join(client, 'out'), 'junction');
+
+      const resolver = createResolver(vscode, {
+        workspacePath: workspace,
+        isDirectoryTarget: true,
+      });
+      // A top-level link can point to an output nested inside another workspace.
+      const bin = path.join(workspace, 'bin');
+      fs.symlinkSync(output, bin, 'junction');
+      const { resolution } = await resolver.resolveFileAnalysisTargetDetailed(
+        vscode.Uri.file(bin) as unknown as Uri,
+      );
+      assert.strictEqual(resolution.status, 'ok');
+      assert.strictEqual(resolution.target.unit.options?.includeAnalyzedSourcePaths, true);
+      const logical = path.join(workspace, 'shared/client');
+      const source = path.join(logical, 'src', relative);
+      const token = { isCancellationRequested: false } as CancellationToken;
+      const paths = createPathResolver({
+        getProjectRootPaths: async () => [],
+        getClasspathsOutcome: async () => unavailableClasspath('JAVA_LS_REQUEST_FAILED'),
+      });
+      const check = async (
+        name: string,
+        expectedPeers: string[],
+        match: string | undefined,
+        expectedFile = match,
+      ) => {
+        const searches: unknown[][] = [];
+        vscode.commands.executeCommand = async (_, command, ...args) => {
+          searches.push([command, ...args]);
+          return JSON.stringify({ results: [{ [relative]: match }] });
+        };
+        const uri = vscode.Uri.file(path.join(logical, name)) as unknown as Uri;
+        const { resolution } = await resolver.resolveFileAnalysisTargetDetailed(uri);
+        assert.strictEqual(resolution.status, 'ok');
+        const [finding] = await paths.addFullPaths(
+          [{ patternId: 'NP', message: 'Null pointer', location: { realSourcePath: relative } }],
+          {
+            ...resolution.target.unit.sourceLookup,
+            analyzedSources: {
+              paths: new Set([relative]),
+              unknownPackages: new Set(),
+              outputDepth: 0,
+            },
+          },
+          token,
+        );
+        assert.strictEqual(finding.location.fullPath, expectedFile);
+        const roots = [logical, ...expectedPeers].flatMap((folder) =>
+          bytecodeCandidates.map((marker) => vscode.Uri.file(path.join(folder, marker)).toString()),
+        );
+        const args: unknown[] = [
+          'java.spotbugs.resolveProjectSources',
+          [],
+          JSON.stringify([relative]),
+          'all',
+          roots,
+        ];
+        if (expectedPeers.length) {
+          args.push(
+            ['src/main/java', 'src/test/java', 'src', ''].map((marker) =>
+              vscode.Uri.file(path.join(logical, marker)).toString(),
+            ),
+          );
+        }
+        assert.deepStrictEqual(searches, [[...args, token]]);
+      };
+      await check('bin', [], source);
+      await check('out', [], source);
+      fs.mkdirSync(path.join(storage, 'src/demo'), { recursive: true });
+      const storedSource = path.join(storage, 'src', relative);
+      fs.linkSync(source, storedSource);
+      await check('bin', [storage], source);
+
+      // Windows can allow junctions while denying file symlink creation.
+      const checkFileSymlink = async () => {
+        const linkedSource = path.join(logical, 'src/main/java', relative);
+        fs.mkdirSync(path.dirname(linkedSource), { recursive: true });
+        try {
+          fs.symlinkSync(storedSource, linkedSource, 'file');
+        } catch (error) {
+          if (process.platform === 'win32' && (error as NodeJS.ErrnoException).code === 'EPERM') {
+            return;
+          }
+          throw error;
+        }
+        await check('bin', [storage], linkedSource, source);
+        fs.unlinkSync(linkedSource);
+      };
+      await checkFileSymlink();
+
+      // The nested workspace is more specific than the already matching physical parent.
+      const alias = path.join(root, 'alias');
+      fs.symlinkSync(storage, alias, 'junction');
+      vscode.workspace.workspaceFolders = [
+        { name: 'workspace', uri: vscode.Uri.file(workspace) },
+        { name: 'nested', uri: vscode.Uri.file(alias) },
+      ];
+      await check('bin', [storage], source);
+      // Without a source marker, only the nested workspace stops ascent before shared.
+      fs.rmSync(path.join(storage, 'src'), { recursive: true });
+      await check('bin', [storage], source);
+      // Java omits the path when the candidates conflict.
+      await check('bin', [storage], undefined);
+    } finally {
+      fs.rmSync(temp, { recursive: true, force: true });
+    }
+  });
+
+  it('recovers a module registered after planning with a source-specific Eclipse output', async () => {
+    const vscode = installVscodeMock();
+    const { createPathResolver } = await import('../workspace/pathResolver');
+    const project = '/workspace/project';
+    const generated = `${project}/generated/java`;
+    const output = `${project}/custom/generated`;
+    const settings = JSON.parse(
+      fs.readFileSync(
+        path.resolve(__dirname, '../../src/test/fixtures/jdt-project-settings.json'),
+        'utf8',
+      ),
+    );
+    const resolver = createResolver(vscode, {
+      workspacePath: '/workspace',
+      isDirectoryTarget: true,
+    });
+    const { resolution } = await resolver.resolveFileAnalysisTargetDetailed(
+      vscode.Uri.file(output) as unknown as Uri,
+    );
+    assert.strictEqual(resolution.status, 'ok');
+
+    const projectRoot = vscode.Uri.file(project).toString();
+    const relative = 'demo/Broken.java';
+    const expected = `${generated}/${relative}`;
+    const requests: unknown[] = [];
+    vscode.commands.executeCommand = async (_, command, ...args) => {
+      if (command === 'java.project.getAll') return [projectRoot];
+      if (command === 'java.project.getClasspaths')
+        return { projectRoot, classpaths: [output], modulepaths: [] };
+      if (command === 'java.spotbugs.project.settings') {
+        return JSON.stringify({
+          results: [{ settings, declaredSourceOutputs: { [generated]: output } }],
+        });
+      }
+      requests.push([command, ...args]);
+      return JSON.stringify({ results: [{ [relative]: expected }] });
+    };
+    const paths = createPathResolver({ realpath: async (file) => file });
+    const [finding] = await paths.addFullPaths(
+      [{ patternId: 'NP', message: 'Null pointer', location: { realSourcePath: relative } }],
+      resolution.target.unit.sourceLookup,
+    );
+    assert.strictEqual(finding.location.fullPath, expected);
+    assert.deepStrictEqual(requests, [
+      ['java.spotbugs.resolveProjectSources', projectRoot, JSON.stringify([relative]), 'all'],
+    ]);
+  });
+
   it('keeps standalone bytecode fallback only when project discovery succeeds', async () => {
     const vscode = installVscodeMock();
     const { createTargetResolver } = await import('../workspace/analysisTargetResolver');
@@ -1519,6 +1910,17 @@ describe('analysisTargetResolver', () => {
       getClasspathsOutcome: async () => ({ status: 'unavailable', issues: [] }),
       getJavaProjectRoots: async () => roots,
     });
+    const failed = await resolver.resolveFileAnalysisTargetDetailed(
+      vscode.Uri.file('/workspace/app/classes') as unknown as Uri,
+    );
+    assert.strictEqual(failed.resolution.status, 'ok');
+    assert.deepStrictEqual(failed.resolution.target.unit.sourceLookup.project, {
+      fallback: 'unavailable',
+    });
+    assert.strictEqual(
+      failed.resolution.target.unit.options?.includeAnalyzedSourcePaths,
+      undefined,
+    );
     for (const name of ['/outside/Test.class', '/outside/classes']) {
       const uri = vscode.Uri.file(name) as unknown as Uri;
       for (const projects of [undefined, []]) {
@@ -1529,12 +1931,20 @@ describe('analysisTargetResolver', () => {
           'artifact',
         );
         assert.strictEqual(resolution.status, 'ok');
+        assert.strictEqual(resolution.target.unit.options?.includeAnalyzedSourcePaths, undefined);
         assert.deepStrictEqual(
           resolution.target.unit.sourceLookup.project,
           projects === undefined
             ? { fallback: 'unavailable' }
             : { projectRoots: [], workspaceFolders: [] },
         );
+        if (name.endsWith('classes')) {
+          const source = await resolver.resolveFileAnalysisTargetDetailed(uri);
+          assert.strictEqual(source.resolution.status, 'ok');
+          assert.deepStrictEqual(source.resolution.target.unit.sourceLookup.project, {
+            fallback: 'unavailable',
+          });
+        }
       }
     }
   });

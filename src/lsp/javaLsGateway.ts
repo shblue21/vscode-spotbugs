@@ -98,8 +98,15 @@ export async function requestJavaProjectSettings(
   return value;
 }
 
+interface WorkspaceSourceLookup {
+  projectUris: readonly string[];
+  fallbackRootUris: readonly string[];
+  /** Break ties between aliases of the same file without excluding other candidates. */
+  preferredRootUris?: readonly string[];
+}
+
 export async function requestProjectSourcePaths(
-  target: string | { projectUris: readonly string[]; fallbackRootUris: readonly string[] },
+  target: string | WorkspaceSourceLookup,
   sourcePaths: readonly string[],
   scope: ProjectSourceScope,
   token?: CancellationToken,
@@ -111,6 +118,7 @@ export async function requestProjectSourcePaths(
     JSON.stringify(sourcePaths),
     scope,
     ...(singleProject ? [] : [target.fallbackRootUris]),
+    ...(!singleProject && target.preferredRootUris?.length ? [target.preferredRootUris] : []),
     ...(token ? [token] : []),
   );
   const paths = decodeSingleResult(response, 'Invalid project source paths response.');

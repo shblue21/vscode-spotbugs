@@ -352,12 +352,14 @@ describe('analysisExecution', () => {
     target.options = {
       includeBaselineXml: false,
       includeAnalyzedClassNames: true,
+      includeAnalyzedSourcePaths: true,
     };
     let lookup: Parameters<AnalysisExecutorDeps['addFullPaths']>[1];
     const executor = createAnalysisExecutor({
       runSpotBugsAnalysis: async ({ payload }) => {
         assert.strictEqual('includeBaselineXml' in payload, false);
         assert.strictEqual(payload.includeAnalyzedClassNames, true);
+        assert.strictEqual(payload.includeAnalyzedSourcePaths, true);
         return JSON.stringify(sourcePackage);
       },
       addFullPaths: async (findings, context) => {
@@ -367,7 +369,16 @@ describe('analysisExecution', () => {
     });
 
     const outcome = await executor.run({ effort: 'default' }, target);
-    assert.deepStrictEqual(lookup, target.sourceLookup);
+    assert.deepStrictEqual(lookup, {
+      ...target.sourceLookup,
+      analyzedSources: {
+        paths: new Set(['demo/extra/Shift.java']),
+        unknownPackages: new Set(),
+        outputDepth: 2,
+      },
+    });
+    assert.strictEqual('analyzedSources' in target.sourceLookup, false);
+    assert.strictEqual('analyzedSources' in outcome, false);
     assert.deepStrictEqual(outcome.analyzedClassNames, new Set(['demo.extra.Shift']));
     assert.deepStrictEqual(outcome.reportSummary, {
       analyzedCodeSize: 4,

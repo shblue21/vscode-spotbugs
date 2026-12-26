@@ -11,13 +11,15 @@ import {
   classifyJavaSourcePath,
   inferProjectRootFromOutputPath,
   matchJavaSourceDirectory,
+  normalizeForSourceSet,
+  OUTPUT_PROJECT_ROOT_SUFFIXES,
   SOURCE_DIRECTORY_MARKERS,
   type JavaSourceSet,
 } from './javaSourcePaths';
-import { isPathInsideOrEqual, relativePath } from './pathIdentity';
+import { isPathInsideOrEqual, relativePath, samePath } from './pathIdentity';
 
-// The project root participates in ambiguity checks only.
-const SOURCE_LOOKUP_ROOTS = [...SOURCE_DIRECTORY_MARKERS, '/java', ''];
+// For source selections, the project root participates in ambiguity checks only.
+export const SOURCE_LOOKUP_ROOTS = [...SOURCE_DIRECTORY_MARKERS, '/java', ''];
 
 export function createSourceLookup(
   preferredResource: Uri,
@@ -35,17 +37,87 @@ export function createSourceLookup(
 export interface ResourceLookupPlan {
   projectLookup: ProjectLookupPolicy;
   sourceFolder?: SourceFolderLookup;
+  includeAnalyzedSourcePaths?: boolean;
 }
 
 export function planFolderLookup(
   folder: Uri,
-  selection: { kind: 'source'; outputPath: string },
+  selection: { kind: 'source'; outputPath: string } | { kind: 'bytecode'; workspaceFolder?: Uri },
 ): ResourceLookupPlan {
-  const fallback = createSourceFolderLookup(folder, selection.outputPath);
+  if (selection.kind === 'source') {
+    const fallback = createSourceFolderLookup(folder, selection.outputPath);
+    return {
+      projectLookup: { fallback },
+      sourceFolder: fallback === 'unavailable' ? undefined : fallback,
+    };
+  }
+
+  const { workspaceFolder } = selection;
+  if (
+    !workspaceFolder ||
+    workspaceFolder.scheme !== 'file' ||
+    !isPathInsideOrEqual(workspaceFolder.fsPath, folder.fsPath)
+  ) {
+    return { projectLookup: { fallback: 'unavailable' }, includeAnalyzedSourcePaths: false };
+  }
+
+  // Even a directory named "classes" may be a package inside a custom output.
   return {
-    projectLookup: { fallback },
-    sourceFolder: fallback === 'unavailable' ? undefined : fallback,
+    projectLookup: { fallback: { selected: folder, workspaceFolder } },
+    includeAnalyzedSourcePaths:
+      !samePath(folder.fsPath, workspaceFolder.fsPath) &&
+      !samePath(path.dirname(folder.fsPath), workspaceFolder.fsPath),
   };
+}
+
+export interface BytecodeLayout {
+  output: string;
+  start: string;
+  /** Standard outputs can be shared ('unknown'). Custom outputs have no source set. */
+  outputSet?: JavaSourceSet;
+}
+
+export function bytecodeLayout(
+  selected: string,
+  project: string,
+  depth: number | undefined,
+): BytecodeLayout | undefined {
+  if (!isPathInsideOrEqual(project, selected)) return undefined;
+  let output = selected;
+  for (let i = 0; i < (depth ?? 0); i++) {
+    if (samePath(output, project)) return undefined;
+    output = path.dirname(output);
+  }
+
+  // Only an unverified selection can still have package segments after a standard output.
+  const relative = '/' + normalizeForSourceSet(relativePath(project, output));
+  let start = samePath(output, project) ? project : path.dirname(output);
+  let outputSet: JavaSourceSet | undefined;
+  let first = relative.length;
+  for (const suffix of OUTPUT_PROJECT_ROOT_SUFFIXES) {
+    if (depth !== undefined && !relative.endsWith(suffix)) continue;
+    const index =
+      depth === undefined
+        ? (relative + '/').indexOf(suffix + '/')
+        : relative.length - suffix.length;
+    if (index < 0 || index >= first) continue;
+    first = index;
+    start = path.join(project, relative.slice(0, index));
+    outputSet = classifyJavaOutputPath(suffix);
+  }
+  return { output, start, outputSet };
+}
+
+export function bytecodeSourceRoots(
+  folder: string,
+  outputSet: JavaSourceSet = 'unknown',
+): SourceFolderLookup {
+  const roots = SOURCE_LOOKUP_ROOTS.map((marker) => ({
+    root: path.join(folder, marker),
+    // Additional source directories participate only in ambiguity checks.
+    canLink: marker !== '/java' && marker !== '/src/java' && isOutputCompatible(marker, outputSet),
+  }));
+  return { folder: Uri.file(folder), roots };
 }
 
 function createSourceFolderLookup(folder: Uri, output: string): SourceFolderLookup | 'unavailable' {

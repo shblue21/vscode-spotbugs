@@ -1,6 +1,10 @@
 import { AnalysisError, AnalysisStats, AnalysisWarning } from '../model/analysisProtocol';
 import { Bug } from '../model/bug';
-import type { DiagnosticMetadata } from '../model/analysisMetadata';
+import type {
+  AnalyzedSources,
+  DiagnosticMetadata,
+  SourceLookupMetadata,
+} from '../model/analysisMetadata';
 import type { AnalysisReportSummary } from '../model/analysisReport';
 import {
   decodeCommandResponseEnvelope,
@@ -13,7 +17,7 @@ interface ParseError {
   cause?: unknown;
 }
 
-interface ParsedSummary extends DiagnosticMetadata {
+interface ParsedSummary extends SourceLookupMetadata, DiagnosticMetadata {
   reportSummary?: AnalysisReportSummary;
 }
 
@@ -107,6 +111,7 @@ function decodeAnalysisSummary(value: unknown): ParsedSummary {
   return {
     reportSummary: Object.keys(metrics).length > 0 ? metrics : undefined,
     analyzedClassNames: normalizeAnalyzedClassNames(summary.analyzedClassNames),
+    analyzedSources: normalizeAnalyzedSources(summary),
   };
 }
 
@@ -118,6 +123,32 @@ function normalizeAnalyzedClassNames(names: unknown): ReadonlySet<string> | unde
     return undefined;
   }
   return new Set(names);
+}
+
+function isSourceSegment(segment: string): boolean {
+  return segment !== '' && segment !== '.' && segment !== '..' && !/[/\\:\p{Cc}]/u.test(segment);
+}
+
+function normalizeAnalyzedSources(summary: Record<string, unknown>): AnalyzedSources | undefined {
+  if (!Array.isArray(summary.analyzedSourcePaths)) return undefined;
+  const { analyzedSourcePaths: paths, unknownSourcePackages: packages = [] } = summary;
+  // Dropping one invalid entry could incorrectly allow a search in a parent project.
+  if (!paths.every((item) => typeof item === 'string' && item.split('/').every(isSourceSegment))) {
+    return undefined;
+  }
+  if (
+    !Array.isArray(packages) ||
+    !packages.every(
+      (name) => typeof name === 'string' && (name === '' || name.split('.').every(isSourceSegment)),
+    )
+  ) {
+    return undefined;
+  }
+  const sources: AnalyzedSources = { paths: new Set(paths), unknownPackages: new Set(packages) };
+  if (isNonNegativeInteger(summary.analyzedOutputDepth)) {
+    sources.outputDepth = summary.analyzedOutputDepth;
+  }
+  return sources;
 }
 
 function invalidResponse(): ParseResult {

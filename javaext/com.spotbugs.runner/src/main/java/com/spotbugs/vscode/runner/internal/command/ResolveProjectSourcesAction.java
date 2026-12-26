@@ -48,16 +48,24 @@ public final class ResolveProjectSourcesAction extends AbstractCommandAction {
         Set<String> paths = parsePaths(context.requireStringArg(1, "sourcePaths"));
         boolean runtimeOnly = isRuntimeOnly(context);
 
-        Path[] fallbackRoots = parseFallbackRoots(context, workspaceLookup && !runtimeOnly);
+        boolean allowFallback = workspaceLookup && !runtimeOnly;
+        List<Path> fallbackRoots = parseFallbackRoots(context, 3, allowFallback);
+        Set<Path> preferredRoots = Set.of();
+        if (context.hasArg(4)) {
+            preferredRoots = Set.copyOf(parseFallbackRoots(context, 4, allowFallback && uris.isEmpty()));
+            if (!fallbackRoots.containsAll(preferredRoots)) {
+                throw new CommandActionException("INVALID_ARGUMENT", "Unknown preferred fallback root");
+            }
+        }
         Map<String, String> resolved = new LinkedHashMap<>();
         if (paths.isEmpty()) return CommandResponse.success(List.of(resolved), null);
 
         // Workspace lookups may include unmanaged folders even when test sources are allowed.
         boolean allowLinkedFolder = workspaceLookup || runtimeOnly;
-        List<ProjectSources> projects = loadProjectSources(uris, allowLinkedFolder, fallbackRoots.length > 0, context);
+        List<ProjectSources> projects = loadProjectSources(uris, allowLinkedFolder, !fallbackRoots.isEmpty(), context);
         for (String path : paths) {
             context.checkCanceled(cancellationErrorCode());
-            Path match = findUniqueSource(projects, path, runtimeOnly, context, fallbackRoots);
+            Path match = findUniqueSource(projects, path, runtimeOnly, context, fallbackRoots, preferredRoots);
             if (match != null) resolved.put(path, match.toString());
         }
         return CommandResponse.success(List.of(resolved), null);
@@ -75,9 +83,10 @@ public final class ResolveProjectSourcesAction extends AbstractCommandAction {
         return uris;
     }
 
-    private static Path[] parseFallbackRoots(ActionContext context, boolean allowed) throws CommandActionException {
-        if (!context.hasArg(3)) return new Path[0];
-        Object value = context.get(3);
+    private static List<Path> parseFallbackRoots(ActionContext context, int index, boolean allowed)
+            throws CommandActionException {
+        if (!context.hasArg(index)) return List.of();
+        Object value = context.get(index);
         if (!allowed || !(value instanceof List<?>)) {
             throw new CommandActionException("INVALID_ARGUMENT", "Expected workspace fallback folders");
         }
@@ -89,7 +98,7 @@ public final class ResolveProjectSourcesAction extends AbstractCommandAction {
                 if (!"file".equalsIgnoreCase(uri.getScheme())) throw new IllegalArgumentException();
                 roots.add(Path.of(uri).normalize());
             }
-            return roots.toArray(Path[]::new);
+            return roots;
         } catch (IllegalArgumentException error) {
             throw new CommandActionException("INVALID_ARGUMENT", "Expected file URIs for fallback folders");
         }
@@ -146,6 +155,12 @@ public final class ResolveProjectSourcesAction extends AbstractCommandAction {
     Path findUniqueSource(List<ProjectSources> projects, String path, boolean runtimeOnly, ActionContext context,
             Path... fallbackRoots)
             throws CommandActionException, IOException {
+        return findUniqueSource(projects, path, runtimeOnly, context, List.of(fallbackRoots), Set.of());
+    }
+
+    private Path findUniqueSource(List<ProjectSources> projects, String path, boolean runtimeOnly,
+            ActionContext context, List<Path> fallbackRoots, Set<Path> preferredRoots)
+            throws CommandActionException, IOException {
         Path match = null;
         boolean hasRuntimeSource = false;
         for (ProjectSources sources : projects) {
@@ -175,14 +190,17 @@ public final class ResolveProjectSourcesAction extends AbstractCommandAction {
         if (match != null) return match;
 
         // Only a JDT miss reaches here. Never retry an ambiguous or out-of-bounds match.
+        Path preferredMatch = null;
         for (Path root : fallbackRoots) {
             context.checkCanceled(cancellationErrorCode());
             Path candidate = root.resolve(path);
             if (!Files.isRegularFile(candidate) || insideProject(root, candidate, projects)) continue;
             if (match != null && !Files.isSameFile(match, candidate)) return null;
             match = candidate;
+            // Prefer a linkable alias only after every candidate has passed the identity check.
+            if (preferredRoots.contains(root)) preferredMatch = candidate;
         }
-        return match;
+        return preferredMatch != null ? preferredMatch : match;
     }
 
     private static boolean insideProject(Path fallbackRoot, Path candidate, List<ProjectSources> projects)

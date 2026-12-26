@@ -214,6 +214,58 @@ describe('spotbugsParser', () => {
     }
   });
 
+  it('keeps source lookup metadata separate from report metrics and rejects unsafe paths', () => {
+    const parse = (
+      analyzedSourcePaths: unknown,
+      unknownSourcePackages?: unknown,
+      analyzedOutputDepth?: unknown,
+    ) => {
+      const reportSummary = {
+        analyzedClassCount: 3,
+        analyzedSourcePaths,
+        unknownSourcePackages,
+        analyzedOutputDepth,
+      };
+      const result = parseAnalysisResponse(
+        JSON.stringify({ results: [{ type: 'NP' }], reportSummary }),
+      );
+      assert.ok(result.ok);
+      assert.deepStrictEqual(result.value.reportSummary, { analyzedClassCount: 3 });
+      assert.strictEqual(result.value.bugs.length, 1);
+      return result.value.analyzedSources;
+    };
+    assert.deepStrictEqual(parse(['demo/Definitions.java']), {
+      paths: new Set(['demo/Definitions.java']),
+      unknownPackages: new Set(),
+    });
+    assert.deepStrictEqual(parse([], ['', 'demo.extra']), {
+      paths: new Set(),
+      unknownPackages: new Set(['', 'demo.extra']),
+    });
+    for (const depth of [0, 2]) {
+      assert.strictEqual(parse(['demo/extra/Good.java'], [], depth)?.outputDepth, depth);
+    }
+    for (const depth of [null, '2', -1, 0.5, Number.MAX_SAFE_INTEGER + 1]) {
+      assert.deepStrictEqual(parse(['Good.java'], [], depth), parse(['Good.java']));
+    }
+    for (const invalid of [
+      null,
+      '',
+      '../Bad.java',
+      '/Bad.java',
+      'C:/Bad.java',
+      'a\\Bad.java',
+      'a//Bad.java',
+    ]) {
+      assert.strictEqual(parse(['Good.java', invalid]), undefined);
+    }
+    for (const invalid of [null, 'demo', ['a..b'], ['demo/other'], [1]]) {
+      assert.strictEqual(parse(['Good.java'], invalid), undefined);
+    }
+    assert.strictEqual(parse(undefined, ['demo']), undefined);
+    assert.strictEqual(parse(undefined, [], 0), undefined);
+  });
+
   it('ignores malformed stats values without rejecting the envelope', () => {
     const samples = [
       JSON.stringify({
