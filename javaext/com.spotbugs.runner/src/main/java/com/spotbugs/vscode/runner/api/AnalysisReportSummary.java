@@ -10,6 +10,7 @@ public final class AnalysisReportSummary {
     private final List<String> analyzedClassNames;
     private final List<String> analyzedSourcePaths;
     private final List<String> unknownSourcePackages;
+    private final Integer analyzedOutputDepth;
 
     public AnalysisReportSummary(int analyzedCodeSize, int analyzedClassCount, int analyzedPackageCount) {
         this(analyzedCodeSize, analyzedClassCount, analyzedPackageCount, null);
@@ -23,6 +24,13 @@ public final class AnalysisReportSummary {
     public AnalysisReportSummary(int analyzedCodeSize, int analyzedClassCount, int analyzedPackageCount,
             List<String> analyzedClassNames, Collection<String> analyzedSourcePaths,
             Collection<String> unknownSourcePackages) {
+        this(analyzedCodeSize, analyzedClassCount, analyzedPackageCount, analyzedClassNames,
+                analyzedSourcePaths, unknownSourcePackages, null);
+    }
+
+    private AnalysisReportSummary(int analyzedCodeSize, int analyzedClassCount, int analyzedPackageCount,
+            List<String> analyzedClassNames, Collection<String> analyzedSourcePaths,
+            Collection<String> unknownSourcePackages, Integer analyzedOutputDepth) {
         this.analyzedCodeSize = analyzedCodeSize;
         this.analyzedClassCount = analyzedClassCount;
         this.analyzedPackageCount = analyzedPackageCount;
@@ -30,6 +38,12 @@ public final class AnalysisReportSummary {
         this.analyzedSourcePaths = analyzedSourcePaths == null ? null : List.copyOf(analyzedSourcePaths);
         this.unknownSourcePackages = unknownSourcePackages == null || unknownSourcePackages.isEmpty()
                 ? null : List.copyOf(unknownSourcePackages);
+        this.analyzedOutputDepth = analyzedOutputDepth;
+    }
+
+    public AnalysisReportSummary withAnalyzedOutputDepth(int depth) {
+        return new AnalysisReportSummary(analyzedCodeSize, analyzedClassCount, analyzedPackageCount,
+                analyzedClassNames, analyzedSourcePaths, unknownSourcePackages, depth);
     }
 
     public int getAnalyzedCodeSize() {
@@ -63,5 +77,10 @@ public final class AnalysisReportSummary {
      */
     public List<String> getUnknownSourcePackages() {
         return unknownSourcePackages;
+    }
+
+    /** Package levels from the verified output root to the selection, or null if unverified. */
+    public Integer getAnalyzedOutputDepth() {
+        return analyzedOutputDepth;
     }
 }

@@ -2,10 +2,13 @@ package com.spotbugs.vscode.runner.internal;
 
 import java.io.IOException;
 import java.io.StringWriter;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.CancellationException;
@@ -48,10 +51,18 @@ public class SpotBugsExecutor {
 
     public SpotBugsAnalysisResult execute(PreparedAnalysisInput input, AnalysisExecutionOptions options,
             IProgressMonitor monitor, boolean includeBaselineXml) throws IOException, InterruptedException {
+        return execute(input, options, monitor, includeBaselineXml, null);
+    }
+
+    SpotBugsAnalysisResult execute(PreparedAnalysisInput input, AnalysisExecutionOptions options,
+            IProgressMonitor monitor, boolean includeBaselineXml, String selectedPath)
+            throws IOException, InterruptedException {
+        SpotBugsAnalysisResult result;
+        List<CommandWarning> warnings;
+        Map<String, String> classFilesByResource;
         synchronized (SpotBugsRuntime.LOCK) {
             checkCanceled(monitor);
             SpotBugsRuntime.LoadedPlugins loadedPlugins = null;
-            SpotBugsAnalysisResult result;
             try (FindBugs2 findBugs = engineFactory.get()) {
                 // FindBugs2.close owns the attached Project, including exceptional exits.
                 Project project = new Project();
@@ -59,7 +70,8 @@ public class SpotBugsExecutor {
                 for (String target : input.getTargets()) project.addFile(target);
                 project.addSourceDirs(input.getSourceLookupPaths());
                 for (String path : input.getAuxClasspaths()) project.addAuxClasspathEntry(path);
-                DeferredSarifBugReporter reporter = new DeferredSarifBugReporter(project);
+                DeferredSarifBugReporter reporter = new DeferredSarifBugReporter(project,
+                        selectedPath != null && options.isIncludeAnalyzedSourcePaths());
                 reporter.setPriorityThreshold(options.getConfidenceThreshold());
                 reporter.setRankThreshold(options.getRankThreshold());
                 findBugs.setBugReporter(reporter);
@@ -71,15 +83,79 @@ public class SpotBugsExecutor {
                 findBugs.setUserPreferences(preferences);
                 result = runAndCollect(findBugs, reporter, options, monitor,
                         includeBaselineXml, input.hasMissingSourceOutputs());
+                classFilesByResource = reporter.getClassFilesByResource();
             } catch (IOException | InterruptedException | RuntimeException | Error failure) {
                 if (loadedPlugins != null) loadedPlugins.closeAfterFailure(failure);
                 throw failure;
             }
             // Reports are detached before the engine closes; plugin classes remain loaded until then.
-            List<CommandWarning> warnings = loadedPlugins.closeAfterSuccess();
+            warnings = loadedPlugins.closeAfterSuccess();
             warnings.addAll(result.getWarnings());
-            return new SpotBugsAnalysisResult(result.getBugs(), warnings, result.getReportSummary(),
-                    result.getNativeSarif(), result.getBaselineXml(), result.getMissingClasses());
+        }
+
+        // Resolve filesystem aliases only after the engine and plugins release the runtime lock.
+        AnalysisReportSummary summary = result.getReportSummary();
+        if (!classFilesByResource.isEmpty()) {
+            Integer depth = verifiedOutputDepth(selectedPath, input.getTargets(), classFilesByResource, monitor);
+            checkCanceled(monitor);
+            if (depth != null) summary = summary.withAnalyzedOutputDepth(depth);
+        }
+        return new SpotBugsAnalysisResult(result.getBugs(), warnings, summary,
+                result.getNativeSarif(), result.getBaselineXml(), result.getMissingClasses());
+    }
+
+    private static Integer verifiedOutputDepth(String selectedPath, List<String> targets,
+            Map<String, String> classFilesByResource, IProgressMonitor monitor) {
+        try {
+            Path physicalRoot = null;
+            Set<Path> unmatchedResources = new HashSet<>();
+            for (var entry : classFilesByResource.entrySet()) {
+                checkCanceled(monitor);
+                Path resourcePath = Path.of(entry.getKey());
+                Path classFile = Path.of(entry.getValue());
+                int rootNameCount = classFile.getNameCount() - resourcePath.getNameCount();
+                if (!classFile.isAbsolute() || resourcePath.isAbsolute()
+                        || rootNameCount <= 0 || !classFile.endsWith(resourcePath)) {
+                    return null;
+                }
+                Path outputRoot = classFile.getRoot().resolve(classFile.subpath(0, rootNameCount));
+                if (physicalRoot != null && !physicalRoot.equals(outputRoot)) return null;
+                physicalRoot = outputRoot;
+                unmatchedResources.add(resourcePath);
+            }
+
+            checkCanceled(monitor);
+            Path selection = Path.of(selectedPath).toAbsolutePath().normalize();
+            Path realSelection = selection.toRealPath();
+            if (!realSelection.startsWith(physicalRoot)) return null;
+            int depth = realSelection.getNameCount() - physicalRoot.getNameCount();
+            if (depth >= selection.getNameCount()) return null;
+
+            // A link may replace the entire output, but must preserve the package path below it.
+            Path logicalRoot = selection;
+            for (int i = 0; i < depth; i++) logicalRoot = logicalRoot.getParent();
+            if (depth > 0) {
+                if (!logicalRoot.relativize(selection).equals(physicalRoot.relativize(realSelection))) {
+                    return null;
+                }
+                checkCanceled(monitor);
+                if (!logicalRoot.equals(physicalRoot) && !logicalRoot.toRealPath().equals(physicalRoot)) {
+                    return null;
+                }
+            }
+
+            // SpotBugs skips the root module descriptor. Every other target must match exactly once.
+            Path moduleDescriptor = logicalRoot.resolve("module-info.class");
+            for (String target : targets) {
+                checkCanceled(monitor);
+                Path targetPath = Path.of(target).normalize();
+                if (!targetPath.startsWith(selection) || targetPath.equals(selection)) return null;
+                if (targetPath.equals(moduleDescriptor)) continue;
+                if (!unmatchedResources.remove(logicalRoot.relativize(targetPath))) return null;
+            }
+            return unmatchedResources.isEmpty() ? depth : null;
+        } catch (IOException | IllegalArgumentException | SecurityException ignored) {
+            return null;
         }
     }
 
