@@ -1,4 +1,18 @@
 # Changelog
+## [0.17.0](https://github.com/shblue21/vscode-spotbugs/compare/v0.16.0...v0.17.0) (2026-12-26)
+
+
+### Features
+
+* **runner:** report analyzed source metadata and verified bytecode output depth ([#286](https://github.com/shblue21/vscode-spotbugs/issues/286)) ([962497f](https://github.com/shblue21/vscode-spotbugs/commit/962497f2f40b805113241cabeff2833ad160bda0))
+
+
+### Bug Fixes
+
+* limit Java source lookup to the roots selected for analysis ([#279](https://github.com/shblue21/vscode-spotbugs/issues/279)) ([0140f50](https://github.com/shblue21/vscode-spotbugs/commit/0140f5089d40259b23109c38fe8ae450615a622a))
+* reconcile source folder diagnostics across directory aliases ([#284](https://github.com/shblue21/vscode-spotbugs/issues/284)) ([b4f45e6](https://github.com/shblue21/vscode-spotbugs/commit/b4f45e69e2901668ab89ec8dfcafef0a44bd4cb8))
+* scope source lookup for unregistered Java folders ([#282](https://github.com/shblue21/vscode-spotbugs/issues/282)) ([7147c56](https://github.com/shblue21/vscode-spotbugs/commit/7147c5648fcf35ec5e980870bcd5bbbf467f6030)), refs [#202](https://github.com/shblue21/vscode-spotbugs/issues/202)
+
 ## [0.16.0](https://github.com/shblue21/vscode-spotbugs/compare/v0.15.2...v0.16.0) (2026-12-23)
 
 
