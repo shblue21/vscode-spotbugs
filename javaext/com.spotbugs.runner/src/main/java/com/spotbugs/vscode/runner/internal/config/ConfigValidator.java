@@ -95,7 +95,8 @@ public class ConfigValidator {
         AnalysisExecutionOptions executionOptions = new AnalysisExecutionOptions(
                 effort, priorityThreshold, confidenceThreshold, includeFilterPaths,
                 excludeFilterPaths, excludeBaselineBugsPaths, plugins, detectors,
-                Boolean.TRUE.equals(schema.getIncludeAnalyzedClassNames()));
+                Boolean.TRUE.equals(schema.getIncludeAnalyzedClassNames()),
+                Boolean.TRUE.equals(schema.getIncludeAnalyzedSourcePaths()));
 
         AnalysisConfig cfg = AnalysisConfig
             .newBuilder()

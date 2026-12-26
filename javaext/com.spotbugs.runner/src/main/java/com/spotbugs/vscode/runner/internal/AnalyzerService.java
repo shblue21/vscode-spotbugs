@@ -42,8 +42,10 @@ public class AnalyzerService {
             return SpotBugsAnalysisResult.empty();
         }
         checkCanceled(monitor);
+        String selectedPath = selectedInputs.length == 1 && selectedInputs[0].kind == AnalysisInput.Kind.SOURCE
+                ? selectedInputs[0].path : null;
         SpotBugsAnalysisResult result = new SpotBugsExecutor().execute(
-                prepared, config.getExecutionOptions(), monitor, includeBaselineXml);
+                prepared, config.getExecutionOptions(), monitor, includeBaselineXml, selectedPath);
         checkCanceled(monitor);
         List<BugInfo> bugs = result.getBugs();
         applyFullPaths(bugs, monitor, selectedInputs, prepared);

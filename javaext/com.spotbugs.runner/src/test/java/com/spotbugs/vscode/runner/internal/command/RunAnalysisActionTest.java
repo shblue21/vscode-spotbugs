@@ -4,11 +4,16 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertTrue;
+import static org.junit.Assume.assumeNoException;
 
-import java.io.File;
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.Collections;
 import java.util.Locale;
 import java.util.concurrent.atomic.AtomicInteger;
+
+import javax.tools.ToolProvider;
 
 import org.eclipse.core.runtime.IProgressMonitor;
 import org.eclipse.core.runtime.NullProgressMonitor;
@@ -21,6 +26,7 @@ import org.junit.runners.Parameterized;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
+import com.google.gson.JsonPrimitive;
 import com.spotbugs.vscode.runner.api.AnalysisReportSummary;
 import com.spotbugs.vscode.runner.api.BugInfo;
 import com.spotbugs.vscode.runner.api.CommandWarning;
@@ -32,6 +38,9 @@ import com.spotbugs.vscode.runner.internal.fixtures.NegativeShiftFixture;
 
 @RunWith(Parameterized.class)
 public class RunAnalysisActionTest {
+
+    private static final String FIXTURE_SOURCE_PATH =
+            NegativeShiftFixture.class.getName().replace('.', '/') + ".java";
 
     @Rule
     public TemporaryFolder temporary = new TemporaryFolder();
@@ -138,19 +147,121 @@ public class RunAnalysisActionTest {
 
     @Test
     public void reportsAnalyzedClassNamesWithoutRequestingBaselineXml() throws Exception {
-        var fixture = NegativeShiftFixture.class.getResource("NegativeShiftFixture.class");
-        assertNotNull(fixture);
-        String path = new File(fixture.toURI()).getAbsolutePath();
+        Path output = temporary.newFolder("classes").toPath();
+        copyFixture(output);
+        String path = output.toString();
         JsonObject request = validRequest(path);
+        request.addProperty("priorityThreshold", 20);
         request.addProperty("includeAnalyzedClassNames", true);
         JsonObject response = execute(new RunAnalysisAction(command), path, request.toString());
 
         assertEquals(0, response.getAsJsonArray("errors").size());
+        assertEquals(1, response.getAsJsonArray("results").size());
         assertFalse(response.has("baselineXml"));
-        JsonArray names = response.getAsJsonObject("reportSummary").getAsJsonArray("analyzedClassNames");
-        assertNotNull(names);
-        assertEquals(1, names.size());
-        assertEquals(NegativeShiftFixture.class.getName(), names.get(0).getAsString());
+        JsonObject summary = response.getAsJsonObject("reportSummary");
+        assertFalse(summary.has("analyzedSourcePaths"));
+        assertFalse(summary.has("unknownSourcePackages"));
+        assertFalse(summary.has("analyzedOutputDepth"));
+        assertStringArray(summary, "analyzedClassNames", NegativeShiftFixture.class.getName());
+    }
+
+    @Test
+    public void reportsKnownSourcePathsWithoutRequestingBaselineXml() throws Exception {
+        String path = fixtureClassFile().toString();
+        JsonObject request = validRequest(path);
+        request.addProperty("priorityThreshold", 20);
+        request.addProperty("includeAnalyzedSourcePaths", true);
+        JsonObject response = execute(new RunAnalysisAction(command), path, request.toString());
+
+        assertFalse(response.has("baselineXml"));
+        JsonObject summary = response.getAsJsonObject("reportSummary");
+        assertStringArray(summary, "analyzedSourcePaths", FIXTURE_SOURCE_PATH);
+        assertFalse(summary.has("unknownSourcePackages"));
+        assertFalse(summary.has("analyzedOutputDepth"));
+    }
+
+    @Test
+    public void reportsEmptySourcePathsWhenAllSourceFilesAreUnknown() throws Exception {
+        Path output = compileWithoutDebugInfo(
+                "package demo.extra; class Shift { public int shift(int value) { return value << -1; } }");
+        JsonObject summary = analyzeFolder(output);
+        assertStringArray(summary, "analyzedSourcePaths");
+        assertStringArray(summary, "unknownSourcePackages", "demo.extra");
+        assertSourceOnlyOutputDepth(summary, 0);
+    }
+
+    @Test
+    public void outputDepthRequiresOneConsistentClassLayout() throws Exception {
+        Path output = temporary.newFolder("classes").toPath();
+        copyFixture(output);
+        assertSourceOnlyOutputDepth(analyzeFolder(output.resolve("com/spotbugs")), 2);
+
+        copyFixture(output.resolve("other"));
+        assertFalse(analyzeFolder(output).has("analyzedOutputDepth"));
+    }
+
+    @Test
+    public void outputDepthIgnoresOnlyTheRootModuleDescriptor() throws Exception {
+        Path output = temporary.newFolder("classes").toPath();
+        Path source = temporary.newFile("module-info.java").toPath();
+        Files.writeString(source, "module example {}");
+        assertEquals(0, ToolProvider.getSystemJavaCompiler().run(null, null, null,
+                "-proc:none", "-d", output.toString(), source.toString()));
+        copyFixture(output);
+        assertSourceOnlyOutputDepth(analyzeFolder(output), 0);
+
+        Path nested = Files.createDirectory(output.resolve("nested"));
+        Files.move(output.resolve("module-info.class"), nested.resolve("module-info.class"));
+        assertFalse(analyzeFolder(output).has("analyzedOutputDepth"));
+    }
+
+    @Test
+    public void outputAliasMustPreserveThePackagePathAndOutputRoot() throws Exception {
+        Path output = temporary.newFolder("output").toPath().toRealPath();
+        copyFixture(output);
+        Path alias = output.resolveSibling("alias");
+        Path shortened = output.resolveSibling("shortened");
+        Path other = compileWithoutDebugInfo("package demo; class Other {}").toRealPath();
+        try {
+            Files.createSymbolicLink(alias, output);
+            Files.createSymbolicLink(shortened, output.resolve("com"));
+            Files.createSymbolicLink(other.resolve("com"), output.resolve("com"));
+            Files.createSymbolicLink(output.resolve("demo"), other.resolve("demo"));
+        } catch (IOException | UnsupportedOperationException e) {
+            assumeNoException(e);
+        }
+        assertSourceOnlyOutputDepth(analyzeFolder(alias.resolve("com")), 1);
+        assertFalse(analyzeFolder(shortened.resolve("spotbugs")).has("analyzedOutputDepth"));
+        assertFalse(analyzeFolder(other.resolve("com/spotbugs")).has("analyzedOutputDepth"));
+
+        // Both selections expose the same classes, regardless of which physical root is visited first.
+        if (inputKind == AnalysisInput.Kind.SOURCE) {
+            assertFalse(analyzeFolder(output).has("analyzedOutputDepth"));
+            assertFalse(analyzeFolder(other).has("analyzedOutputDepth"));
+        }
+    }
+
+    @Test
+    public void missingDebugInfoPreservesKnownSourcesAndCompleteReports() throws Exception {
+        Path output = compileWithoutDebugInfo("package demo.extra; class Secondary {} class Other {}");
+
+        JsonObject request = validRequest(fixtureClassFile().toString(), output.toString());
+        request.addProperty("priorityThreshold", 20);
+        request.addProperty("includeAnalyzedSourcePaths", true);
+        request.addProperty("includeBaselineXml", true);
+        JsonObject response = execute(new RunAnalysisAction(command), output.toString(), request.toString());
+
+        assertEquals(0, response.getAsJsonArray("errors").size());
+        assertEquals(1, response.getAsJsonArray("results").size());
+        assertFalse(response.has("warnings"));
+        JsonObject summary = response.getAsJsonObject("reportSummary");
+        assertFalse(summary.has("analyzedClassNames"));
+        assertFalse(summary.has("analyzedOutputDepth"));
+        assertEquals(3, summary.get("analyzedClassCount").getAsInt());
+        assertStringArray(summary, "analyzedSourcePaths", FIXTURE_SOURCE_PATH);
+        assertStringArray(summary, "unknownSourcePackages", "demo.extra");
+        assertTrue(response.get("nativeSarif").getAsString().contains("ICAST_BAD_SHIFT_AMOUNT"));
+        assertTrue(response.get("baselineXml").getAsString().contains("ICAST_BAD_SHIFT_AMOUNT"));
     }
 
     @Test
@@ -381,6 +492,54 @@ public class RunAnalysisActionTest {
         assertEquals(0, response.getAsJsonArray("errors").size());
         assertEquals(1, executions.get());
         assertEquals("/workspace", response.getAsJsonObject("stats").get("target").getAsString());
+    }
+
+    private static Path fixtureClassFile() throws Exception {
+        var fixture = NegativeShiftFixture.class.getResource("NegativeShiftFixture.class");
+        assertNotNull(fixture);
+        return Path.of(fixture.toURI());
+    }
+
+    private static void copyFixture(Path output) throws Exception {
+        Path file = output.resolve(NegativeShiftFixture.class.getName().replace('.', '/') + ".class");
+        Files.createDirectories(file.getParent());
+        Files.copy(fixtureClassFile(), file);
+    }
+
+    private Path compileWithoutDebugInfo(String sourceText) throws Exception {
+        Path output = temporary.newFolder("classes").toPath();
+        Path source = temporary.newFile("Definitions.java").toPath();
+        Files.writeString(source, sourceText);
+        assertEquals(0, ToolProvider.getSystemJavaCompiler().run(null, null, null,
+                "-proc:none", "-g:none", "-d", output.toString(), source.toString()));
+        return output;
+    }
+
+    private JsonObject analyzeFolder(Path selection) {
+        String path = selection.toString();
+        JsonObject request = validRequest(path);
+        request.addProperty("priorityThreshold", 20);
+        request.addProperty("includeAnalyzedSourcePaths", true);
+        JsonObject response = execute(new RunAnalysisAction(command), path, request.toString());
+        assertEquals(0, response.getAsJsonArray("errors").size());
+        assertEquals(1, response.getAsJsonArray("results").size());
+        return response.getAsJsonObject("reportSummary");
+    }
+
+    private void assertSourceOnlyOutputDepth(JsonObject summary, int depth) {
+        if (inputKind == AnalysisInput.Kind.SOURCE) {
+            assertEquals(new JsonPrimitive(depth), summary.get("analyzedOutputDepth"));
+        } else {
+            assertFalse(summary.has("analyzedOutputDepth"));
+        }
+    }
+
+    private static void assertStringArray(JsonObject object, String name, String... values) {
+        JsonArray expected = new JsonArray();
+        for (String value : values) {
+            expected.add(value);
+        }
+        assertEquals(name, expected, object.get(name));
     }
 
     private String kindName() {
