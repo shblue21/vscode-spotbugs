@@ -1,4 +1,5 @@
 import * as assert from 'assert';
+import * as path from 'path';
 import type { Uri } from 'vscode';
 import type { FilterConfigurationDeps } from '../commands/filterFiles';
 import type { FilterKind } from '../model/filterFiles';
@@ -74,6 +75,7 @@ describe('filterTreeDataProvider', () => {
       include: ['filters/include.xml'],
       exclude: ['/workspace/filters/exclude.xml'],
       baseline: [],
+      projectBaseline: [],
     });
     const groups = await provider.getChildren();
 
@@ -102,6 +104,41 @@ describe('filterTreeDataProvider', () => {
         'filters/include.xml',
       ],
     );
+  });
+
+  it('removes only the project registration, even after a workspace folder is removed', async () => {
+    const a = path.resolve('/a/baseline.xml');
+    const b = path.resolve('/b/baseline.xml');
+    const provider = new filterTreeModule.FilterTreeDataProvider({
+      include: [],
+      exclude: [],
+      baseline: [a],
+      projectBaseline: [a, b],
+    });
+    const group = provider.getChildren()[3];
+    assert.deepStrictEqual(
+      [group.label, group.description, group.contextValue],
+      ['Project baselines', '2', undefined],
+    );
+    const [row] = provider.getChildren(group);
+    assert.deepStrictEqual([row.filterPath, row.contextValue], [a, 'spotbugs.filter.file']);
+    const writes: unknown[] = [];
+    let registrations = [a, b, 'baseline.xml'];
+    vscode.workspace.workspaceFolders = [{ name: 'a', uri: vscode.Uri.file(path.dirname(a)) }];
+    vscode.workspace.getConfiguration = () =>
+      ({
+        inspect: () => ({ workspaceValue: registrations, globalValue: [a] }),
+        update: async (key: string, paths: string[], target: boolean) => {
+          await Promise.resolve();
+          registrations = paths;
+          writes.push([key, paths, target]);
+        },
+      }) as never;
+    const manual = deps(state([], []), uris(a), []);
+    manual.selectFilterFiles = () => assert.fail('Project baselines are created from results');
+    await addFilterFiles(group, manual);
+    await Promise.all([removeFilterFile(row), removeFilterFile(row)]);
+    assert.deepStrictEqual(writes, [['filters.projectBaselinePaths', [b, 'baseline.xml'], false]]);
   });
 });
 

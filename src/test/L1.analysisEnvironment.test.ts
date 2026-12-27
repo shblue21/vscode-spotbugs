@@ -177,7 +177,10 @@ describe('Inspect Analysis Environment', () => {
     vscode.commands.executeCommand = async (_, command) =>
       command === JavaLanguageServerCommands.GET_ALL_JAVA_PROJECTS ? ['file:///app'] : undefined;
     const inspector = createAnalysisEnvironmentInspector({
-      getAnalysisSettings: () => ({ effort: 'default', includeFilterPaths: ['/app/include.xml'] }),
+      getAnalysisSettings: (_, kind) => {
+        assert.strictEqual(kind, 'project');
+        return { effort: 'default', includeFilterPaths: ['/app/include.xml'] };
+      },
     });
     const published: string[] = [];
     inspector.onDidChange((uri) => published.push(uri.toString()));

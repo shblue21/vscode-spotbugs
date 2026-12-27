@@ -79,7 +79,7 @@ export function createAnalysisEnvironmentInspector(config: Pick<Config, 'getAnal
         token,
       );
       if (!project || !isCurrent()) return;
-      const settings = config.getAnalysisSettings(project);
+      const settings = config.getAnalysisSettings(project, 'project');
       const targetResult = await resolveProjectAnalysisTargetDetailed(project, project, token);
       if (!isCurrent()) return;
       const fileIssues = await inspectConfiguredFiles(settings);

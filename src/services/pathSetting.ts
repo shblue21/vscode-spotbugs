@@ -1,7 +1,7 @@
 import * as path from 'path';
 import { absolutePathKey } from '../workspace/pathIdentity';
-import { workspace } from 'vscode';
-import { SETTINGS_SECTION } from '../constants/settings';
+import { l10n, workspace } from 'vscode';
+import { SETTINGS_SECTION, settingKeys } from '../constants/settings';
 
 export interface PathSettingState {
   target: 'global' | 'workspace';
@@ -15,6 +15,42 @@ export function readPathSetting(settingKey: string): PathSettingState {
     inspected,
     workspace.workspaceFolders?.map((folder) => folder.uri.fsPath) ?? [],
   );
+}
+
+function isProjectBaseline(value: unknown): value is string {
+  return typeof value === 'string' && path.isAbsolute(value.trim()) && /\.xml$/i.test(value.trim());
+}
+
+export function readProjectBaselinePaths(): string[] {
+  const value = workspace
+    .getConfiguration(SETTINGS_SECTION)
+    .inspect<unknown>(settingKeys.filtersProjectBaselinePaths)?.workspaceValue;
+  return normalizedStringArray(value).filter(isProjectBaseline);
+}
+
+// Creation and removal both update the same workspace array.
+let baselineWrites: Promise<unknown> = Promise.resolve();
+
+export function updateProjectBaselines(
+  change: (state: PathSettingState) => string[] | undefined,
+): Promise<boolean> {
+  const operation = baselineWrites.then(async () => {
+    const config = workspace.getConfiguration(SETTINGS_SECTION);
+    const key = settingKeys.filtersProjectBaselinePaths;
+    const value = config.inspect<unknown>(key)?.workspaceValue;
+    if (value !== undefined && !Array.isArray(value)) {
+      throw new Error(l10n.t('Expected an array in spotbugs.filters.projectBaselinePaths.'));
+    }
+    // Project paths are always absolute, even if only one folder remains open.
+    const paths = normalizedStringArray(value).filter(isProjectBaseline);
+    const next = change({ target: 'workspace', workspaceRoots: [], paths });
+    if (!next) return false;
+    const invalid = (value ?? []).filter((entry) => !isProjectBaseline(entry));
+    await config.update(key, [...next, ...invalid], false);
+    return true;
+  });
+  baselineWrites = operation.catch(() => undefined);
+  return operation;
 }
 
 export function createPathSettingState(

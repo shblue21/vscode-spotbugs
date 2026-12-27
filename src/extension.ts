@@ -337,5 +337,6 @@ function filterPaths(config: Config): FilterPaths {
     include: config.includeFilterPaths ?? [],
     exclude: config.excludeFilterPaths ?? [],
     baseline: config.excludeBaselineBugsPaths ?? [],
+    projectBaseline: config.projectBaselinePaths,
   };
 }

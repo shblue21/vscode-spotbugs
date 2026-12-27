@@ -94,6 +94,8 @@
   "Include": "Include",
   "Exclude": "Exclude",
   "Baseline bugs": "Baseline bugs",
+  "Project baselines": "Project baselines",
+  "Expected an array in spotbugs.filters.projectBaselinePaths.": "Expected an array in spotbugs.filters.projectBaselinePaths.",
   "No Java file selected for SpotBugs analysis.": "No Java file selected for SpotBugs analysis.",
   "SpotBugs: Analyzing workspace": "SpotBugs: Analyzing workspace",
   "Package": "Package",

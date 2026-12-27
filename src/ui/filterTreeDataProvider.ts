@@ -10,12 +10,12 @@ import {
   TreeItemCollapsibleState,
 } from 'vscode';
 import * as path from 'path';
-import type { FilterFileCommandTarget, FilterKind, FilterPaths } from '../model/filterFiles';
+import type { FilterFileCommandTarget, FilterGroup, FilterPaths } from '../model/filterFiles';
 import { FILTER_KINDS } from '../model/filterFiles';
 
 class FilterTreeItem extends TreeItem implements FilterFileCommandTarget {
   constructor(
-    public readonly filterKind: FilterKind,
+    public readonly filterKind: FilterGroup,
     public readonly filterPath?: string,
     count = 0,
   ) {
@@ -26,7 +26,7 @@ class FilterTreeItem extends TreeItem implements FilterFileCommandTarget {
     );
     if (isGroup) {
       this.description = String(count);
-      this.contextValue = 'spotbugs.filter.group';
+      if (filterKind !== 'projectBaseline') this.contextValue = 'spotbugs.filter.group';
       this.iconPath = new ThemeIcon('filter');
     } else {
       const directory = path.dirname(filterPath);
@@ -55,9 +55,12 @@ export class FilterTreeDataProvider implements TreeDataProvider<FilterTreeItem> 
 
   getChildren(element?: FilterTreeItem): FilterTreeItem[] {
     if (!element) {
-      return FILTER_KINDS.map(
+      const groups = FILTER_KINDS.map(
         (kind) => new FilterTreeItem(kind, undefined, this.paths[kind].length),
       );
+      const count = this.paths.projectBaseline.length;
+      if (count) groups.push(new FilterTreeItem('projectBaseline', undefined, count));
+      return groups;
     }
     if (element.filterPath === undefined) {
       return this.paths[element.filterKind].map(
@@ -73,7 +76,7 @@ export class FilterTreeDataProvider implements TreeDataProvider<FilterTreeItem> 
   }
 }
 
-function groupLabel(kind: FilterKind): string {
+function groupLabel(kind: FilterGroup): string {
   switch (kind) {
     case 'include':
       return l10n.t('Include');
@@ -81,5 +84,7 @@ function groupLabel(kind: FilterKind): string {
       return l10n.t('Exclude');
     case 'baseline':
       return l10n.t('Baseline bugs');
+    case 'projectBaseline':
+      return l10n.t('Project baselines');
   }
 }

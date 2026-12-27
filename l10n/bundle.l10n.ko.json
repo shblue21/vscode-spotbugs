@@ -172,6 +172,8 @@
   "Include": "Include Filter",
   "Exclude": "Exclude Filter",
   "Baseline bugs": "Baseline Bugs",
+  "Project baselines": "프로젝트별 Baseline",
+  "Expected an array in spotbugs.filters.projectBaselinePaths.": "spotbugs.filters.projectBaselinePaths 설정에는 배열이 필요합니다.",
   "Could not add SpotBugs filter files: {0} is not an XML file.": "SpotBugs 필터에는 XML 파일만 추가할 수 있습니다: {0}",
   "Could not add SpotBugs filter files: {0}": "SpotBugs 필터 파일을 추가하지 못했습니다: {0}",
   "The selected SpotBugs filter files are already configured.": "선택한 SpotBugs 필터 파일이 이미 설정되어 있습니다.",

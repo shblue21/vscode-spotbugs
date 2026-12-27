@@ -245,6 +245,17 @@
             "uniqueItems": true,
             "markdownDescription": "%contributes.configuration.spotbugs.filters.excludeBaselineBugsPaths.markdownDescription%",
             "scope": "window"
+          },
+          "spotbugs.filters.projectBaselinePaths": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "pattern": "^.*\\.[xX][mM][lL]$"
+            },
+            "default": [],
+            "uniqueItems": true,
+            "markdownDescription": "%contributes.configuration.spotbugs.filters.projectBaselinePaths.markdownDescription%",
+            "scope": "window"
           }
         }
       },
