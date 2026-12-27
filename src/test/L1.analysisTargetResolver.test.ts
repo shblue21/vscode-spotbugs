@@ -938,6 +938,38 @@ describe('analysisTargetResolver', () => {
     await assertLocalSource(unit.sourceLookup, folder.fsPath);
   });
 
+  it('recovers only registered folder sources without changing analysis inputs or diagnostic ownership', async () => {
+    const vscode = installVscodeMock();
+    const { createTargetResolver } = await import('../workspace/analysisTargetResolver');
+    const { buildAnalysisRequestPayload } = await import('../lsp/analysisRequestBuilder');
+    const project = '/workspace/project';
+    const root = project + '/custom/java';
+    const output = project + '/bin/main';
+    const resolver = createTargetResolver({
+      ...createResolverDeps(vscode, {
+        isDirectoryTarget: true,
+        projectRootPaths: [project],
+        containsJavaSources: async () => true,
+        findOutputFolderFromProject: async () => output,
+      }),
+      getClasspathsOutcome: async (_, options) => ({
+        ...unavailableClasspath('JAVA_LS_REQUEST_FAILED'),
+        folderSources: options?.includeFolderSources ? [{ root, output }] : undefined,
+      }),
+    });
+    const folder = vscode.Uri.file(root + '/demo') as unknown as Uri;
+    const { resolution } = await resolver.resolveFileAnalysisTargetDetailed(folder);
+    assert.strictEqual(resolution.status, 'ok');
+    const { unit, diagnosticScope } = resolution.target;
+    const payload = buildAnalysisRequestPayload({ effort: 'default' }, unit);
+    assert.deepStrictEqual(payload.targetResolutionRoots, [output]);
+    assert.strictEqual(payload.sourcepaths, null);
+    assert.strictEqual(payload.sourceOutputs, undefined);
+    assert.strictEqual(payload.sourceLookupPaths, undefined);
+    assert.deepStrictEqual(diagnosticScope, { kind: 'folder', uri: folder });
+    await assertLocalSource(unit.sourceLookup, folder.fsPath);
+  });
+
   it('falls back from archive-only output for Java source folder analysis', async () => {
     const vscode = installVscodeMock();
     const archiveOutput = '/workspace/project/build/classes/java/main';

@@ -6,6 +6,7 @@ import type {
   SourceFolderLookup,
   SourceLookupContext,
 } from '../model/analysisExecutionUnit';
+import type { FolderSources, SourceSelection } from './classpathTypes';
 import {
   classifyJavaOutputPath,
   classifyJavaSourcePath,
@@ -16,7 +17,7 @@ import {
   SOURCE_DIRECTORY_MARKERS,
   type JavaSourceSet,
 } from './javaSourcePaths';
-import { isPathInsideOrEqual, relativePath, samePath } from './pathIdentity';
+import { findContainingRoot, isPathInsideOrEqual, relativePath, samePath } from './pathIdentity';
 
 // For source selections, the project root participates in ambiguity checks only.
 export const SOURCE_LOOKUP_ROOTS = [...SOURCE_DIRECTORY_MARKERS, '/java', ''];
@@ -40,14 +41,21 @@ export interface ResourceLookupPlan {
   includeAnalyzedSourcePaths?: boolean;
 }
 
+interface SourceFolderSelection {
+  kind: 'source';
+  outputPath: string;
+  managed?: boolean;
+  sourceSelection?: SourceSelection;
+  folderSources?: FolderSources;
+  metadataUnavailable?: boolean;
+}
+
 export function planFolderLookup(
   folder: Uri,
-  selection:
-    | { kind: 'source'; outputPath: string; managed?: boolean }
-    | { kind: 'bytecode'; workspaceFolder?: Uri },
+  selection: SourceFolderSelection | { kind: 'bytecode'; workspaceFolder?: Uri },
 ): ResourceLookupPlan {
   if (selection.kind === 'source') {
-    const fallback = createSourceFolderLookup(folder, selection.outputPath, selection.managed);
+    const fallback = createSourceFolderLookup(folder, selection);
     if (fallback === 'unavailable') return { projectLookup: { fallback } };
     if (selection.managed) {
       return { projectLookup: { fallback: { ...fallback, managed: true } } };
@@ -145,8 +153,49 @@ export function externalOutputPeers(
 
 function createSourceFolderLookup(
   folder: Uri,
-  output: string,
-  managed = false,
+  selection: SourceFolderSelection,
+): SourceFolderLookup | 'unavailable' {
+  const { managed, folderSources, outputPath, sourceSelection } = selection;
+  if (managed && sourceSelection === 'empty') return 'unavailable';
+  if (!managed || !folderSources) return inferSourceFolderLookup(folder, selection);
+
+  const owner = findContainingRoot(
+    folder.fsPath,
+    folderSources.map(({ root }) => root),
+  );
+  const inSelection = ({ root }: FolderSources[number]) =>
+    owner ? samePath(owner, root) : isPathInsideOrEqual(folder.fsPath, root);
+  const selected = folderSources.filter(inSelection);
+  if (!selected.length) return 'unavailable';
+
+  // Check every source sharing the actual output, but only link the selected roots.
+  const owners = folderSources.filter(({ output }) => output && samePath(output, outputPath));
+  if (owners.length) {
+    if (!owners.some(inSelection)) return 'unavailable';
+    return {
+      folder,
+      roots: owners.map((source) => ({ root: source.root, canLink: inSelection(source) })),
+    };
+  }
+
+  // External builds can use a different output. Declared peers still veto ambiguous links.
+  const fallback = inferSourceFolderLookup(folder, selection);
+  if (fallback === 'unavailable') return fallback;
+  const roots = [...fallback.roots];
+  for (const source of folderSources) {
+    const { root, output } = source;
+    if (!output || inSelection(source) || roots.some((candidate) => samePath(candidate.root, root)))
+      continue;
+    if (selected.some((other) => other.output && samePath(output, other.output))) {
+      roots.push({ root, canLink: false });
+    }
+  }
+  return { folder, roots };
+}
+
+function inferSourceFolderLookup(
+  folder: Uri,
+  { outputPath: output, managed, metadataUnavailable, folderSources }: SourceFolderSelection,
 ): SourceFolderLookup | 'unavailable' {
   // Classify paths relative to the selected output's project, ignoring parent directory names.
   const projectRoot = inferProjectRootFromOutputPath(output);
@@ -161,6 +210,7 @@ function createSourceFolderLookup(
   const selectsWholeSrc = selected.root === '/src' && !selected.relative;
   let markers = SOURCE_LOOKUP_ROOTS;
   if (!markers.includes(selected.root)) {
+    if (managed && metadataUnavailable && !folderSources) return 'unavailable';
     // A nested selection may use its parent project's output. Other roots can veto a match.
     markers = managed ? [selected.root, ...SOURCE_LOOKUP_ROOTS] : [selected.root];
   }

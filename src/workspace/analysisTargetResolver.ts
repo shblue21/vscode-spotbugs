@@ -47,7 +47,12 @@ import {
   type ResourceLookupPlan,
 } from './sourceLookupPolicy';
 import { getWorkspaceFolderUris } from './workspaceRoots';
-import type { MappedSourceRoot, ProjectSourceInfo, SourceSelection } from './classpathTypes';
+import type {
+  FolderSources,
+  MappedSourceRoot,
+  ProjectSourceInfo,
+  SourceSelection,
+} from './classpathTypes';
 
 interface AnalysisTarget {
   unit: AnalysisExecutionUnit;
@@ -116,6 +121,7 @@ export function createTargetResolver(overrides: Partial<TargetResolverDeps> = {}
 
   type ClasspathInfo = {
     projectRootPath?: string;
+    folderSources?: FolderSources;
     hasVerifiedProjectLink?: boolean;
     sourceSelection: SourceSelection;
     projectSourceInfo?: ProjectSourceInfo;
@@ -187,6 +193,7 @@ export function createTargetResolver(overrides: Partial<TargetResolverDeps> = {}
     project: Uri,
     options: {
       projectAnalysis?: boolean;
+      includeFolderSources?: boolean;
       logSuccess?: boolean;
       logEmpty?: boolean;
       logFailure?: boolean;
@@ -199,6 +206,7 @@ export function createTargetResolver(overrides: Partial<TargetResolverDeps> = {}
     try {
       const outcome = await deps.getClasspathsOutcome(project, {
         projectAnalysis: options.projectAnalysis,
+        includeFolderSources: options.includeFolderSources,
         logFailures: options.logFailure,
         expectedProjectRoot: options.expectedProjectRoot,
         scope: options.scope,
@@ -211,7 +219,11 @@ export function createTargetResolver(overrides: Partial<TargetResolverDeps> = {}
             'No runtime classpaths returned from Java Language Server; target resolution will use output folder fallbacks, and aux analysis will use only spotbugs.analysis.extraAuxClasspaths.',
           );
         }
-        return { sourceSelection: 'unknown', issues: outcome.issues };
+        return {
+          sourceSelection: 'unknown',
+          issues: outcome.issues,
+          folderSources: outcome.folderSources,
+        };
       }
 
       const cp = outcome.classpath;
@@ -228,6 +240,7 @@ export function createTargetResolver(overrides: Partial<TargetResolverDeps> = {}
       }
       return {
         projectRootPath: Uri.parse(cp.projectRoot).fsPath,
+        folderSources: outcome.folderSources,
         hasVerifiedProjectLink: cp.hasVerifiedProjectLink,
         sourceSelection: cp.sourceSelection,
         projectSourceInfo: cp.projectSourceInfo,
@@ -452,7 +465,7 @@ export function createTargetResolver(overrides: Partial<TargetResolverDeps> = {}
       }
     }
 
-    const classpathInfo = metadataUri
+    const classpathInfo: ClasspathInfo = metadataUri
       ? await readClasspaths(metadataUri, {
           logSuccess: true,
           logEmpty: true,
@@ -462,6 +475,7 @@ export function createTargetResolver(overrides: Partial<TargetResolverDeps> = {}
           ...(owningProjectRoot
             ? {
                 expectedProjectRoot: metadataUri,
+                includeFolderSources: isDirectoryTarget && kind !== 'artifact',
               }
             : {}),
         })
@@ -580,6 +594,11 @@ export function createTargetResolver(overrides: Partial<TargetResolverDeps> = {}
           kind: 'source',
           outputPath: resolvedOutputPath,
           managed: !!owningProjectRoot,
+          sourceSelection: classpathInfo.sourceSelection,
+          folderSources: classpathInfo.folderSources,
+          metadataUnavailable:
+            !sourcepaths ||
+            issues.some((issue) => issue.code === 'JAVA_LS_PROJECT_SETTINGS_FAILED'),
         });
       } else if (isBytecodeDirectory && !owningProjectRoot && projectRoots !== undefined) {
         folderLookup = planFolderLookup(uri, {

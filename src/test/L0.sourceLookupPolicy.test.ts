@@ -70,6 +70,79 @@ describe('source lookup policy', () => {
     assert.ok(!lookup.roots.some(({ root }) => root === folder('module/src/test/java').fsPath));
   });
 
+  it('limits links to the selected owner and checks peers sharing the analyzed output', () => {
+    const main = folder('module/src/main/java').fsPath;
+    const nested = folder('module/src/main/java/nested').fsPath;
+    const custom = folder('module/custom/java').fsPath;
+    const output = folder('module/bin/main').fsPath;
+    const selection = {
+      kind: 'source' as const,
+      managed: true,
+      outputPath: output,
+      folderSources: [
+        { root: main, output },
+        { root: custom, output },
+        { root: nested, output: folder('module/other').fsPath },
+      ],
+    };
+    const selected = folder('module/src/main/java/q');
+    assert.deepStrictEqual(planFolderLookup(selected, selection).projectLookup, {
+      fallback: {
+        folder: selected,
+        managed: true,
+        roots: [
+          { root: main, canLink: true },
+          { root: custom, canLink: false },
+        ],
+      },
+    });
+    for (const name of ['module/src/main/java/nested/q', 'module/side/src/main/java/q']) {
+      assert.deepStrictEqual(planFolderLookup(folder(name), selection).projectLookup, {
+        fallback: 'unavailable',
+      });
+    }
+
+    const external = planFolderLookup(selected, {
+      ...selection,
+      outputPath: folder('module/target/classes').fsPath,
+    }).projectLookup;
+    assert.ok(typeof external === 'object' && 'fallback' in external);
+    const lookup = external.fallback;
+    assert.ok(typeof lookup === 'object' && 'folder' in lookup);
+    assert.deepStrictEqual(
+      lookup.roots.filter((root) => root.canLink),
+      [{ root: main, canLink: true }],
+    );
+    assert.ok(lookup.roots.some((root) => root.root === custom && !root.canLink));
+  });
+
+  it('distinguishes an empty selection from missing metadata and a source-less project', () => {
+    const source = folder('module/src/main/java/q');
+    const custom = folder('module/custom/java/q');
+    const selection = {
+      kind: 'source' as const,
+      managed: true,
+      outputPath: folder('module/bin/main').fsPath,
+    };
+    const unavailable = { fallback: 'unavailable' };
+    assert.deepStrictEqual(
+      planFolderLookup(source, { ...selection, sourceSelection: 'empty' }).projectLookup,
+      unavailable,
+    );
+    assert.deepStrictEqual(
+      planFolderLookup(custom, { ...selection, metadataUnavailable: true }).projectLookup,
+      unavailable,
+    );
+    assert.notDeepStrictEqual(
+      planFolderLookup(source, { ...selection, metadataUnavailable: true }).projectLookup,
+      unavailable,
+    );
+    assert.notDeepStrictEqual(
+      planFolderLookup(custom, { ...selection, sourceSelection: 'source-less' }).projectLookup,
+      unavailable,
+    );
+  });
+
   it('requests output depth below the workspace root, including direct children', () => {
     const selection = { kind: 'bytecode' as const, workspaceFolder };
     assert.strictEqual(
