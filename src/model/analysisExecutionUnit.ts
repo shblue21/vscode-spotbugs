@@ -37,7 +37,12 @@ export interface SourceFolderLookup {
  */
 export type ProjectLookupPolicy =
   | ProjectSourceLookup
-  | { fallback: ProjectSourceLookup | SourceFolderLookup | BytecodeFolderLookup }
+  | {
+      fallback:
+        | ProjectSourceLookup
+        | (SourceFolderLookup & { managed?: true })
+        | BytecodeFolderLookup;
+    }
   | { projectRoots: readonly string[]; workspaceFolders: readonly string[] };
 
 export interface SourceLookupContext {

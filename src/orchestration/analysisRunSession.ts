@@ -162,7 +162,7 @@ async function runFileBody(args: RunFileAnalysisSessionArgs): Promise<void> {
     args.tree.showResults(findings, resource, result.reportRuns);
     const isIncompleteProject =
       kind === 'project' && outcome.warnings?.some(isIncompleteAnalysisWarning);
-    if (!isIncompleteProject && !outcome.bytecodeSourceLookupFailed) {
+    if (!isIncompleteProject && !outcome.folderSourceLookupFailed) {
       args.diagnostics.replaceForScope(scope, findings);
     }
   }

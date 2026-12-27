@@ -22,8 +22,8 @@ interface AnalysisFailure {
 
 export interface ResolvedFindings {
   findings: Finding[];
-  /** Source lookup or verification of the source folder failed for an unregistered bytecode folder. */
-  bytecodeSourceLookupFailed?: true;
+  /** A failed folder lookup cannot establish which existing diagnostics to clear. */
+  folderSourceLookupFailed?: true;
 }
 
 export interface AnalysisOutcome extends DiagnosticMetadata, ResolvedFindings {

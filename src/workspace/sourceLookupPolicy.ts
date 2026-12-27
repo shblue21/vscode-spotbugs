@@ -48,10 +48,11 @@ export function planFolderLookup(
 ): ResourceLookupPlan {
   if (selection.kind === 'source') {
     const fallback = createSourceFolderLookup(folder, selection.outputPath, selection.managed);
-    return {
-      projectLookup: { fallback },
-      sourceFolder: selection.managed || fallback === 'unavailable' ? undefined : fallback,
-    };
+    if (fallback === 'unavailable') return { projectLookup: { fallback } };
+    if (selection.managed) {
+      return { projectLookup: { fallback: { ...fallback, managed: true } } };
+    }
+    return { projectLookup: { fallback }, sourceFolder: fallback };
   }
 
   const { workspaceFolder } = selection;

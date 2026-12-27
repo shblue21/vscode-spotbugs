@@ -624,8 +624,9 @@ export function createPathResolver(overrides: Partial<PathResolverDeps> = {}) {
           : { ...location, fullPath: undefined, sourceResolution: 'unresolved' },
       };
     });
-    return bytecode && resolved === undefined
-      ? { findings: mapped, bytecodeSourceLookupFailed: true }
+    const managedSource = typeof target === 'object' && 'folder' in target && target.managed;
+    return (bytecode || managedSource) && resolved === undefined
+      ? { findings: mapped, folderSourceLookupFailed: true }
       : { findings: mapped };
   }
 
