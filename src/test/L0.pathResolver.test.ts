@@ -439,6 +439,7 @@ describe('pathResolver', () => {
     // Java returned a unique match. The two paths may now refer to different files.
     const cases = [
       ['Local.java', file, { ...file }],
+      ['Unreadable.java', file, file],
       ['NegativeId.java', negativeId, { ...negativeId }],
       ['Replaced.java', file, { ...file, ino: file.ino + 1n }],
       ['OtherVolume.java', file, { ...file, dev: 8n }],
@@ -470,6 +471,7 @@ describe('pathResolver', () => {
         getClasspathsOutcome: async () => ({ status: 'unavailable', issues: [] }),
         realpath: async (candidate) => {
           if (candidate === '/b/app/bin') return '/b/store/target/classes';
+          if (candidate === path.join(main, 'Unreadable.java')) throw new Error('File unavailable');
           return candidate.replace(main, path.normalize('/b/store/real'));
         },
         statLocalPath,
@@ -481,11 +483,12 @@ describe('pathResolver', () => {
     );
     const findings = [...matches.keys(), 'Conflict.java'].map(makeFinding);
     const {
-      findings: [local, negative, ...unresolved],
+      findings: [local, unreadable, negative, ...unresolved],
     } = await resolver.addFullPaths(findings, bytecodeLookup('app/bin'));
     assert.strictEqual(local.location.fullPath, localFile);
+    assert.strictEqual(unreadable.location.sourceResolution, 'unresolved');
     assert.strictEqual(negative.location.fullPath, path.join(src, 'NegativeId.java'));
-    assert.strictEqual(unresolved.length, findings.length - 2);
+    assert.strictEqual(unresolved.length, findings.length - 3);
     for (const { location } of unresolved) {
       assert.strictEqual(location.sourceResolution, 'unresolved', location.realSourcePath);
     }
@@ -501,28 +504,38 @@ describe('pathResolver', () => {
     assert.strictEqual(source.location.sourceResolution, 'unresolved');
   });
 
-  it('distinguishes a failed bytecode source command from a valid miss or cancellation', async () => {
+  it('distinguishes bytecode lookup and folder verification failures from a miss or cancellation', async () => {
     const { createPathResolver } = await import('../workspace/pathResolver');
     const lookup = bytecodeLookup('bin');
+    const folder = lookup.project.fallback.workspaceFolder;
+    const relative = 'demo/Broken.java';
     const token = { isCancellationRequested: false };
-    let mode: 'fail' | 'miss' | 'cancel' = 'fail';
+    let mode: 'lookup-error' | 'folder-error' | 'miss' | 'lookup-cancel' | 'folder-cancel' =
+      'lookup-error';
     const resolver = createPathResolver(
       makeDeps({
         getClasspathsOutcome: async () => ({ status: 'unavailable', issues: [] }),
         requestProjectSourcePaths: async () => {
           if (mode === 'miss') return new Map();
-          if (mode === 'cancel') token.isCancellationRequested = true;
+          if (mode === 'folder-error' || mode === 'folder-cancel') {
+            return new Map([[relative, path.join(folder.fsPath, 'src', relative)]]);
+          }
+          if (mode === 'lookup-cancel') token.isCancellationRequested = true;
           throw new Error('Source lookup unavailable');
+        },
+        realpath: async (candidate) => {
+          if (candidate !== folder.fsPath) return candidate;
+          if (mode === 'folder-cancel') token.isCancellationRequested = true;
+          throw new Error('Source folder unavailable');
         },
       }),
     );
-    const finding = makeFinding('demo/Broken.java');
+    const finding = makeFinding(relative);
     const resolve = () => resolver.addFullPaths([finding], lookup, token as CancellationToken);
     const failed = await resolve();
     assert.strictEqual(failed.bytecodeSourceLookupFailed, true);
     assert.strictEqual(failed.findings[0].location.sourceResolution, 'unresolved');
 
-    const folder = lookup.project.fallback.workspaceFolder;
     const roots = [{ root: folder.fsPath, canLink: true }];
     const source = await resolver.addFullPaths([finding], {
       project: { fallback: { folder, roots } },
@@ -530,11 +543,16 @@ describe('pathResolver', () => {
     assert.strictEqual(source.bytecodeSourceLookupFailed, undefined);
     assert.deepStrictEqual(source.findings, failed.findings);
 
+    mode = 'folder-error';
+    assert.deepStrictEqual(await resolve(), failed);
     mode = 'miss';
     assert.deepStrictEqual(await resolve(), { findings: failed.findings });
-    mode = 'cancel';
-    assert.deepStrictEqual(await resolve(), { findings: failed.findings });
-    assert.ok(token.isCancellationRequested);
+    for (const cancellation of ['lookup-cancel', 'folder-cancel'] as const) {
+      mode = cancellation;
+      token.isCancellationRequested = false;
+      assert.deepStrictEqual(await resolve(), { findings: failed.findings });
+      assert.ok(token.isCancellationRequested);
+    }
   });
 
   it('limits bytecode fallback to local roots and stops on path errors, mismatch or cancellation', async () => {
