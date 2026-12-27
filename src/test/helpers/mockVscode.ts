@@ -50,6 +50,10 @@ class MockUri {
 
     if (scheme === 'file') {
       const rawPath = decodeURIComponent(value.replace(/^file:\/\/\/?/, '/'));
+      // Round-trip local project URIs through Uri.file(...).toString() on Windows.
+      if (process.platform === 'win32' && /^\/[a-z]:\//i.test(rawPath)) {
+        return new MockUri(value, scheme, rawPath.slice(1).replace(/\//g, '\\'));
+      }
       return new MockUri(value, scheme, rawPath);
     }
 

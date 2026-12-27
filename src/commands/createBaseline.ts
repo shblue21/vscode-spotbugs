@@ -1,13 +1,109 @@
-import { commands, l10n, window, workspace } from 'vscode';
+import { commands, l10n, Uri, window, workspace } from 'vscode';
+import { realpath } from 'fs/promises';
 import * as path from 'path';
 import { SpotBugsCommands } from '../constants/commands';
 import { SETTINGS_SECTION, settingKeys } from '../constants/settings';
-import { absolutePathKey } from '../workspace/pathIdentity';
+import type { AnalysisReportRun } from '../model/analysisReport';
+import { absolutePathKey, isPathInsideOrEqual, samePath } from '../workspace/pathIdentity';
 import { getWorkspaceFolderUris } from '../workspace/workspaceRoots';
 import { planBaselineFiles, writeBaselineFiles } from '../services/baselineManager';
+import { planPathAdditions, updateProjectBaselines } from '../services/pathSetting';
 import type { SpotBugsTreeDataProvider } from '../ui/spotbugsTreeDataProvider';
 
 let baselineCreationInFlight = false;
+
+function matchesWorkspace(folders: readonly Uri[]): boolean {
+  const current = new Set(getWorkspaceFolderUris().map((uri) => uri.toString()));
+  return (
+    current.size > 0 &&
+    current.size === folders.length &&
+    folders.every((uri) => current.has(uri.toString()))
+  );
+}
+
+async function resolveProjectRoot(project: Uri): Promise<string | undefined> {
+  const folder = workspace.getWorkspaceFolder(project)?.uri;
+  if (project.scheme !== 'file' || folder?.scheme !== 'file') return undefined;
+  const root = await realpath(project.fsPath);
+  return isPathInsideOrEqual(await realpath(folder.fsPath), root) ? root : undefined;
+}
+
+async function projectRootsMatch(roots: ReadonlyMap<Uri, string>): Promise<boolean> {
+  for (const [project, expected] of roots) {
+    const current = await resolveProjectRoot(project);
+    if (!current || !samePath(current, expected)) return false;
+  }
+  return true;
+}
+
+async function planWorkspaceBaselines(folders: readonly Uri[], runs: readonly AnalysisReportRun[]) {
+  const multiRoot = folders.length > 1;
+  const groups = new Map<string, { project: Uri; xmls: string[] }>();
+  for (const run of runs) {
+    if (!run.findings.length) continue;
+    const project = multiRoot ? Uri.parse(run.projectUri) : folders[0];
+    const key = absolutePathKey(project.fsPath);
+    let group = groups.get(key);
+    if (!group) {
+      group = { project, xmls: [] };
+      groups.set(key, group);
+    }
+    group.xmls.push(run.baselineXml!);
+  }
+
+  const dirtyPaths = workspace.textDocuments
+    .filter(
+      ({ isDirty, uri }) =>
+        isDirty &&
+        folders.some(
+          (folder) => folder.scheme === uri.scheme && folder.authority === uri.authority,
+        ),
+    )
+    .map((document) => document.uri.fsPath);
+  const plans = [];
+  const projectRoots = new Map<Uri, string>();
+  for (const { project, xmls } of groups.values()) {
+    if (multiRoot) {
+      const root = await resolveProjectRoot(project);
+      if (!root) {
+        throw new Error(
+          l10n.t('The project is outside the current workspace: {0}', project.toString()),
+        );
+      }
+      projectRoots.set(project, root);
+    }
+    plans.push(...(await planBaselineFiles(project.fsPath, xmls, dirtyPaths)));
+  }
+  return { plans, projectRoots };
+}
+
+async function registerBaselineFiles(folders: readonly Uri[], filePaths: string[]): Promise<void> {
+  if (folders.length > 1) {
+    await updateProjectBaselines((state) => {
+      const plan = planPathAdditions(state, filePaths);
+      return plan.additions.length ? plan.paths : undefined;
+    });
+    return;
+  }
+
+  const workspaceRoot = folders[0].fsPath;
+  const configuration = workspace.getConfiguration(SETTINGS_SECTION);
+  const rawPaths = configuration.get<unknown>(settingKeys.filtersExcludeBaselineBugsPaths);
+  const paths = Array.isArray(rawPaths)
+    ? rawPaths.filter((value): value is string => typeof value === 'string')
+    : [];
+  const configured = new Set(
+    paths.map((value) => absolutePathKey(path.resolve(workspaceRoot, value.trim()))),
+  );
+  const additions = filePaths.filter((filePath) => !configured.has(absolutePathKey(filePath)));
+  if (additions.length > 0) {
+    await configuration.update(
+      settingKeys.filtersExcludeBaselineBugsPaths,
+      [...paths, ...additions.map((filePath) => path.relative(workspaceRoot, filePath))],
+      false,
+    );
+  }
+}
 
 export async function createBaseline(provider: SpotBugsTreeDataProvider): Promise<void> {
   if (baselineCreationInFlight) {
@@ -20,24 +116,14 @@ export async function createBaseline(provider: SpotBugsTreeDataProvider): Promis
   baselineCreationInFlight = true;
   let saved: { findingCount: number; filePaths: string[] };
   try {
-    const currentFolderUris = getWorkspaceFolderUris();
-    if (currentFolderUris.length !== 1) {
-      await window.showInformationMessage(
-        l10n.t('SpotBugs baseline creation requires a single-folder workspace.'),
-      );
-      return;
-    }
-
-    const workspaceUri = currentFolderUris[0];
     const runs = provider.getReportRuns();
-    const findings = runs.flatMap((run) => run.findings);
-    const resultScope = provider.getResultScope();
+    const findingCount = runs.reduce((count, run) => count + run.findings.length, 0);
+    const scope = provider.getResultScope();
     if (
-      resultScope?.kind !== 'workspace' ||
-      resultScope.workspaceFolderUris.length !== 1 ||
-      resultScope.workspaceFolderUris[0].toString() !== workspaceUri.toString() ||
-      findings.length === 0 ||
-      runs.some((run) => run.analysisStatus || !run.baselineXml?.trim())
+      scope?.kind !== 'workspace' ||
+      !matchesWorkspace(scope.workspaceFolderUris) ||
+      findingCount === 0 ||
+      runs.some((run) => run.analysisStatus || run.analysisIncomplete || !run.baselineXml?.trim())
     ) {
       await window.showInformationMessage(
         l10n.t(
@@ -47,61 +133,50 @@ export async function createBaseline(provider: SpotBugsTreeDataProvider): Promis
       return;
     }
 
-    const workspaceRoot = workspaceUri.fsPath;
+    const folders = scope.workspaceFolderUris;
     let filePaths: string[];
     try {
-      const plans = await planBaselineFiles(
-        workspaceRoot,
-        runs.filter((run) => run.findings.length > 0).map((run) => run.baselineXml!),
-        workspace.textDocuments
-          .filter(
-            (document) =>
-              document.isDirty &&
-              document.uri.scheme === workspaceUri.scheme &&
-              document.uri.authority === workspaceUri.authority,
-          )
-          .map((document) => document.uri.fsPath),
-      );
+      const { plans, projectRoots } = await planWorkspaceBaselines(folders, runs);
+      filePaths = plans.map((plan) => plan.filePath);
       const createLabel = l10n.t('Create Baseline');
+      const detail =
+        folders.length > 1
+          ? l10n.t(
+              'Findings: {0}\nThese absolute paths will be saved in workspace settings. Each baseline applies only to its project during project and workspace analysis.\n{1}\nExisting baseline files will remain configured.',
+              findingCount,
+              filePaths.join('\n'),
+            )
+          : l10n.t(
+              'Findings: {0}\nBaseline file(s): {1}\nExisting baseline files will remain configured.',
+              findingCount,
+              filePaths.map((filePath) => path.basename(filePath)).join(', '),
+            );
       if (
         (await window.showWarningMessage(
           l10n.t('Create a SpotBugs baseline from the current workspace results?'),
-          {
-            modal: true,
-            detail: l10n.t(
-              'Findings: {0}\nBaseline file(s): {1}\nExisting baseline files will remain configured.',
-              findings.length,
-              plans.map((plan) => path.basename(plan.filePath)).join(', '),
-            ),
-          },
+          { modal: true, detail },
           createLabel,
         )) !== createLabel
       ) {
         return;
       }
+      if (
+        !(await projectRootsMatch(projectRoots)) ||
+        provider.getResultScope() !== scope ||
+        !matchesWorkspace(folders)
+      ) {
+        await window.showInformationMessage(
+          l10n.t('The workspace or analysis results changed. Run workspace analysis again.'),
+        );
+        return;
+      }
       await writeBaselineFiles(plans);
-      filePaths = plans.map((plan) => plan.filePath);
     } catch (error) {
       await window.showErrorMessage(formatBaselineError(error));
       return;
     }
     try {
-      const configuration = workspace.getConfiguration(SETTINGS_SECTION);
-      const rawPaths = configuration.get<unknown>(settingKeys.filtersExcludeBaselineBugsPaths);
-      const paths = Array.isArray(rawPaths)
-        ? rawPaths.filter((value): value is string => typeof value === 'string')
-        : [];
-      const configured = new Set(
-        paths.map((value) => absolutePathKey(path.resolve(workspaceRoot, value.trim()))),
-      );
-      const additions = filePaths.filter((filePath) => !configured.has(absolutePathKey(filePath)));
-      if (additions.length > 0) {
-        await configuration.update(
-          settingKeys.filtersExcludeBaselineBugsPaths,
-          [...paths, ...additions.map((filePath) => path.relative(workspaceRoot, filePath))],
-          false,
-        );
-      }
+      await registerBaselineFiles(folders, filePaths);
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       await window.showErrorMessage(
@@ -113,7 +188,7 @@ export async function createBaseline(provider: SpotBugsTreeDataProvider): Promis
       return;
     }
 
-    saved = { findingCount: findings.length, filePaths };
+    saved = { findingCount, filePaths };
   } finally {
     baselineCreationInFlight = false;
   }
