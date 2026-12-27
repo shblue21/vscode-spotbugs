@@ -1,5 +1,6 @@
 import { Finding } from './finding';
 import { AnalysisError, AnalysisStats, AnalysisWarning } from './analysisProtocol';
+import type { DiagnosticMetadata } from './analysisMetadata';
 import type { AnalysisReportSummary } from './analysisReport';
 
 type AnalysisNoticeLevel = 'info' | 'warn' | 'error';
@@ -19,13 +20,17 @@ interface AnalysisFailure {
   code?: string;
 }
 
-export interface AnalysisOutcome {
+export interface ResolvedFindings {
   findings: Finding[];
+  /** The source lookup command failed for an unregistered bytecode folder. */
+  bytecodeSourceLookupFailed?: true;
+}
+
+export interface AnalysisOutcome extends DiagnosticMetadata, ResolvedFindings {
   errors?: AnalysisError[];
   warnings?: AnalysisWarning[];
   stats?: AnalysisStats;
   reportSummary?: AnalysisReportSummary;
-  analyzedClassNames?: ReadonlySet<string>;
   nativeSarif?: string;
   baselineXml?: string;
   targetPath?: string;

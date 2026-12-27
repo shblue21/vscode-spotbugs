@@ -1,6 +1,9 @@
 import type { AnalysisRequestPayload } from '../model/analysisProtocol';
 import type { AnalysisSettings } from '../core/config';
-import type { AnalysisExecutionUnit } from '../model/analysisExecutionUnit';
+import {
+  ANALYSIS_EXECUTION_FLAGS,
+  type AnalysisExecutionUnit,
+} from '../model/analysisExecutionUnit';
 
 export function buildAnalysisRequestPayload(
   settings: AnalysisSettings,
@@ -34,8 +37,9 @@ export function buildAnalysisRequestPayload(
     sourcepaths: unit.targetSourceRoots?.slice() ?? null,
   };
 
-  if (unit.options?.includeBaselineXml === true) payload.includeBaselineXml = true;
-  if (unit.options?.includeAnalyzedClassNames === true) payload.includeAnalyzedClassNames = true;
+  for (const flag of ANALYSIS_EXECUTION_FLAGS) {
+    if (unit.options?.[flag] === true) payload[flag] = true;
+  }
 
   if (Array.isArray(unit.sourceLookup.roots)) {
     payload.sourceLookupPaths = unit.sourceLookup.roots.slice();

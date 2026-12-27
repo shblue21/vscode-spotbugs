@@ -41,7 +41,9 @@ describe('pathResolver', () => {
       roots: sourcepaths,
     });
     sourcepaths[0] = '/workspace/mutated';
-    const [result] = await resolution;
+    const {
+      findings: [result],
+    } = await resolution;
 
     assert.strictEqual(result.location.fullPath, '/workspace/source-b/com/acme/Foo.java');
     assert.deepStrictEqual(statCalls, [
@@ -75,7 +77,9 @@ describe('pathResolver', () => {
       }),
     );
 
-    const [result] = await resolver.addFullPaths([makeFinding('com/acme/Foo.java')], { roots: [] });
+    const {
+      findings: [result],
+    } = await resolver.addFullPaths([makeFinding('com/acme/Foo.java')], { roots: [] });
 
     assert.strictEqual(
       result.location.fullPath,
@@ -114,7 +118,9 @@ describe('pathResolver', () => {
       },
     });
     const missing = makeFinding('demo/Missing.java');
-    const [found, absent, directory, linked] = await resolver.addFullPaths(
+    const {
+      findings: [found, absent, directory, linked],
+    } = await resolver.addFullPaths(
       [
         makeFinding('demo/Found.java'),
         missing,
@@ -133,7 +139,9 @@ describe('pathResolver', () => {
       await resolver.resolveSourceFullPath('demo/Missing.java'),
       '/a/demo/Missing.java',
     );
-    const [recovered] = await resolver.addFullPaths([missing], { roots: [] });
+    const {
+      findings: [recovered],
+    } = await resolver.addFullPaths([missing], { roots: [] });
     assert.strictEqual(getBestEffortFileUri(recovered)?.fsPath, '/a/demo/Missing.java');
   });
 
@@ -158,7 +166,7 @@ describe('pathResolver', () => {
     broken.location.fullPath = '/a/src/demo/Broken.java';
     const excluded = makeFinding('demo/Example.java');
     excluded.location.fullPath = '/b/resources/demo/Example.java';
-    const results = await resolver.addFullPaths(
+    const { findings: results } = await resolver.addFullPaths(
       [broken, excluded, broken],
       { project: { uri: projectUri, scope: 'runtime' } },
       token,
@@ -194,7 +202,9 @@ describe('pathResolver', () => {
     ambiguous.location.fullPath = '/a/src/demo/Both.java';
     const token = { isCancellationRequested: false } as CancellationToken;
     const project = { projectRoots: ['/a', '/b'], workspaceFolders: ['/a', '/c', '/b', '/d'] };
-    const [both, extra] = await resolver.addFullPaths(
+    const {
+      findings: [both, extra],
+    } = await resolver.addFullPaths(
       [ambiguous, makeFinding('demo/Extra.java'), ambiguous],
       { project },
       token,
@@ -224,6 +234,354 @@ describe('pathResolver', () => {
       ['demo/Both.java'],
       'all',
       undefined,
+    ]);
+  });
+
+  it('uses a newly registered module and its most specific output once per batch', async () => {
+    const { createPathResolver } = await import('../workspace/pathResolver');
+    const lookup = bytecodeLookup('module/dist/classes/demo');
+    const token = { isCancellationRequested: false } as CancellationToken;
+    const calls: unknown[] = [];
+    const mappings = Object.fromEntries([
+      ['/b/module/generated', '/b/module/dist/classes'],
+      ['/b/module/tests', '/b/module/dist/classes-test'],
+      ['/b/module/other', '/b/module/dist'],
+      ['/b/outer', '/b/module/dist/classes'],
+    ]);
+    const resolver = createPathResolver(
+      makeDeps({
+        getProjectRootPaths: async (options) => {
+          calls.push(options);
+          return ['/a', '/b', '/b/module'];
+        },
+        getClasspathsOutcome: async (uri, options) => {
+          calls.push([uri?.toString(), options?.expectedProjectRoot?.toString(), options?.token]);
+          return {
+            status: 'resolved',
+            classpath: {
+              ...classpathResult(Object.keys(mappings)),
+              projectRoot: 'file:///b/module',
+              sourceOutputs: mappings,
+            },
+            issues: [],
+          };
+        },
+        requestProjectSourcePaths: async (target, paths, scope, receivedToken) => {
+          calls.push([target, paths, scope, receivedToken]);
+          return new Map([['demo/Broken.java', '/b/module/generated/demo/Broken.java']]);
+        },
+      }),
+    );
+    const known = makeFinding('demo/Known.java');
+    known.location.fullPath = '/b/module/src/demo/Known.java';
+    await resolver.addFullPaths([], lookup);
+    await resolver.addFullPaths([known], lookup);
+    assert.deepStrictEqual(calls, []);
+
+    const {
+      findings: [preserved, found, missing],
+    } = await resolver.addFullPaths(
+      [known, makeFinding('demo/Broken.java'), makeFinding('demo/Missing.java')],
+      lookup,
+      token,
+    );
+    assert.deepStrictEqual(calls, [
+      { includeWorkspaceFallback: false, token },
+      ['file:///b/module', 'file:///b/module', token],
+      ['file:///b/module', ['demo/Broken.java', 'demo/Missing.java'], 'all', token],
+    ]);
+    assert.strictEqual(preserved, known);
+    assert.strictEqual(found.location.fullPath, '/b/module/generated/demo/Broken.java');
+    assert.strictEqual(missing.location.sourceResolution, 'unresolved');
+  });
+
+  it('requires both JDT approval and the physical output mapping for a linked selection', async () => {
+    const { createPathResolver } = await import('../workspace/pathResolver');
+    const mappings = Object.fromEntries([
+      ['/a/main', '/a/bin'],
+      ['/a/tests', '/a/test-bin'],
+    ]);
+    const requests: unknown[] = [];
+    const resolver = createPathResolver(
+      makeDeps({
+        getProjectRootPaths: async () => ['/a'],
+        realpath: async (file) => file.replace(/^\/b\//, '/a/'),
+        getClasspathsOutcome: async (project, options) => {
+          assert.strictEqual(project?.toString(), 'file:///a');
+          assert.strictEqual(options?.expectedProjectRoot, project);
+          return {
+            status: 'resolved',
+            classpath: {
+              ...classpathResult(Object.keys(mappings)),
+              projectRoot: 'file:///a',
+              sourceOutputs: mappings,
+            },
+            issues: [],
+          };
+        },
+        requestProjectSourcePaths: async (project, paths, scope) => {
+          requests.push([project, paths, scope]);
+          return new Map([
+            ['demo/Good.java', '/a/main/demo/Good.java'],
+            ['demo/Deleted.java', '/a/tests/demo/Deleted.java'],
+          ]);
+        },
+      }),
+    );
+    const paths = ['demo/Good.java', 'demo/Deleted.java', 'demo/Excluded.java'];
+    const resolve = (selection: string, outputDepth?: number) =>
+      resolver.addFullPaths(paths.map(makeFinding), {
+        ...bytecodeLookup(selection),
+        analyzedSources: { paths: new Set(paths), unknownPackages: new Set(), outputDepth },
+      });
+    const {
+      findings: [good, deleted, excluded],
+    } = await resolve('bin/demo', 1);
+    assert.strictEqual(good.location.fullPath, '/a/main/demo/Good.java');
+    assert.strictEqual(deleted.location.sourceResolution, 'unresolved');
+    assert.strictEqual(excluded.location.sourceResolution, 'unresolved');
+    for (const { findings: result } of [
+      await resolve('loose'),
+      await resolve('bin/stage/demo', 1),
+    ]) {
+      assert.ok(result.every((finding) => finding.location.sourceResolution === 'unresolved'));
+    }
+    assert.deepStrictEqual(requests, [['file:///a', paths, 'all']]);
+  });
+
+  it('checks linked output candidates in the same request without granting them source links', async () => {
+    const { createPathResolver } = await import('../workspace/pathResolver');
+    const requests: string[][] = [];
+    const token = { isCancellationRequested: false };
+    let output = '/b/cache/bin';
+    const checked: string[] = [];
+    const resolver = createPathResolver(
+      makeDeps({
+        getClasspathsOutcome: async () => ({ status: 'unavailable', issues: [] }),
+        realpath: async (file) => {
+          if (file === '/b/bin') return output;
+          if (file === '/missing') throw new Error('Workspace folder unavailable');
+          if (file === '/alias') {
+            checked.push(file);
+            return '/build';
+          }
+          if (file === '/cancel') token.isCancellationRequested = true;
+          return file;
+        },
+        requestProjectSourcePaths: async (target) => {
+          if (typeof target !== 'string') requests.push([...target.fallbackRootUris]);
+          return new Map([
+            ['Good.java', '/b/src/Good.java'],
+            ['Physical.java', '/b/cache/src/Physical.java'],
+          ]);
+        },
+      }),
+    );
+    const resolve = () =>
+      resolver.addFullPaths(
+        ['Good.java', 'Physical.java', 'Ambiguous.java'].map(makeFinding),
+        bytecodeLookup('bin'),
+        token as CancellationToken,
+      );
+    const {
+      findings: [good, physical, ambiguous],
+    } = await resolve();
+    assert.strictEqual(good.location.fullPath, '/b/src/Good.java');
+    assert.strictEqual(physical.location.sourceResolution, 'unresolved');
+    assert.strictEqual(ambiguous.location.sourceResolution, 'unresolved');
+    assert.ok(requests[0].includes('file:///b/cache/src'));
+
+    output = '/build/project/bin';
+    await resolve();
+    assert.ok(!requests[1].includes('file:///build/project/src'));
+    vscodeMock.workspace.workspaceFolders = [
+      { name: 'missing', uri: vscodeMock.Uri.file('/missing') },
+      { name: 'build', uri: vscodeMock.Uri.file('/alias') },
+    ];
+    await resolve();
+    assert.ok(requests[2].includes('file:///build/project/src'));
+
+    output = '/b/bin';
+    await resolve();
+    assert.deepStrictEqual(checked, ['/alias']);
+    output = '/build/project/bin';
+    vscodeMock.workspace.workspaceFolders.unshift({
+      name: 'cancel',
+      uri: vscodeMock.Uri.file('/cancel'),
+    });
+    await resolve();
+    assert.deepStrictEqual(checked, ['/alias']);
+    assert.strictEqual(requests.length, 4);
+  });
+
+  it('recovers a local alias only for an eligible source of a linked output', async () => {
+    const { createPathResolver } = await import('../workspace/pathResolver');
+    const src = path.normalize('/b/app/src');
+    const main = path.join(src, 'main/java');
+    const localFile = path.join(src, 'Local.java');
+    // Adjacent IDs at this magnitude cannot be distinguished as JavaScript numbers.
+    const file = { dev: 7n, ino: 2n ** 53n, isFile: () => true };
+    const negativeId = { ...file, ino: -2n };
+    const directory = { ...file, isFile: () => false };
+    const noVolume = { ...file, dev: 0n };
+    const noInode = { ...file, ino: 0n };
+    const unknownId = { ...file, ino: -1n };
+    // Java returned a unique match. The two paths may now refer to different files.
+    const cases = [
+      ['Local.java', file, { ...file }],
+      ['NegativeId.java', negativeId, { ...negativeId }],
+      ['Replaced.java', file, { ...file, ino: file.ino + 1n }],
+      ['OtherVolume.java', file, { ...file, dev: 8n }],
+      ['NoVolume.java', noVolume, noVolume],
+      ['NoInode.java', noInode, noInode],
+      ['UnknownId.java', unknownId, unknownId],
+      ['Directory.java', file, directory],
+      ['SourceDirectory.java', directory, file],
+      ['Removed.java', file, undefined],
+    ] as const;
+    const stats = new Map<string, typeof file>();
+    const matches = new Map<string, string>();
+    for (const [name, source, alias] of cases) {
+      matches.set(name, path.join(main, name));
+      stats.set(path.join(main, name), source);
+      if (alias) stats.set(path.join(src, name), alias);
+    }
+    const peer = path.normalize('/b/store/src/Peer.java');
+    matches.set('Peer.java', peer);
+    stats.set(peer, file);
+    stats.set(path.join(src, 'Peer.java'), file);
+    const statLocalPath = async (candidate: string) => {
+      const stat = stats.get(candidate);
+      if (!stat) throw new Error('not found');
+      return stat;
+    };
+    const resolver = createPathResolver(
+      makeDeps({
+        getClasspathsOutcome: async () => ({ status: 'unavailable', issues: [] }),
+        realpath: async (candidate) => {
+          if (candidate === '/b/app/bin') return '/b/store/target/classes';
+          return candidate.replace(main, path.normalize('/b/store/real'));
+        },
+        statLocalPath,
+        statPath: async (candidate) => ({
+          type: (await statLocalPath(candidate)).isFile() ? FileType.File : FileType.Directory,
+        }),
+        requestProjectSourcePaths: async () => matches,
+      }),
+    );
+    const findings = [...matches.keys(), 'Conflict.java'].map(makeFinding);
+    const {
+      findings: [local, negative, ...unresolved],
+    } = await resolver.addFullPaths(findings, bytecodeLookup('app/bin'));
+    assert.strictEqual(local.location.fullPath, localFile);
+    assert.strictEqual(negative.location.fullPath, path.join(src, 'NegativeId.java'));
+    assert.strictEqual(unresolved.length, findings.length - 2);
+    for (const { location } of unresolved) {
+      assert.strictEqual(location.sourceResolution, 'unresolved', location.realSourcePath);
+    }
+
+    // The same external match cannot authorize recovery for a source folder selection.
+    const folder = vscodeMock.Uri.file(src) as unknown as Uri;
+    const roots = [main, src].map((root) => ({ root, canLink: true }));
+    const {
+      findings: [source],
+    } = await resolver.addFullPaths(findings, {
+      project: { fallback: { folder, roots } },
+    });
+    assert.strictEqual(source.location.sourceResolution, 'unresolved');
+  });
+
+  it('distinguishes a failed bytecode source command from a valid miss or cancellation', async () => {
+    const { createPathResolver } = await import('../workspace/pathResolver');
+    const lookup = bytecodeLookup('bin');
+    const token = { isCancellationRequested: false };
+    let mode: 'fail' | 'miss' | 'cancel' = 'fail';
+    const resolver = createPathResolver(
+      makeDeps({
+        getClasspathsOutcome: async () => ({ status: 'unavailable', issues: [] }),
+        requestProjectSourcePaths: async () => {
+          if (mode === 'miss') return new Map();
+          if (mode === 'cancel') token.isCancellationRequested = true;
+          throw new Error('Source lookup unavailable');
+        },
+      }),
+    );
+    const finding = makeFinding('demo/Broken.java');
+    const resolve = () => resolver.addFullPaths([finding], lookup, token as CancellationToken);
+    const failed = await resolve();
+    assert.strictEqual(failed.bytecodeSourceLookupFailed, true);
+    assert.strictEqual(failed.findings[0].location.sourceResolution, 'unresolved');
+
+    const folder = lookup.project.fallback.workspaceFolder;
+    const roots = [{ root: folder.fsPath, canLink: true }];
+    const source = await resolver.addFullPaths([finding], {
+      project: { fallback: { folder, roots } },
+    });
+    assert.strictEqual(source.bytecodeSourceLookupFailed, undefined);
+    assert.deepStrictEqual(source.findings, failed.findings);
+
+    mode = 'miss';
+    assert.deepStrictEqual(await resolve(), { findings: failed.findings });
+    mode = 'cancel';
+    assert.deepStrictEqual(await resolve(), { findings: failed.findings });
+    assert.ok(token.isCancellationRequested);
+  });
+
+  it('limits bytecode fallback to local roots and stops on path errors, mismatch or cancellation', async () => {
+    const { createPathResolver } = await import('../workspace/pathResolver');
+    const lookup = bytecodeLookup('bin');
+    const calls: unknown[] = [];
+    const token = { isCancellationRequested: false };
+    let mode: 'unavailable' | 'path-error' | 'mismatch' | 'cancelled' = 'unavailable';
+    const resolver = createPathResolver(
+      makeDeps({
+        getProjectRootPaths: async () => ['/a'],
+        realpath: async (candidate) => {
+          if (mode === 'path-error') throw new Error('Path unavailable');
+          return candidate;
+        },
+        getClasspathsOutcome: async () => {
+          if (mode === 'cancelled') token.isCancellationRequested = true;
+          if (mode !== 'mismatch') return { status: 'unavailable', issues: [] };
+          const code = 'JAVA_PROJECT_METADATA_MISMATCH';
+          return {
+            status: 'unavailable',
+            issues: [
+              { code, level: 'warn', source: 'java-ls', phase: 'get-classpaths', message: code },
+            ],
+          };
+        },
+        requestProjectSourcePaths: async (target) => {
+          calls.push(target);
+          return new Map([['Broken.java', '/b/src/Broken.java']]);
+        },
+      }),
+    );
+    const resolve = async () => {
+      const findings = [makeFinding('Broken.java')];
+      const result = await resolver.addFullPaths(findings, lookup, token as CancellationToken);
+      assert.strictEqual(result.bytecodeSourceLookupFailed, undefined, mode);
+      return result.findings[0].location;
+    };
+    const {
+      findings: [unknown],
+    } = await resolver.addFullPaths([makeFinding('other/<Unknown>')], lookup);
+    assert.strictEqual(unknown.location.sourceResolution, 'unresolved');
+    assert.deepStrictEqual(calls, []);
+    assert.strictEqual((await resolve()).fullPath, '/b/src/Broken.java');
+    mode = 'path-error';
+    assert.strictEqual((await resolve()).sourceResolution, 'unresolved');
+    mode = 'mismatch';
+    assert.strictEqual((await resolve()).sourceResolution, 'unresolved');
+    mode = 'cancelled';
+    assert.strictEqual((await resolve()).sourceResolution, 'unresolved');
+    assert.deepStrictEqual(calls, [
+      {
+        projectUris: [],
+        fallbackRootUris: ['src/main/java', 'src/test/java', 'src/java', 'src', 'java', ''].map(
+          (root) => vscodeMock.Uri.file(path.join('/b', root)).toString(),
+        ),
+      },
     ]);
   });
 
@@ -269,7 +627,7 @@ describe('pathResolver', () => {
       'src/Root.java',
     ];
     const token = { isCancellationRequested: false } as CancellationToken;
-    const results = await resolver.addFullPaths(
+    const { findings: results } = await resolver.addFullPaths(
       [known, ...paths.map(makeFinding), makeFinding('demo/Test.java')],
       { project: { fallback: { folder, roots } } },
       token,
@@ -288,7 +646,9 @@ describe('pathResolver', () => {
     assert.strictEqual(alias.location.fullPath, path.normalize('/b/src/test/java/demo/Alias.java'));
 
     const blocked = roots.filter(({ canLink }) => !canLink);
-    const [unlinked] = await resolver.addFullPaths([makeFinding('demo/Main.java')], {
+    const {
+      findings: [unlinked],
+    } = await resolver.addFullPaths([makeFinding('demo/Main.java')], {
       project: { fallback: { folder, roots: blocked } },
     });
     assert.strictEqual(unlinked.location.sourceResolution, 'unresolved');
@@ -319,7 +679,9 @@ describe('pathResolver', () => {
       }),
     );
     const findings = ['demo/Link', 'demo/Alias', 'demo/External', 'demo/Peer', 'other/Side'];
-    const [link, alias, external, peer, side] = await resolver.addFullPaths(
+    const {
+      findings: [link, alias, external, peer, side],
+    } = await resolver.addFullPaths(
       findings.map((name) => makeFinding(`${name}.java`)),
       { project: { fallback: { folder, roots } } },
     );
@@ -331,13 +693,17 @@ describe('pathResolver', () => {
 
     // Both paths are inside the parent. Reanalysis must keep the same diagnostic URI.
     const parent = vscodeMock.Uri.file('/b') as unknown as Uri;
-    const [fromParent] = await resolver.addFullPaths([makeFinding('demo/Alias.java')], {
+    const {
+      findings: [fromParent],
+    } = await resolver.addFullPaths([makeFinding('demo/Alias.java')], {
       project: { fallback: { folder: parent, roots } },
     });
     assert.strictEqual(fromParent.location.fullPath, alias.location.fullPath);
 
     const testOnly = roots.map(({ root }) => ({ root, canLink: root === '/b/test' }));
-    const [fromTest] = await resolver.addFullPaths([makeFinding('demo/Alias.java')], {
+    const {
+      findings: [fromTest],
+    } = await resolver.addFullPaths([makeFinding('demo/Alias.java')], {
       project: { fallback: { folder: parent, roots: testOnly } },
     });
     assert.strictEqual(fromTest.location.fullPath, '/b/test/demo/Alias.java');
@@ -364,7 +730,9 @@ describe('pathResolver', () => {
     );
 
     for (const folder of [parent, child]) {
-      const [finding] = await resolver.addFullPaths([makeFinding(relative)], {
+      const {
+        findings: [finding],
+      } = await resolver.addFullPaths([makeFinding(relative)], {
         project: { fallback: { folder, roots } },
       });
       assert.strictEqual(finding.location.fullPath, path.join(child.fsPath, relative));
@@ -389,7 +757,7 @@ describe('pathResolver', () => {
         },
       }),
     );
-    const results = await resolver.addFullPaths(
+    const { findings: results } = await resolver.addFullPaths(
       [makeFinding('First.java'), makeFinding('Last.java')],
       { project: { fallback: { folder, roots } } },
       token as CancellationToken,
@@ -421,7 +789,10 @@ describe('pathResolver', () => {
     const ambiguous = makeFinding('demo/Duplicate.java');
     ambiguous.location.fullPath = 'demo/Duplicate.java';
     const lookup = { project: { fallback: { uri, scope: 'all' as const } } };
-    const results = await resolver.addFullPaths([known, missing, ambiguous, missing], lookup);
+    const { findings: results } = await resolver.addFullPaths(
+      [known, missing, ambiguous, missing],
+      lookup,
+    );
     assert.strictEqual(results[0], known);
     assert.deepStrictEqual(
       results.map((finding) => finding.location.fullPath),
@@ -434,7 +805,7 @@ describe('pathResolver', () => {
     );
     assert.strictEqual(results[2].location.sourceResolution, 'unresolved');
     await resolver.addFullPaths([known], lookup);
-    const unavailable = await resolver.addFullPaths([known, missing], {
+    const { findings: unavailable } = await resolver.addFullPaths([known, missing], {
       project: { fallback: 'unavailable' },
     });
     assert.strictEqual(unavailable[0], known);
@@ -464,11 +835,11 @@ describe('pathResolver', () => {
     const finding = makeFinding('demo/Broken.java');
     finding.location.fullPath = '/a/demo/Broken.java';
     for (const isCancellationRequested of [true, false]) {
-      const [result] = await resolver.addFullPaths(
-        [finding],
-        { project: { uri: projectUri, scope: 'all' } },
-        { isCancellationRequested } as CancellationToken,
-      );
+      const {
+        findings: [result],
+      } = await resolver.addFullPaths([finding], { project: { uri: projectUri, scope: 'all' } }, {
+        isCancellationRequested,
+      } as CancellationToken);
       assert.strictEqual(result.type, finding.type);
       assert.strictEqual(result.location.fullPath, undefined);
       assert.strictEqual(result.location.sourceResolution, 'unresolved');
@@ -496,7 +867,7 @@ describe('pathResolver', () => {
       }),
     );
 
-    const results = await resolver.addFullPaths(
+    const { findings: results } = await resolver.addFullPaths(
       [makeFinding('com/acme/Foo.java'), makeFinding('com/acme/Bar.java')],
       { preferredResource: preferredProject },
     );
@@ -528,10 +899,14 @@ describe('pathResolver', () => {
       }),
     );
 
-    const [findingA] = await resolver.addFullPaths([makeFinding('com/acme/Foo.java')], {
+    const {
+      findings: [findingA],
+    } = await resolver.addFullPaths([makeFinding('com/acme/Foo.java')], {
       preferredResource: projectA,
     });
-    const [findingB] = await resolver.addFullPaths([makeFinding('com/acme/Foo.java')], {
+    const {
+      findings: [findingB],
+    } = await resolver.addFullPaths([makeFinding('com/acme/Foo.java')], {
       preferredResource: projectB,
     });
 
@@ -541,14 +916,24 @@ describe('pathResolver', () => {
   });
 });
 
+function bytecodeLookup(output: string) {
+  const selected = vscodeMock.Uri.file(`/b/${output}`) as unknown as Uri;
+  const workspaceFolder = vscodeMock.Uri.file('/b') as unknown as Uri;
+  return { project: { fallback: { selected, workspaceFolder } } };
+}
+
 function makeDeps(overrides: Partial<PathResolverDeps> = {}): PathResolverDeps {
   return {
     requestProjectSourcePaths: async () => new Map(),
     getClasspaths: async () => undefined,
+    getClasspathsOutcome: async () => assert.fail('Unexpected bytecode classpath lookup'),
     getProjectRootPaths: async () => [],
     getPrimaryWorkspaceFolder: () => undefined,
     realpath: async (candidate) => candidate,
     statPath: async () => {
+      throw new Error('not found');
+    },
+    statLocalPath: async () => {
       throw new Error('not found');
     },
     logger: { log: () => undefined },

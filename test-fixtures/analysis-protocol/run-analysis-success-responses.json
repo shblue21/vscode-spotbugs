@@ -1,0 +1,96 @@
+{
+  "sourcePackage": {
+    "results": [
+      {
+        "type": "ICAST_BAD_SHIFT_AMOUNT",
+        "className": "demo.extra.Shift",
+        "realSourcePath": "demo/extra/Shift.java"
+      }
+    ],
+    "errors": [],
+    "stats": {
+      "findingCount": 1,
+      "targetCount": 1
+    },
+    "reportSummary": {
+      "analyzedCodeSize": 4,
+      "analyzedClassCount": 1,
+      "analyzedPackageCount": 1,
+      "analyzedClassNames": [
+        "demo.extra.Shift"
+      ],
+      "analyzedSourcePaths": [
+        "demo/extra/Shift.java"
+      ],
+      "analyzedOutputDepth": 2
+    }
+  },
+  "artifactPackage": {
+    "results": [
+      {
+        "type": "ICAST_BAD_SHIFT_AMOUNT",
+        "className": "demo.extra.Shift",
+        "realSourcePath": "demo/extra/Shift.java"
+      }
+    ],
+    "errors": [],
+    "stats": {
+      "findingCount": 1,
+      "targetCount": 1
+    },
+    "reportSummary": {
+      "analyzedCodeSize": 4,
+      "analyzedClassCount": 1,
+      "analyzedPackageCount": 1,
+      "analyzedClassNames": [
+        "demo.extra.Shift"
+      ],
+      "analyzedSourcePaths": [
+        "demo/extra/Shift.java"
+      ]
+    }
+  },
+  "unknownSource": {
+    "results": [
+      {
+        "type": "ICAST_BAD_SHIFT_AMOUNT",
+        "className": "demo.extra.Shift",
+        "realSourcePath": "demo/extra/<Unknown>"
+      }
+    ],
+    "errors": [],
+    "stats": {
+      "findingCount": 1,
+      "targetCount": 1
+    },
+    "reportSummary": {
+      "analyzedCodeSize": 3,
+      "analyzedClassCount": 1,
+      "analyzedPackageCount": 1,
+      "analyzedClassNames": [
+        "demo.extra.Shift"
+      ],
+      "analyzedSourcePaths": [],
+      "unknownSourcePackages": [
+        "demo.extra"
+      ],
+      "analyzedOutputDepth": 0
+    }
+  },
+  "filtered": {
+    "results": [],
+    "errors": [],
+    "stats": {
+      "findingCount": 0,
+      "targetCount": 1
+    },
+    "reportSummary": {
+      "analyzedCodeSize": 4,
+      "analyzedClassCount": 1,
+      "analyzedPackageCount": 1,
+      "analyzedClassNames": [
+        "demo.extra.Shift"
+      ]
+    }
+  }
+}

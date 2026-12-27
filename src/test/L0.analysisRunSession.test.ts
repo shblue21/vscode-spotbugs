@@ -344,6 +344,33 @@ describe('analysisRunSession file analysis', () => {
     }
   });
 
+  it('preserves diagnostics on bytecode source lookup failure but refreshes on a valid miss', async () => {
+    const uri = mock.Uri.file('/workspace/bin') as unknown as Uri;
+    const finding = createFinding();
+    finding.location = { realSourcePath: 'Foo.java', sourceResolution: 'unresolved' };
+
+    for (const kind of ['returned-files', 'folder'] as const) {
+      const { args, shownResults, diagnosticUpdates } = createFileHarness();
+      const diagnosticScope = { kind, uri };
+      const selection = { kind: 'source' as const, resource: uri };
+      const result: AnalysisExecutionResult = {
+        outcome: { findings: [finding], bytecodeSourceLookupFailed: true },
+        reportRuns: [{ projectUri: uri.toString(), findings: [finding] }],
+        context: { resolutionIssues: [], diagnosticScope },
+      };
+      args.dependencies.analyzeFileDetailed = async () => result;
+
+      await runFileAnalysisSession({ ...args, selection });
+      assert.strictEqual(shownResults.length, 1);
+      assert.deepStrictEqual(shownResults[0], [[finding], uri, result.reportRuns]);
+      assert.strictEqual(diagnosticUpdates.length, 0);
+
+      result.outcome = { findings: [finding] };
+      await runFileAnalysisSession({ ...args, selection });
+      assert.deepStrictEqual(diagnosticUpdates, [[diagnosticScope, [finding]]]);
+    }
+  });
+
   it('shows incomplete project findings without replacing existing diagnostics', async () => {
     const { args, calls, shownResults } = createFileHarness();
     const finding = createFinding();

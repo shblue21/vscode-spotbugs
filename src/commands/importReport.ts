@@ -49,7 +49,7 @@ export async function importXmlReport(
         const mapped = mapBugsToFindings(bugs);
         const project = await selectReportProject(mapped, token, isCurrent);
         if (!project || !isCurrent()) return;
-        const findings = await addFullPaths(mapped, { project }, token);
+        const { findings } = await addFullPaths(mapped, { project }, token);
         if (!isCurrent()) return;
         report = resourceReportRun(reportUri.toString(), { findings, warnings, reportSummary });
       } catch (error) {

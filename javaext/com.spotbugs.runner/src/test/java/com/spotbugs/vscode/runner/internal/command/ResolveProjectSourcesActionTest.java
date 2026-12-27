@@ -265,6 +265,46 @@ public class ResolveProjectSourcesActionTest {
         assertEquals("INVALID_ARGUMENT", firstError(executeFor(List.of(), paths, false, "all", List.of("relative"))));
     }
 
+    @Test
+    public void prefersOnlyKnownFallbackRootsForFolderLookups() throws Exception {
+        String root = folder.newFolder("app").toURI().toString();
+        List<String> roots = List.of(root);
+        for (Object invalid : Arrays.asList(null, true, List.of(1), List.of("relative"), List.of(root + "other"))) {
+            JsonObject response = executeFor(List.of(), "[]", false, "all", roots, invalid);
+            assertEquals("INVALID_ARGUMENT", firstError(response));
+        }
+        assertEquals("INVALID_ARGUMENT", firstError(executeFor(List.of(root), "[]", false, "all", roots, roots)));
+        assertEquals("INVALID_ARGUMENT", firstError(executeFor(List.of(), "[]", false, "runtime", roots, roots)));
+        assertEquals("ANALYSIS_CANCELLED", firstError(executeFor(List.of(), "[]", true, "all", roots, roots)));
+    }
+
+    @Test
+    public void prefersAnAliasWithoutSkippingLaterConflicts() throws Exception {
+        Path first = folder.newFolder("aaa").toPath();
+        Path last = folder.newFolder("zzz").toPath();
+        Path source = Files.createFile(first.resolve("Shared.java"));
+        Path alias = Files.createLink(last.resolve("Shared.java"), source);
+        Files.createFile(first.resolve("Conflict.java"));
+        Files.createFile(last.resolve("Conflict.java"));
+        Path peer = Files.createFile(last.resolve("Peer.java"));
+        String a = first.toUri().toString();
+        String z = last.toUri().toString();
+        String paths = "[\"Shared.java\",\"Conflict.java\",\"Peer.java\"]";
+        for (List<String> roots : List.of(List.of(a, z), List.of(z, a))) {
+            JsonObject original = executeFor(List.of(), paths, false, "all", roots);
+            JsonObject matches = original.getAsJsonArray("results").get(0).getAsJsonObject();
+            assertEquals(alias.toString(), matches.get("Shared.java").getAsString());
+            for (Path preferred : List.of(source, alias)) {
+                String uri = preferred.getParent().toUri().toString();
+                JsonObject response = executeFor(List.of(), paths, false, "all", roots, List.of(uri));
+                JsonObject resolved = response.getAsJsonArray("results").get(0).getAsJsonObject();
+                assertEquals(preferred.toString(), resolved.get("Shared.java").getAsString());
+                assertFalse(resolved.has("Conflict.java"));
+                assertEquals(peer.toString(), resolved.get("Peer.java").getAsString());
+            }
+        }
+    }
+
     private static ProjectSources sources(String root, Path source, boolean test) {
         IPath path = new org.eclipse.core.runtime.Path(root);
         IClasspathEntry entry = sourceEntry(path, test);

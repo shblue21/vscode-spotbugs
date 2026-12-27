@@ -5,6 +5,7 @@ import { buildAnalysisRequestPayload } from '../lsp/analysisRequestBuilder';
 import type { AnalysisExecutionUnit } from '../model/analysisExecutionUnit';
 import type { AnalysisExecutorDeps } from '../services/analysisExecution';
 import type { Finding } from '../model/finding';
+import { readAnalysisProtocolFixtureJson } from './helpers/analysisProtocolFixtures';
 import { installVscodeMock, resetVscodeMock } from './helpers/mockVscode';
 
 type AnalysisExecutionModule = typeof import('../services/analysisExecution');
@@ -62,7 +63,7 @@ function makeDeps(overrides: Partial<AnalysisExecutorDeps> = {}): AnalysisExecut
       },
     }),
     mapBugsToFindings: () => [],
-    addFullPaths: async (findings) => findings,
+    addFullPaths: async (findings) => ({ findings }),
     logger: {
       log: () => undefined,
       error: () => undefined,
@@ -321,7 +322,7 @@ describe('analysisExecution', () => {
           assert.deepStrictEqual(findings, [mappedFinding]);
           addFullPathsProject = lookup?.preferredResource;
           addFullPathsSourcepaths = lookup?.roots;
-          return [enrichedFinding];
+          return { findings: [enrichedFinding] };
         },
       }),
     );
@@ -340,6 +341,57 @@ describe('analysisExecution', () => {
     assert.strictEqual(outcome.stats?.durationMs, 12);
     assert.strictEqual(outcome.reportSummary?.analyzedClassCount, 3);
     assert.strictEqual(outcome.nativeSarif, '{"version":"2.1.0","runs":[]}');
+  });
+
+  it('separates source lookup, diagnostic coverage and report metrics from the same run', async () => {
+    const { createAnalysisExecutor } = loadAnalysisExecution();
+    const { sourcePackage } = readAnalysisProtocolFixtureJson<{ sourcePackage: unknown }>(
+      'run-analysis-success-responses.json',
+    );
+    const target = makeTarget(installVscodeMock());
+    target.options = {
+      includeBaselineXml: false,
+      includeAnalyzedClassNames: true,
+      includeAnalyzedSourcePaths: true,
+    };
+    let lookup: Parameters<AnalysisExecutorDeps['addFullPaths']>[1];
+    const executor = createAnalysisExecutor({
+      runSpotBugsAnalysis: async ({ payload }) => {
+        assert.strictEqual('includeBaselineXml' in payload, false);
+        assert.strictEqual(payload.includeAnalyzedClassNames, true);
+        assert.strictEqual(payload.includeAnalyzedSourcePaths, true);
+        return JSON.stringify(sourcePackage);
+      },
+      addFullPaths: async (findings, context) => {
+        lookup = context;
+        return { findings, bytecodeSourceLookupFailed: true };
+      },
+    });
+
+    const outcome = await executor.run({ effort: 'default' }, target);
+    assert.deepStrictEqual(lookup, {
+      ...target.sourceLookup,
+      analyzedSources: {
+        paths: new Set(['demo/extra/Shift.java']),
+        unknownPackages: new Set(),
+        outputDepth: 2,
+      },
+    });
+    assert.strictEqual('analyzedSources' in target.sourceLookup, false);
+    assert.strictEqual('analyzedSources' in outcome, false);
+    assert.strictEqual(outcome.bytecodeSourceLookupFailed, true);
+    assert.deepStrictEqual(
+      outcome.findings.map((finding) => finding.location.realSourcePath),
+      ['demo/extra/Shift.java'],
+    );
+    assert.strictEqual(outcome.warnings, undefined);
+    assert.strictEqual(outcome.failure, undefined);
+    assert.deepStrictEqual(outcome.analyzedClassNames, new Set(['demo.extra.Shift']));
+    assert.deepStrictEqual(outcome.reportSummary, {
+      analyzedCodeSize: 4,
+      analyzedClassCount: 1,
+      analyzedPackageCount: 1,
+    });
   });
 
   it('keeps the analysis-start sourcepath snapshot through backend execution', async () => {
@@ -370,7 +422,7 @@ describe('analysisExecution', () => {
         mapBugsToFindings: () => [makeFinding()],
         addFullPaths: async (findings, lookup) => {
           enrichmentSourcepaths = lookup?.roots;
-          return findings;
+          return { findings };
         },
       }),
     );

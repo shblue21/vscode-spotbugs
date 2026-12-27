@@ -4,26 +4,39 @@ import * as path from 'path';
 import { Logger } from '../core/logger';
 import { requestProjectSourcePaths } from '../lsp/javaLsGateway';
 import type {
+  BytecodeFolderLookup,
   ProjectLookupPolicy,
+  ProjectSourceScope,
   SourceFolderLookup,
   SourceLookupContext,
 } from '../model/analysisExecutionUnit';
+import type { AnalyzedSources, SourceLookupMetadata } from '../model/analysisMetadata';
+import type { ResolvedFindings } from '../model/analysisOutcome';
 import type { Finding } from '../model/finding';
-import { getClasspaths } from './classpathService';
-import { isPathInsideOrEqual, samePath } from './pathIdentity';
+import { getClasspaths, getClasspathsOutcome } from './classpathService';
+import { findContainingRoot, isPathInsideOrEqual, samePath } from './pathIdentity';
 import { getProjectRootPaths } from './projectDiscovery';
-import { getPrimaryWorkspaceFolder } from './workspaceRoots';
+import {
+  bytecodeLayout,
+  bytecodeSourceRoots,
+  SOURCE_LOOKUP_ROOTS,
+  type BytecodeLayout,
+} from './sourceLookupPolicy';
+import { getPrimaryWorkspaceFolder, getWorkspaceFolderUris } from './workspaceRoots';
 
 const SOURCE_ROOTS = [['src', 'main', 'java'], ['src', 'test', 'java'], ['src'], []] as const;
+const PROJECT_MARKERS = ['pom.xml', 'build.gradle', 'build.gradle.kts', '.project'];
 
 type LoggerLike = Pick<typeof Logger, 'log'>;
 
 export interface PathResolverDeps {
   requestProjectSourcePaths: typeof requestProjectSourcePaths;
   getClasspaths: typeof getClasspaths;
+  getClasspathsOutcome: typeof getClasspathsOutcome;
   getProjectRootPaths: typeof getProjectRootPaths;
   getPrimaryWorkspaceFolder: typeof getPrimaryWorkspaceFolder;
   statPath(candidate: string): Promise<Pick<FileStat, 'type'>>;
+  statLocalPath(candidate: string): Promise<Pick<fs.BigIntStats, 'dev' | 'ino' | 'isFile'>>;
   realpath(candidate: string): Promise<string>;
   logger: LoggerLike;
 }
@@ -31,9 +44,11 @@ export interface PathResolverDeps {
 const defaultDeps: PathResolverDeps = {
   requestProjectSourcePaths,
   getClasspaths,
+  getClasspathsOutcome,
   getProjectRootPaths,
   getPrimaryWorkspaceFolder,
   statPath: async (candidate) => workspace.fs.stat(Uri.file(candidate)),
+  statLocalPath: (candidate) => fs.promises.stat(candidate, { bigint: true }),
   realpath: (candidate) => fs.promises.realpath(candidate),
   logger: Logger,
 };
@@ -55,6 +70,171 @@ function buildWorkspaceSourceLookup(
   };
 }
 
+function buildFolderSourceLookup(
+  roots: SourceFolderLookup['roots'],
+  hasLinkedOutputPeers: boolean,
+) {
+  const fallbackRootUris = roots.map(({ root }) => Uri.file(root).toString());
+  const target = { projectUris: [], fallbackRootUris };
+  if (!hasLinkedOutputPeers) return target;
+
+  const preferredRootUris = fallbackRootUris.filter((_, index) => roots[index].canLink);
+  return { ...target, preferredRootUris };
+}
+
+function ignoreMissingPath(error: NodeJS.ErrnoException): undefined {
+  if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return undefined;
+  throw error;
+}
+
+function readEntries(folder: string) {
+  return fs.promises.readdir(folder, { withFileTypes: true }).catch(ignoreMissingPath);
+}
+
+// Package metadata spans all outputs. Require the next package segment on disk here.
+function hasCompiledSubpackage(
+  files: readonly fs.Dirent[],
+  packageDirs: ReadonlySet<string>,
+  prefix: string,
+): boolean {
+  const subdirs = new Set<string>();
+  for (const file of files) {
+    if (file.isDirectory()) subdirs.add(file.name);
+  }
+  if (!subdirs.size) return false;
+
+  for (const pkg of packageDirs) {
+    if (!pkg.startsWith(prefix)) continue;
+    const [child] = pkg.slice(prefix.length).split('/', 1);
+    if (subdirs.has(child)) return true;
+  }
+  return false;
+}
+
+/** Find the nearest source boundary, preserving workspace aliases. */
+async function findBytecodeSourceFolder(
+  selected: string,
+  project: string,
+  { start, output, outputSet }: BytecodeLayout,
+  sources: AnalyzedSources | undefined,
+  token?: CancellationToken,
+): Promise<string> {
+  if (!sources || (!sources.paths.size && !sources.unknownPackages.size)) return start;
+
+  const { paths, unknownPackages, outputDepth } = sources;
+  const standardOutput = outputSet !== undefined;
+  const unverifiedCustomOutput = !standardOutput && outputDepth === undefined;
+  let siblingPackages: Set<string> | undefined;
+  if (!standardOutput && outputDepth !== undefined && outputDepth > 0) {
+    // A partial selection omits sibling packages from the runner's source metadata.
+    const branch = path.relative(output, selected).split(path.sep)[0];
+    siblingPackages = new Set();
+    for (const entry of (await readEntries(output)) ?? []) {
+      if (token?.isCancellationRequested) return start;
+      if (PROJECT_MARKERS.includes(entry.name)) return output;
+      if (entry.isDirectory() && entry.name !== branch) siblingPackages.add(entry.name);
+    }
+  }
+
+  const unknownDirs = new Set([...unknownPackages].map((name) => name.replaceAll('.', '/')));
+  const packageDirs = new Set(unknownDirs);
+  for (const source of paths) {
+    packageDirs.add(source.substring(0, source.lastIndexOf('/')));
+  }
+  const candidates = SOURCE_LOOKUP_ROOTS.map((marker) => marker.slice(1));
+
+  async function hasAnalyzedSources(current: string, root: string, children: fs.Dirent[]) {
+    const entries = new Map(children.map((entry) => [entry.name, entry]));
+    const aboveSelection = !samePath(current, selected);
+    for (const dir of packageDirs) {
+      if (token?.isCancellationRequested) return false;
+      const top = entries.get(dir.split('/', 1)[0]);
+      if (dir && !top) continue;
+      // A package can survive source deletion or be a broken link. Neither permits ascent.
+      if (root && dir) {
+        if (top?.isSymbolicLink()) return true;
+        const entry = await fs.promises
+          .lstat(path.join(current, root, dir))
+          .catch(ignoreMissingPath);
+        if (entry?.isSymbolicLink()) return true;
+        if (!entry?.isDirectory()) continue;
+        if (aboveSelection && !unverifiedCustomOutput) return true;
+      }
+      const files = dir ? await readEntries(path.join(current, root, dir)) : children;
+      if (!files) continue;
+      // Without a verified layout, src itself may be a compiled package.
+      if (root && dir && !files.some((file) => file.isFile() && /\.class$/i.test(file.name))) {
+        if (aboveSelection || !hasCompiledSubpackage(files, packageDirs, `${root}/${dir}/`)) {
+          return true;
+        }
+      }
+      const hasUnknownSource = unknownDirs.has(dir);
+      for (const file of files) {
+        if (!file.isFile() && !file.isSymbolicLink()) continue;
+        if (
+          paths.has(path.posix.join(dir, file.name)) ||
+          (hasUnknownSource && /\.java$/i.test(file.name))
+        ) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  async function isSourceBoundary(current: string, entries: fs.Dirent[]) {
+    const branch = path.relative(current, selected).split(path.sep)[0];
+    const aboveSelection = branch !== '';
+    const peers = aboveSelection ? entries.filter((entry) => entry.name !== branch) : entries;
+    if (peers.some(({ name }) => PROJECT_MARKERS.includes(name))) return true;
+
+    const directories = new Set<string>();
+    for (const entry of peers) {
+      if (!entry.isDirectory() && !entry.isSymbolicLink()) continue;
+      const sourceRoot = entry.name === 'src' || entry.name === 'java';
+      if (sourceRoot && ((aboveSelection && standardOutput) || entry.isSymbolicLink())) return true;
+      directories.add(entry.name);
+    }
+
+    for (const root of candidates) {
+      if (token?.isCancellationRequested) return true;
+      if (root && !directories.has(root.split('/')[0])) continue;
+      const children = root ? await readEntries(path.join(current, root)) : peers;
+      if (!children?.length) continue;
+      if (root) {
+        for (const child of children) {
+          if (token?.isCancellationRequested) return true;
+          if (child.isFile() && /\.java$/i.test(child.name)) return true;
+          if (!siblingPackages?.has(child.name)) continue;
+          if (child.isSymbolicLink()) return true;
+          if (!child.isDirectory()) continue;
+          const files = await readEntries(path.join(current, root, child.name));
+          if (files?.some((file) => !file.isDirectory() && /\.java$/i.test(file.name))) {
+            return true;
+          }
+        }
+      }
+      if (await hasAnalyzedSources(current, root, children)) return true;
+    }
+    // With no depth, carry only the preceding ancestor's package context.
+    siblingPackages = unverifiedCustomOutput && aboveSelection ? directories : undefined;
+    return false;
+  }
+
+  // The selection may itself be a module containing multiple outputs.
+  if (outputDepth === undefined && !samePath(selected, project)) {
+    const entries = await readEntries(selected);
+    if (entries?.length && (await isSourceBoundary(selected, entries))) return selected;
+  }
+
+  for (let current = start; !samePath(current, project); current = path.dirname(current)) {
+    if (token?.isCancellationRequested) return current;
+    const entries = await readEntries(current);
+    if (!entries?.length || (await isSourceBoundary(current, entries))) return current;
+  }
+  return project;
+}
+
 export function createPathResolver(overrides: Partial<PathResolverDeps> = {}) {
   const deps: PathResolverDeps = { ...defaultDeps, ...overrides };
 
@@ -74,6 +254,27 @@ export function createPathResolver(overrides: Partial<PathResolverDeps> = {}) {
     try {
       const { type } = await deps.statPath(candidate);
       return (type & FileType.File) !== 0;
+    } catch {
+      return false;
+    }
+  }
+
+  async function isSameLocalFile(file: string, candidate: string): Promise<boolean> {
+    try {
+      const [source, alias] = await Promise.all([
+        deps.statLocalPath(file),
+        deps.statLocalPath(candidate),
+      ]);
+      // A volume ID can be unavailable, and ReFS can report -1 for an unusable 64-bit file ID.
+      return (
+        source.isFile() &&
+        alias.isFile() &&
+        source.dev !== 0n &&
+        source.ino !== 0n &&
+        source.ino !== -1n &&
+        source.dev === alias.dev &&
+        source.ino === alias.ino
+      );
     } catch {
       return false;
     }
@@ -119,20 +320,160 @@ export function createPathResolver(overrides: Partial<PathResolverDeps> = {}) {
     return resolveWithSourcepaths(realSourcePath, sourcepaths, deps.getProjectRootPaths);
   }
 
-  async function resolveFolderSources(
-    { folder, roots }: SourceFolderLookup,
+  async function resolveBytecodeSources(
+    lookup: BytecodeFolderLookup,
+    sources: AnalyzedSources | undefined,
     paths: readonly string[],
     token?: CancellationToken,
-  ): Promise<ReadonlyMap<string, string>> {
-    if (!roots.some(({ canLink }) => canLink)) return new Map();
+  ): Promise<ReadonlyMap<string, string> | undefined> {
+    const { selected, workspaceFolder } = lookup;
+    // A project may have been registered since planning, or own the target of a directory link.
+    const projects = await deps.getProjectRootPaths({ includeWorkspaceFallback: false, token });
+    if (token?.isCancellationRequested) return new Map();
+    const logicalOwner = findContainingRoot(selected.fsPath, projects);
+    if (logicalOwner && !isPathInsideOrEqual(workspaceFolder.fsPath, logicalOwner)) {
+      return new Map();
+    }
 
-    const fallbackRootUris = roots.map(({ root }) => Uri.file(root).toString());
-    const matches = await deps.requestProjectSourcePaths(
-      { projectUris: [], fallbackRootUris },
+    const realSelected = await deps.realpath(selected.fsPath);
+    if (token?.isCancellationRequested) return new Map();
+    const physicalOwner = findContainingRoot(realSelected, projects);
+    if (logicalOwner && physicalOwner && !samePath(logicalOwner, physicalOwner)) return new Map();
+    const owner = physicalOwner ?? logicalOwner;
+    const project = owner ? Uri.file(owner) : workspaceFolder;
+    const location = physicalOwner ? realSelected : selected.fsPath;
+    const layout = bytecodeLayout(location, project.fsPath, sources?.outputDepth);
+    if (!layout) return new Map();
+
+    // Query all source mappings before narrowing to the selected output.
+    const outcome = await deps.getClasspathsOutcome(project, {
+      expectedProjectRoot: project,
+      projectAnalysis: true,
+      scope: 'test',
+      token,
+    });
+    if (token?.isCancellationRequested) return new Map();
+    if (outcome.status === 'resolved') {
+      const { sourceOutputs = {}, hasVerifiedProjectLink } = outcome.classpath;
+      const mapped = findContainingRoot(location, Object.values(sourceOutputs));
+      if (mapped) {
+        // A directory inside a registered output may itself contain a separate build.
+        const requireExactOutput =
+          sources?.outputDepth !== undefined || (physicalOwner !== undefined && !logicalOwner);
+        if (requireExactOutput && !samePath(mapped, layout.output)) return new Map();
+        const roots = Object.entries(sourceOutputs)
+          .filter(
+            ([root, output]) =>
+              samePath(output, mapped) && isPathInsideOrEqual(project.fsPath, root),
+          )
+          .map(([root]) => ({ root, canLink: true }));
+        const scope = hasVerifiedProjectLink ? 'runtime' : 'all';
+        return resolveFolderSources({ folder: project, roots, scope }, paths, token);
+      }
+    } else if (outcome.issues.some((issue) => issue.code === 'JAVA_PROJECT_METADATA_MISMATCH')) {
+      return new Map();
+    }
+
+    // Never replace a registered owner's missing mapping with another project's sources.
+    if (owner) return new Map();
+
+    const folder = await findBytecodeSourceFolder(location, project.fsPath, layout, sources, token);
+    if (token?.isCancellationRequested) return new Map();
+    // A boundary at the selected folder stops ascent but cannot establish output ownership.
+    if (samePath(folder, location) && !samePath(location, project.fsPath)) return new Map();
+
+    const logical = bytecodeSourceRoots(folder, layout.outputSet);
+    if (samePath(location, realSelected)) return resolveFolderSources(logical, paths, token);
+
+    const peers = await linkedOutputPeers(lookup, folder, realSelected, sources, token);
+    if (token?.isCancellationRequested) return new Map();
+    return resolveFolderSources(
+      {
+        folder: logical.folder,
+        roots: [...logical.roots, ...peers],
+        hasLinkedOutputPeers: peers.length > 0,
+      },
       paths,
-      'all',
       token,
     );
+  }
+
+  async function linkedOutputPeers(
+    { selected, workspaceFolder }: BytecodeFolderLookup,
+    folder: string,
+    realSelected: string,
+    sources: AnalyzedSources | undefined,
+    token?: CancellationToken,
+  ): Promise<SourceFolderLookup['roots']> {
+    const realWorkspace = await deps.realpath(workspaceFolder.fsPath);
+    // A linked workspace alone does not introduce a second output location.
+    const expected = path.join(
+      realWorkspace,
+      path.relative(workspaceFolder.fsPath, selected.fsPath),
+    );
+    if (token?.isCancellationRequested || samePath(expected, realSelected)) return [];
+
+    // A nested workspace opened through an alias may be more specific than a direct match.
+    const realRoots = [realWorkspace];
+    for (const uri of getWorkspaceFolderUris()) {
+      if (uri.scheme !== 'file' || samePath(uri.fsPath, workspaceFolder.fsPath)) continue;
+      const root = await deps.realpath(uri.fsPath).catch(() => undefined);
+      if (token?.isCancellationRequested) return [];
+      if (root) realRoots.push(root);
+    }
+    const boundary = findContainingRoot(realSelected, realRoots);
+    if (!boundary) return [];
+    const layout = bytecodeLayout(realSelected, boundary, sources?.outputDepth);
+    if (!layout) return [];
+
+    // Include an independent workspace root, but stop before a shared ancestor.
+    const realFolder = samePath(folder, workspaceFolder.fsPath)
+      ? realWorkspace
+      : await deps.realpath(folder);
+    if (token?.isCancellationRequested) return [];
+    let limit = layout.start;
+    while (!samePath(limit, boundary) && !isPathInsideOrEqual(limit, realFolder)) {
+      limit = path.dirname(limit);
+    }
+    const peer = samePath(layout.start, limit)
+      ? limit
+      : await findBytecodeSourceFolder(realSelected, limit, layout, sources, token);
+    if (isPathInsideOrEqual(peer, realFolder)) return [];
+
+    // These roots can veto a conflicting match but cannot supply a source link.
+    return bytecodeSourceRoots(peer, layout.outputSet).roots.map(({ root }) => ({
+      root,
+      canLink: false,
+    }));
+  }
+
+  async function resolveFolderSources(
+    {
+      folder,
+      roots,
+      scope,
+      hasLinkedOutputPeers = false,
+    }: SourceFolderLookup & {
+      scope?: ProjectSourceScope;
+      hasLinkedOutputPeers?: boolean;
+    },
+    paths: readonly string[],
+    token?: CancellationToken,
+  ): Promise<ReadonlyMap<string, string> | undefined> {
+    if (!roots.some(({ canLink }) => canLink)) return new Map();
+
+    // An empty map is a valid answer. Only a failed lookup command returns undefined.
+    const target = scope ? folder.toString() : buildFolderSourceLookup(roots, hasLinkedOutputPeers);
+    let matches: ReadonlyMap<string, string>;
+    try {
+      matches = await deps.requestProjectSourcePaths(target, paths, scope ?? 'all', token);
+    } catch (error) {
+      if (token?.isCancellationRequested) return new Map();
+      deps.logger.log(`Project source lookup failed for ${folder}: ${String(error)}`);
+      return undefined;
+    }
+
+    // JDT checks exclusions and uniqueness. Require each match to belong to a mapped root.
     const resolved = new Map<string, string>();
     if (!matches.size || token?.isCancellationRequested) return resolved;
 
@@ -143,24 +484,30 @@ export function createPathResolver(overrides: Partial<PathResolverDeps> = {}) {
       if (!owner) continue;
 
       const realFile = await deps.realpath(file).catch(() => undefined);
-      if (!realFile || !isPathInsideOrEqual(realFolder, realFile)) continue;
-
-      // Express the real file under the selected folder so a linked workspace keeps its URI.
-      const localFile = path.join(folder.fsPath, path.relative(realFolder, realFile));
-      if (
-        !samePath(file, localFile) &&
-        isPathInsideOrEqual(folder.fsPath, localFile) &&
-        roots.some(({ root, canLink }) => canLink && samePath(path.join(root, relative), localFile))
-      ) {
-        resolved.set(relative, localFile);
+      if (!realFile) continue;
+      const isLocal = isPathInsideOrEqual(realFolder, realFile);
+      if (isLocal) {
+        // Express the real file under the selected folder so a linked workspace keeps its URI.
+        const localFile = path.join(folder.fsPath, path.relative(realFolder, realFile));
+        if (
+          !samePath(file, localFile) &&
+          isPathInsideOrEqual(folder.fsPath, localFile) &&
+          roots.some(
+            ({ root, canLink }) => canLink && samePath(path.join(root, relative), localFile),
+          )
+        ) {
+          resolved.set(relative, localFile);
+          continue;
+        }
+        if (owner.canLink && isPathInsideOrEqual(folder.fsPath, file)) {
+          resolved.set(relative, file);
+          continue;
+        }
+      } else if (!hasLinkedOutputPeers || !owner.canLink) {
         continue;
       }
-      if (owner.canLink && isPathInsideOrEqual(folder.fsPath, file)) {
-        resolved.set(relative, file);
-        continue;
-      }
 
-      // Java may return a peer's alias. Reveal the same file through a compatible selected root.
+      // A local hard link may have been replaced since Java checked Files.isSameFile.
       for (const { root, canLink } of roots) {
         if (token?.isCancellationRequested) break;
         if (!canLink) continue;
@@ -168,10 +515,14 @@ export function createPathResolver(overrides: Partial<PathResolverDeps> = {}) {
         const candidate = path.join(root, relative);
         if (!isPathInsideOrEqual(folder.fsPath, candidate)) continue;
         const realCandidate = await deps.realpath(candidate).catch(() => undefined);
-        if (realCandidate && samePath(realCandidate, realFile)) {
-          resolved.set(relative, candidate);
-          break;
-        }
+        if (!realCandidate || !isPathInsideOrEqual(realFolder, realCandidate)) continue;
+        const isValidAlias = isLocal
+          ? samePath(realCandidate, realFile)
+          : await isSameLocalFile(file, candidate);
+        if (!isValidAlias) continue;
+
+        resolved.set(relative, candidate);
+        break;
       }
     }
     if (token?.isCancellationRequested) resolved.clear();
@@ -181,23 +532,28 @@ export function createPathResolver(overrides: Partial<PathResolverDeps> = {}) {
   async function resolveProjectFindings(
     findings: Finding[],
     lookup: ProjectLookupPolicy,
+    sources: AnalyzedSources | undefined,
     token?: CancellationToken,
-  ): Promise<Finding[]> {
+  ): Promise<ResolvedFindings> {
     const fallbackOnly = typeof lookup === 'object' && 'fallback' in lookup;
     const target = fallbackOnly ? lookup.fallback : lookup;
     const shouldKeepFullPath = (finding: Finding) =>
       fallbackOnly && path.isAbsolute(finding.location.fullPath ?? '');
 
     const paths = new Set<string>();
+    const bytecode = typeof target === 'object' && 'selected' in target;
     for (const finding of findings) {
       if (shouldKeepFullPath(finding)) continue;
       const { realSourcePath } = finding.location;
+      if (bytecode && realSourcePath && path.basename(realSourcePath) === '<Unknown>') continue;
       if (realSourcePath) paths.add(realSourcePath);
     }
-    let resolved: ReadonlyMap<string, string> = new Map();
+    let resolved: ReadonlyMap<string, string> | undefined = new Map();
     if (target !== 'unavailable' && paths.size > 0 && !token?.isCancellationRequested) {
       try {
-        if ('folder' in target) {
+        if (bytecode) {
+          resolved = await resolveBytecodeSources(target, sources, [...paths], token);
+        } else if ('folder' in target) {
           resolved = await resolveFolderSources(target, [...paths], token);
         } else {
           const workspaceLookup = 'projectRoots' in target;
@@ -212,17 +568,22 @@ export function createPathResolver(overrides: Partial<PathResolverDeps> = {}) {
         }
       } catch (error) {
         if (!token?.isCancellationRequested) {
-          const resource =
-            'uri' in target ? target.uri : 'folder' in target ? target.folder : 'workspace';
+          const resource = bytecode
+            ? target.selected
+            : 'uri' in target
+              ? target.uri
+              : 'folder' in target
+                ? target.folder
+                : 'workspace';
           deps.logger.log(`Project source lookup failed for ${resource}: ${String(error)}`);
         }
       }
     }
 
-    return findings.map((finding) => {
+    const mapped = findings.map((finding): Finding => {
       if (shouldKeepFullPath(finding)) return finding;
       const { location } = finding;
-      const fullPath = location.realSourcePath ? resolved.get(location.realSourcePath) : undefined;
+      const fullPath = location.realSourcePath ? resolved?.get(location.realSourcePath) : undefined;
       return {
         ...finding,
         location: fullPath
@@ -230,19 +591,22 @@ export function createPathResolver(overrides: Partial<PathResolverDeps> = {}) {
           : { ...location, fullPath: undefined, sourceResolution: 'unresolved' },
       };
     });
+    return bytecode && resolved === undefined
+      ? { findings: mapped, bytecodeSourceLookupFailed: true }
+      : { findings: mapped };
   }
 
   async function addFullPaths(
     findings: Finding[],
-    lookup: SourceLookupContext = {},
+    lookup: SourceLookupContext & SourceLookupMetadata = {},
     token?: CancellationToken,
-  ): Promise<Finding[]> {
+  ): Promise<ResolvedFindings> {
     if (!findings.length) {
-      return [];
+      return { findings: [] };
     }
 
     if (lookup.project !== undefined) {
-      return resolveProjectFindings(findings, lookup.project, token);
+      return resolveProjectFindings(findings, lookup.project, lookup.analyzedSources, token);
     }
 
     const { preferredResource, roots: sourcepaths } = lookup;
@@ -302,7 +666,7 @@ export function createPathResolver(overrides: Partial<PathResolverDeps> = {}) {
         resolved.push(finding);
       }
     }
-    return resolved;
+    return { findings: resolved };
   }
 
   return { addFullPaths, resolveSourceFullPath };
