@@ -468,11 +468,14 @@ export function createPathResolver(overrides: Partial<PathResolverDeps> = {}) {
   ): Promise<ReadonlyMap<string, string> | undefined> {
     if (!roots.some(({ canLink }) => canLink)) return new Map();
 
-    // An empty map is a valid answer. Only a failed lookup command returns undefined.
+    // An empty map is a valid miss. If we cannot verify the folder, no match can be trusted.
     const target = scope ? folder.toString() : buildFolderSourceLookup(roots, hasLinkedOutputPeers);
     let matches: ReadonlyMap<string, string>;
+    let realFolder: string;
     try {
       matches = await deps.requestProjectSourcePaths(target, paths, scope ?? 'all', token);
+      if (!matches.size || token?.isCancellationRequested) return new Map();
+      realFolder = await deps.realpath(folder.fsPath);
     } catch (error) {
       if (token?.isCancellationRequested) return new Map();
       deps.logger.log(`Project source lookup failed for ${folder}: ${String(error)}`);
@@ -481,9 +484,6 @@ export function createPathResolver(overrides: Partial<PathResolverDeps> = {}) {
 
     // JDT checks exclusions and uniqueness. Require each match to belong to a mapped root.
     const resolved = new Map<string, string>();
-    if (!matches.size || token?.isCancellationRequested) return resolved;
-
-    const realFolder = await deps.realpath(folder.fsPath);
     for (const [relative, file] of matches) {
       if (token?.isCancellationRequested) break;
       const owner = roots.find(({ root }) => samePath(path.join(root, relative), file));

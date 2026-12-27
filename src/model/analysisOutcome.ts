@@ -22,7 +22,7 @@ interface AnalysisFailure {
 
 export interface ResolvedFindings {
   findings: Finding[];
-  /** The source lookup command failed for an unregistered bytecode folder. */
+  /** Source lookup or verification of the source folder failed for an unregistered bytecode folder. */
   bytecodeSourceLookupFailed?: true;
 }
 
