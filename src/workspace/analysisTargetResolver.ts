@@ -587,14 +587,6 @@ export function createTargetResolver(overrides: Partial<TargetResolverDeps> = {}
           kind: 'bytecode',
           workspaceFolder: workspaceFolder?.uri,
         });
-        // A direct child can link to a nested output in another workspace folder.
-        if (
-          workspaceFolder?.uri.scheme === 'file' &&
-          samePath(path.dirname(targetPath), workspaceFolder.uri.fsPath)
-        ) {
-          const entry = await fs.promises.lstat(targetPath).catch(() => undefined);
-          if (entry?.isSymbolicLink()) folderLookup.includeAnalyzedSourcePaths = true;
-        }
       }
     }
 

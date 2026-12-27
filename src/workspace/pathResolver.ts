@@ -90,7 +90,27 @@ function readEntries(folder: string) {
   return fs.promises.readdir(folder, { withFileTypes: true }).catch(ignoreMissingPath);
 }
 
-/** Search above the output, retaining the workspace spelling of any symlinks. */
+// Package metadata spans all outputs. Require the next package segment on disk here.
+function hasCompiledSubpackage(
+  files: readonly fs.Dirent[],
+  packageDirs: ReadonlySet<string>,
+  prefix: string,
+): boolean {
+  const subdirs = new Set<string>();
+  for (const file of files) {
+    if (file.isDirectory()) subdirs.add(file.name);
+  }
+  if (!subdirs.size) return false;
+
+  for (const pkg of packageDirs) {
+    if (!pkg.startsWith(prefix)) continue;
+    const [child] = pkg.slice(prefix.length).split('/', 1);
+    if (subdirs.has(child)) return true;
+  }
+  return false;
+}
+
+/** Find the nearest source boundary, preserving workspace aliases. */
 async function findBytecodeSourceFolder(
   selected: string,
   project: string,
@@ -102,7 +122,7 @@ async function findBytecodeSourceFolder(
 
   const { paths, unknownPackages, outputDepth } = sources;
   const standardOutput = outputSet !== undefined;
-  const unverifiedOutput = !standardOutput && outputDepth === undefined;
+  const unverifiedCustomOutput = !standardOutput && outputDepth === undefined;
   let siblingPackages: Set<string> | undefined;
   if (!standardOutput && outputDepth !== undefined && outputDepth > 0) {
     // A partial selection omits sibling packages from the runner's source metadata.
@@ -117,14 +137,17 @@ async function findBytecodeSourceFolder(
 
   const unknownDirs = new Set([...unknownPackages].map((name) => name.replaceAll('.', '/')));
   const packageDirs = new Set(unknownDirs);
-  for (const source of paths) packageDirs.add(source.substring(0, source.lastIndexOf('/')));
+  for (const source of paths) {
+    packageDirs.add(source.substring(0, source.lastIndexOf('/')));
+  }
   const candidates = SOURCE_LOOKUP_ROOTS.map((marker) => marker.slice(1));
 
   async function hasAnalyzedSources(current: string, root: string, children: fs.Dirent[]) {
-    const packages = new Map(children.map((entry) => [entry.name, entry]));
+    const entries = new Map(children.map((entry) => [entry.name, entry]));
+    const aboveSelection = !samePath(current, selected);
     for (const dir of packageDirs) {
       if (token?.isCancellationRequested) return false;
-      const top = packages.get(dir.split('/', 1)[0]);
+      const top = entries.get(dir.split('/', 1)[0]);
       if (dir && !top) continue;
       // A package can survive source deletion or be a broken link. Neither permits ascent.
       if (root && dir) {
@@ -134,13 +157,15 @@ async function findBytecodeSourceFolder(
           .catch(ignoreMissingPath);
         if (entry?.isSymbolicLink()) return true;
         if (!entry?.isDirectory()) continue;
-        if (!unverifiedOutput) return true;
+        if (aboveSelection && !unverifiedCustomOutput) return true;
       }
       const files = dir ? await readEntries(path.join(current, root, dir)) : children;
       if (!files) continue;
       // Without a verified layout, src itself may be a compiled package.
       if (root && dir && !files.some((file) => file.isFile() && /\.class$/i.test(file.name))) {
-        return true;
+        if (aboveSelection || !hasCompiledSubpackage(files, packageDirs, `${root}/${dir}/`)) {
+          return true;
+        }
       }
       const hasUnknownSource = unknownDirs.has(dir);
       for (const file of files) {
@@ -156,44 +181,55 @@ async function findBytecodeSourceFolder(
     return false;
   }
 
-  for (let current = start; !samePath(current, project); current = path.dirname(current)) {
-    if (token?.isCancellationRequested) return current;
-    const entries = await readEntries(current);
-    if (!entries?.length) return current;
+  async function isSourceBoundary(current: string, entries: fs.Dirent[]) {
     const branch = path.relative(current, selected).split(path.sep)[0];
-    const peers = entries.filter((entry) => entry.name !== branch);
-    if (peers.some(({ name }) => PROJECT_MARKERS.includes(name))) return current;
+    const aboveSelection = branch !== '';
+    const peers = aboveSelection ? entries.filter((entry) => entry.name !== branch) : entries;
+    if (peers.some(({ name }) => PROJECT_MARKERS.includes(name))) return true;
 
     const directories = new Set<string>();
     for (const entry of peers) {
       if (!entry.isDirectory() && !entry.isSymbolicLink()) continue;
       const sourceRoot = entry.name === 'src' || entry.name === 'java';
-      if (sourceRoot && (standardOutput || entry.isSymbolicLink())) return current;
+      if (sourceRoot && ((aboveSelection && standardOutput) || entry.isSymbolicLink())) return true;
       directories.add(entry.name);
     }
 
     for (const root of candidates) {
-      if (token?.isCancellationRequested) return current;
+      if (token?.isCancellationRequested) return true;
       if (root && !directories.has(root.split('/')[0])) continue;
       const children = root ? await readEntries(path.join(current, root)) : peers;
       if (!children?.length) continue;
       if (root) {
         for (const child of children) {
-          if (token?.isCancellationRequested) return current;
-          if (child.isFile() && /\.java$/i.test(child.name)) return current;
+          if (token?.isCancellationRequested) return true;
+          if (child.isFile() && /\.java$/i.test(child.name)) return true;
           if (!siblingPackages?.has(child.name)) continue;
-          if (child.isSymbolicLink()) return current;
+          if (child.isSymbolicLink()) return true;
           if (!child.isDirectory()) continue;
           const files = await readEntries(path.join(current, root, child.name));
           if (files?.some((file) => !file.isDirectory() && /\.java$/i.test(file.name))) {
-            return current;
+            return true;
           }
         }
       }
-      if (await hasAnalyzedSources(current, root, children)) return current;
+      if (await hasAnalyzedSources(current, root, children)) return true;
     }
-    // With no depth, the preceding directory is the only available package context.
-    siblingPackages = unverifiedOutput ? directories : undefined;
+    // With no depth, carry only the preceding ancestor's package context.
+    siblingPackages = unverifiedCustomOutput && aboveSelection ? directories : undefined;
+    return false;
+  }
+
+  // The selection may itself be a module containing multiple outputs.
+  if (outputDepth === undefined && !samePath(selected, project)) {
+    const entries = await readEntries(selected);
+    if (entries?.length && (await isSourceBoundary(selected, entries))) return selected;
+  }
+
+  for (let current = start; !samePath(current, project); current = path.dirname(current)) {
+    if (token?.isCancellationRequested) return current;
+    const entries = await readEntries(current);
+    if (!entries?.length || (await isSourceBoundary(current, entries))) return current;
   }
   return project;
 }
@@ -339,8 +375,12 @@ export function createPathResolver(overrides: Partial<PathResolverDeps> = {}) {
 
     // Never replace a registered owner's missing mapping with another project's sources.
     if (owner) return new Map();
+
     const folder = await findBytecodeSourceFolder(location, project.fsPath, layout, sources, token);
     if (token?.isCancellationRequested) return new Map();
+    // A boundary at the selected folder stops ascent but cannot establish output ownership.
+    if (samePath(folder, location) && !samePath(location, project.fsPath)) return new Map();
+
     const logical = bytecodeSourceRoots(folder, layout.outputSet);
     if (samePath(location, realSelected)) return resolveFolderSources(logical, paths, token);
 

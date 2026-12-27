@@ -1529,11 +1529,7 @@ describe('analysisTargetResolver', () => {
       assert.deepStrictEqual(unit.inputs[0].resolutionRoots, [output]);
       assert.strictEqual(unit.targetSourceRoots, undefined);
       assert.strictEqual(unit.sourceLookup.roots, undefined);
-      assert.strictEqual(
-        unit.options?.includeAnalyzedSourcePaths,
-        selected === 'custom-output' ? undefined : true,
-        selected,
-      );
+      assert.strictEqual(unit.options?.includeAnalyzedSourcePaths, true, selected);
       const kind = selected === 'bin/demo/classes' ? 'returned-files' : 'folder';
       assert.deepStrictEqual(diagnosticScope, { kind, uri });
       const policy = unit.sourceLookup.project;
@@ -1550,21 +1546,21 @@ describe('analysisTargetResolver', () => {
     const { createAnalysisExecutor } = await import('../services/analysisExecution');
     const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'spotbugs-bytecode-'));
     const resolver = createResolver(vscode, { workspacePath: workspace, isDirectoryTarget: true });
-    const searches: string[][] = [];
+    const searches: (string | string[])[] = [];
     const paths = createPathResolver({
       // Some selections in this layout test have no files on disk.
       realpath: async (file) => file,
       getProjectRootPaths: async () => [],
       getClasspathsOutcome: async () => unavailableClasspath('JAVA_LS_REQUEST_FAILED'),
       requestProjectSourcePaths: async (target) => {
-        if (typeof target !== 'string') searches.push([...target.fallbackRootUris]);
+        searches.push(typeof target === 'string' ? target : [...target.fallbackRootUris]);
         return new Map();
       },
     });
     const broken = 'demo/Broken.java';
     const check = async (
       selection: string,
-      expected: string,
+      expectedFolder: string | undefined,
       {
         depth,
         sources = [broken],
@@ -1597,8 +1593,16 @@ describe('analysisTargetResolver', () => {
       });
       const outcome = await executor.run({ effort: 'default' }, resolution.target.unit);
       assert.strictEqual(outcome.reportSummary, undefined);
+      if (expectedFolder === undefined) {
+        assert.deepStrictEqual(searches, [], selection);
+        assert.strictEqual(outcome.findings.length, findings.length);
+        for (const finding of outcome.findings) {
+          assert.strictEqual(finding.location.sourceResolution, 'unresolved', selection);
+        }
+        return;
+      }
       const roots = bytecodeCandidates.map((marker) =>
-        vscode.Uri.file(path.join(workspace, expected, marker)).toString(),
+        vscode.Uri.file(path.join(workspace, expectedFolder, marker)).toString(),
       );
       assert.deepStrictEqual(searches, [roots], selection);
     };
@@ -1613,6 +1617,32 @@ describe('analysisTargetResolver', () => {
       fs.symlinkSync(path.join(workspace, target), link, 'junction');
     };
     try {
+      add(broken);
+      add('app/src/' + broken);
+      add('app/bin/demo/Broken.class');
+      await check('app', undefined);
+      await check('app/bin', 'app', { depth: 0 });
+      await check('app/bin/demo', 'app', { depth: 1 });
+      fs.unlinkSync(path.join(workspace, 'app/src', broken));
+      await check('app', undefined);
+
+      // A package from another output cannot explain the deleted source's directory.
+      add('app/other/src/demo/internal/Other.class');
+      const mixed = { sources: [broken, 'src/demo/internal/Other.java'] };
+      await check('app', undefined, mixed);
+      add('app/src/demo/internal');
+      add('app/src/demo/internalExtra/.keep');
+      await check('app', undefined, mixed);
+
+      // A mixed output may have no verified depth even when src is a compiled package.
+      add('bin/demo/Broken.class');
+      fs.mkdirSync(path.join(workspace, 'bin/src'));
+      await check('bin', '');
+      add('bin/src/demo/Extra.class');
+      await check('bin', '', { sources: [broken, 'src/demo/Extra.java'] });
+      add('bin/src/demo/Broken.java');
+      await check('bin', undefined);
+
       add('module-link/real/' + broken);
       add('module-link/custom-output/demo/Broken.class');
       linkDirectory('module-link/real/demo', 'module-link/src/demo');
@@ -1647,6 +1677,10 @@ describe('analysisTargetResolver', () => {
       await check('custom-output/com', '', { ...nestedSource, depth: 1 });
       add('custom-output/src/com/other/Clean.class');
       await check('custom-output/com/example', '', { ...nestedSource, depth: 2 });
+      add('custom-output/src/com/example/internal/extra/Other.class');
+      await check('custom-output', '', {
+        sources: [broken, nested, 'src/com/example/internal/extra/Other.java'],
+      });
       add('custom-output/src/com/example/Clean.class');
       await check('custom-output/com', '', { ...nestedSource, depth: 1 });
       await check('custom-output/com', '', nestedSource);
@@ -1669,6 +1703,7 @@ describe('analysisTargetResolver', () => {
       add('child/dist/classes/demo/Broken.class');
       add('child/custom-output/demo/Broken.class');
       add('child/' + broken);
+      await check('child/dist', 'child');
       await check('child/dist/classes', 'child');
       await check('child/dist/classes/demo', 'child');
       await check('child/custom-output/demo', 'child');
@@ -1714,6 +1749,7 @@ describe('analysisTargetResolver', () => {
       await check('module/dist/classes', 'module');
       await check('missing/classes', 'missing');
       add('custom-output/pom.xml');
+      await check('custom-output', '', { depth: 0 });
       await check('custom-output/demo', 'custom-output', { depth: 1 });
       await check('child/bin', 'child', { depth: 0 });
       await check('child/bin/demo', 'child', { depth: 1 });
@@ -1743,6 +1779,7 @@ describe('analysisTargetResolver', () => {
       fs.mkdirSync(sharedOutput, { recursive: true });
       fs.symlinkSync(path.dirname(shared), workspace, 'junction');
       fs.symlinkSync(output, path.join(client, 'bin'), 'junction');
+      fs.symlinkSync(output, path.join(client, 'custom'), 'junction');
       fs.symlinkSync(sharedOutput, path.join(client, 'out'), 'junction');
 
       const resolver = createResolver(vscode, {
@@ -1785,7 +1822,7 @@ describe('analysisTargetResolver', () => {
             analyzedSources: {
               paths: new Set([relative]),
               unknownPackages: new Set(),
-              outputDepth: 0,
+              outputDepth: name === 'custom' ? undefined : 0,
             },
           },
           token,
@@ -1814,6 +1851,12 @@ describe('analysisTargetResolver', () => {
       await check('out', [], source);
       fs.mkdirSync(path.join(storage, 'src/demo'), { recursive: true });
       const storedSource = path.join(storage, 'src', relative);
+
+      // The physical output must not hide the producer's conflicting source root.
+      fs.mkdirSync(path.join(output, 'src'));
+      fs.writeFileSync(storedSource, '');
+      await check('custom', [storage], undefined);
+      fs.unlinkSync(storedSource);
       fs.linkSync(source, storedSource);
       await check('bin', [storage], source);
 

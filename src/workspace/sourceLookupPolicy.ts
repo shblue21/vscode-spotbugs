@@ -61,12 +61,10 @@ export function planFolderLookup(
     return { projectLookup: { fallback: 'unavailable' }, includeAnalyzedSourcePaths: false };
   }
 
-  // Even a directory named "classes" may be a package inside a custom output.
+  // Even a direct child can be a module containing its own sources and outputs.
   return {
     projectLookup: { fallback: { selected: folder, workspaceFolder } },
-    includeAnalyzedSourcePaths:
-      !samePath(folder.fsPath, workspaceFolder.fsPath) &&
-      !samePath(path.dirname(folder.fsPath), workspaceFolder.fsPath),
+    includeAnalyzedSourcePaths: !samePath(folder.fsPath, workspaceFolder.fsPath),
   };
 }
 

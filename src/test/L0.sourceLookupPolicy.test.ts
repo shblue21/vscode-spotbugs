@@ -43,15 +43,20 @@ describe('source lookup policy', () => {
     assert.strictEqual(bytecode.includeAnalyzedSourcePaths, true);
   });
 
-  it('defers nested bytecode layout decisions until the depth is available', () => {
+  it('requests output depth below the workspace root, including direct children', () => {
     const selection = { kind: 'bytecode' as const, workspaceFolder };
-    for (const name of ['', 'bin', 'custom-output']) {
-      assert.strictEqual(
-        planFolderLookup(folder(name), selection).includeAnalyzedSourcePaths,
-        false,
-      );
-    }
-    for (const name of ['bin/demo', 'module/bin/demo', 'target/classes']) {
+    assert.strictEqual(
+      planFolderLookup(workspaceFolder, selection).includeAnalyzedSourcePaths,
+      false,
+    );
+    for (const name of [
+      'bin',
+      'custom-output',
+      'module',
+      'bin/demo',
+      'module/bin/demo',
+      'target/classes',
+    ]) {
       const selected = folder(name);
       const plan = planFolderLookup(selected, selection);
       assert.strictEqual(plan.includeAnalyzedSourcePaths, true);
