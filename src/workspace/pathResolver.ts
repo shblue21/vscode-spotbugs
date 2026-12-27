@@ -423,7 +423,12 @@ export function createPathResolver(overrides: Partial<PathResolverDeps> = {}) {
       if (root) realRoots.push(root);
     }
     const boundary = findContainingRoot(realSelected, realRoots);
-    if (!boundary) return externalOutputPeers(realSelected, sources?.outputDepth);
+    if (!boundary) {
+      return externalOutputPeers(
+        realSelected,
+        sources?.outputDepth ?? sources?.looseClassOutputDepth,
+      );
+    }
     const layout = bytecodeLayout(realSelected, boundary, sources?.outputDepth);
     if (!layout) return [];
 

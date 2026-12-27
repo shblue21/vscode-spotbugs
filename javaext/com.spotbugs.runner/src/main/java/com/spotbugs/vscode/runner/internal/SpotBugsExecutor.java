@@ -8,6 +8,7 @@ import java.util.Collection;
 import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
@@ -96,21 +97,33 @@ public class SpotBugsExecutor {
         // Resolve filesystem aliases only after the engine and plugins release the runtime lock.
         AnalysisReportSummary summary = result.getReportSummary();
         if (!classFilesByResource.isEmpty()) {
-            Integer depth = verifiedOutputDepth(selectedPath, input.getTargets(), classFilesByResource, monitor);
+            VerifiedClassOutput output = verifiedClassOutput(
+                    selectedPath, input.getTargets(), classFilesByResource, monitor);
+            if (output != null) {
+                if (!output.hasArchiveTargets) {
+                    summary = summary.withAnalyzedOutputDepth(output.depth);
+                } else if (allLocationsFromLooseClasses(result.getBugs(), classFilesByResource, monitor)) {
+                    summary = summary.withLooseClassOutputDepth(output.depth);
+                }
+            }
             checkCanceled(monitor);
-            if (depth != null) summary = summary.withAnalyzedOutputDepth(depth);
         }
         return new SpotBugsAnalysisResult(result.getBugs(), warnings, summary,
                 result.getNativeSarif(), result.getBaselineXml(), result.getMissingClasses());
     }
 
-    private static Integer verifiedOutputDepth(String selectedPath, List<String> targets,
+    private static VerifiedClassOutput verifiedClassOutput(String selectedPath, List<String> targets,
             Map<String, String> classFilesByResource, IProgressMonitor monitor) {
         try {
             Path physicalRoot = null;
+            boolean hasClassesFromArchives = false;
             Set<Path> unmatchedResources = new HashSet<>();
             for (var entry : classFilesByResource.entrySet()) {
                 checkCanceled(monitor);
+                if (isArchive(entry.getValue())) {
+                    hasClassesFromArchives = true;
+                    continue;
+                }
                 Path resourcePath = Path.of(entry.getKey());
                 Path classFile = Path.of(entry.getValue());
                 int rootNameCount = classFile.getNameCount() - resourcePath.getNameCount();
@@ -124,6 +137,7 @@ public class SpotBugsExecutor {
                 unmatchedResources.add(resourcePath);
             }
 
+            if (physicalRoot == null) return null;
             checkCanceled(monitor);
             Path selection = Path.of(selectedPath).toAbsolutePath().normalize();
             Path realSelection = selection.toRealPath();
@@ -144,18 +158,54 @@ public class SpotBugsExecutor {
                 }
             }
 
-            // SpotBugs skips the root module descriptor. Every other target must match exactly once.
+            // Even an empty archive makes the selection a mixed output.
+            boolean hasArchiveTargets = false;
             Path moduleDescriptor = logicalRoot.resolve("module-info.class");
             for (String target : targets) {
                 checkCanceled(monitor);
                 Path targetPath = Path.of(target).normalize();
                 if (!targetPath.startsWith(selection) || targetPath.equals(selection)) return null;
+                if (isArchive(target)) {
+                    hasArchiveTargets = true;
+                    continue;
+                }
+                // SpotBugs skips the root module descriptor. Every other loose class must match once.
                 if (targetPath.equals(moduleDescriptor)) continue;
                 if (!unmatchedResources.remove(logicalRoot.relativize(targetPath))) return null;
             }
-            return unmatchedResources.isEmpty() ? depth : null;
+            if (!unmatchedResources.isEmpty()) return null;
+            // An archive origin without a corresponding archive input leaves the layout unverified.
+            if (hasClassesFromArchives && !hasArchiveTargets) return null;
+            return new VerifiedClassOutput(depth, hasArchiveTargets);
         } catch (IOException | IllegalArgumentException | SecurityException ignored) {
             return null;
+        }
+    }
+
+    private static boolean allLocationsFromLooseClasses(List<BugInfo> bugs,
+            Map<String, String> classFilesByResource, IProgressMonitor monitor) {
+        for (BugInfo bug : bugs) {
+            checkCanceled(monitor);
+            String className = bug.getLocationClassName();
+            if (className == null) return false;
+            String origin = classFilesByResource.get(className.replace('.', '/') + ".class");
+            if (origin == null || isArchive(origin)) return false;
+        }
+        return true;
+    }
+
+    private static boolean isArchive(String path) {
+        String lower = path.toLowerCase(Locale.ROOT);
+        return lower.endsWith(".jar") || lower.endsWith(".zip");
+    }
+
+    private static final class VerifiedClassOutput {
+        private final int depth;
+        private final boolean hasArchiveTargets;
+
+        private VerifiedClassOutput(int depth, boolean hasArchiveTargets) {
+            this.depth = depth;
+            this.hasArchiveTargets = hasArchiveTargets;
         }
     }
 

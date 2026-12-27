@@ -69,6 +69,7 @@ export interface AnalysisResponse<TBug = Bug> {
     analyzedSourcePaths?: string[];
     unknownSourcePackages?: string[];
     analyzedOutputDepth?: number;
+    looseClassOutputDepth?: number;
   };
   nativeSarif?: string;
   baselineXml?: string;

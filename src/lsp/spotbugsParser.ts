@@ -147,6 +147,8 @@ function normalizeAnalyzedSources(summary: Record<string, unknown>): AnalyzedSou
   const sources: AnalyzedSources = { paths: new Set(paths), unknownPackages: new Set(packages) };
   if (isNonNegativeInteger(summary.analyzedOutputDepth)) {
     sources.outputDepth = summary.analyzedOutputDepth;
+  } else if (isNonNegativeInteger(summary.looseClassOutputDepth)) {
+    sources.looseClassOutputDepth = summary.looseClassOutputDepth;
   }
   return sources;
 }

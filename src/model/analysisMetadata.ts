@@ -6,6 +6,8 @@ export interface AnalyzedSources {
   unknownPackages: ReadonlySet<string>;
   /** Package levels between the verified output and the selected directory. */
   outputDepth?: number;
+  /** Mixed outputs can only use this depth to check for conflicting external sources. */
+  looseClassOutputDepth?: number;
 }
 
 export interface SourceLookupMetadata {

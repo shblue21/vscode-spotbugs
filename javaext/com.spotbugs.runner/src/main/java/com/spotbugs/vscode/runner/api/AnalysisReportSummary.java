@@ -11,6 +11,7 @@ public final class AnalysisReportSummary {
     private final List<String> analyzedSourcePaths;
     private final List<String> unknownSourcePackages;
     private final Integer analyzedOutputDepth;
+    private final Integer looseClassOutputDepth;
 
     public AnalysisReportSummary(int analyzedCodeSize, int analyzedClassCount, int analyzedPackageCount) {
         this(analyzedCodeSize, analyzedClassCount, analyzedPackageCount, null);
@@ -25,12 +26,12 @@ public final class AnalysisReportSummary {
             List<String> analyzedClassNames, Collection<String> analyzedSourcePaths,
             Collection<String> unknownSourcePackages) {
         this(analyzedCodeSize, analyzedClassCount, analyzedPackageCount, analyzedClassNames,
-                analyzedSourcePaths, unknownSourcePackages, null);
+                analyzedSourcePaths, unknownSourcePackages, null, null);
     }
 
     private AnalysisReportSummary(int analyzedCodeSize, int analyzedClassCount, int analyzedPackageCount,
             List<String> analyzedClassNames, Collection<String> analyzedSourcePaths,
-            Collection<String> unknownSourcePackages, Integer analyzedOutputDepth) {
+            Collection<String> unknownSourcePackages, Integer analyzedOutputDepth, Integer looseClassOutputDepth) {
         this.analyzedCodeSize = analyzedCodeSize;
         this.analyzedClassCount = analyzedClassCount;
         this.analyzedPackageCount = analyzedPackageCount;
@@ -39,11 +40,17 @@ public final class AnalysisReportSummary {
         this.unknownSourcePackages = unknownSourcePackages == null || unknownSourcePackages.isEmpty()
                 ? null : List.copyOf(unknownSourcePackages);
         this.analyzedOutputDepth = analyzedOutputDepth;
+        this.looseClassOutputDepth = looseClassOutputDepth;
     }
 
     public AnalysisReportSummary withAnalyzedOutputDepth(int depth) {
         return new AnalysisReportSummary(analyzedCodeSize, analyzedClassCount, analyzedPackageCount,
-                analyzedClassNames, analyzedSourcePaths, unknownSourcePackages, depth);
+                analyzedClassNames, analyzedSourcePaths, unknownSourcePackages, depth, null);
+    }
+
+    public AnalysisReportSummary withLooseClassOutputDepth(int depth) {
+        return new AnalysisReportSummary(analyzedCodeSize, analyzedClassCount, analyzedPackageCount,
+                analyzedClassNames, analyzedSourcePaths, unknownSourcePackages, null, depth);
     }
 
     public int getAnalyzedCodeSize() {
@@ -82,5 +89,13 @@ public final class AnalysisReportSummary {
     /** Package levels from the verified output root to the selection, or null if unverified. */
     public Integer getAnalyzedOutputDepth() {
         return analyzedOutputDepth;
+    }
+
+    /**
+     * Package levels from the verified loose class output root to the selection.
+     * Null unless all reported locations in a mixed output belong to loose classes.
+     */
+    public Integer getLooseClassOutputDepth() {
+        return looseClassOutputDepth;
     }
 }
