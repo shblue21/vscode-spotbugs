@@ -42,13 +42,15 @@ export interface ResourceLookupPlan {
 
 export function planFolderLookup(
   folder: Uri,
-  selection: { kind: 'source'; outputPath: string } | { kind: 'bytecode'; workspaceFolder?: Uri },
+  selection:
+    | { kind: 'source'; outputPath: string; managed?: boolean }
+    | { kind: 'bytecode'; workspaceFolder?: Uri },
 ): ResourceLookupPlan {
   if (selection.kind === 'source') {
-    const fallback = createSourceFolderLookup(folder, selection.outputPath);
+    const fallback = createSourceFolderLookup(folder, selection.outputPath, selection.managed);
     return {
       projectLookup: { fallback },
-      sourceFolder: fallback === 'unavailable' ? undefined : fallback,
+      sourceFolder: selection.managed || fallback === 'unavailable' ? undefined : fallback,
     };
   }
 
@@ -140,7 +142,11 @@ export function externalOutputPeers(
     .map(({ root }) => ({ root, canLink: false }));
 }
 
-function createSourceFolderLookup(folder: Uri, output: string): SourceFolderLookup | 'unavailable' {
+function createSourceFolderLookup(
+  folder: Uri,
+  output: string,
+  managed = false,
+): SourceFolderLookup | 'unavailable' {
   // Classify paths relative to the selected output's project, ignoring parent directory names.
   const projectRoot = inferProjectRootFromOutputPath(output);
   if (!projectRoot || !isPathInsideOrEqual(projectRoot, folder.fsPath)) return 'unavailable';
@@ -152,9 +158,11 @@ function createSourceFolderLookup(folder: Uri, output: string): SourceFolderLook
   // An output directory alone cannot identify the source set.
   const canNarrowBySourceSet = selectedSet !== 'unknown' && selectedSet === outputSet;
   const selectsWholeSrc = selected.root === '/src' && !selected.relative;
-  const markers = SOURCE_LOOKUP_ROOTS.includes(selected.root)
-    ? SOURCE_LOOKUP_ROOTS
-    : [selected.root];
+  let markers = SOURCE_LOOKUP_ROOTS;
+  if (!markers.includes(selected.root)) {
+    // A nested selection may use its parent project's output. Other roots can veto a match.
+    markers = managed ? [selected.root, ...SOURCE_LOOKUP_ROOTS] : [selected.root];
+  }
   const roots = [];
   for (const marker of markers) {
     const outputCompatible = isOutputCompatible(marker, outputSet);

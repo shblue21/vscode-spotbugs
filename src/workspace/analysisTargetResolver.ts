@@ -575,13 +575,12 @@ export function createTargetResolver(overrides: Partial<TargetResolverDeps> = {}
         resolutionIssues.push(createOutputFallbackIssue());
       }
 
-      if (
-        isJavaSourceDirectoryTarget &&
-        !owningProjectRoot &&
-        !sourcepaths?.length &&
-        resolvedOutputPath
-      ) {
-        folderLookup = planFolderLookup(uri, { kind: 'source', outputPath: resolvedOutputPath });
+      if (isJavaSourceDirectoryTarget && !sourcepaths?.length && resolvedOutputPath) {
+        folderLookup = planFolderLookup(uri, {
+          kind: 'source',
+          outputPath: resolvedOutputPath,
+          managed: !!owningProjectRoot,
+        });
       } else if (isBytecodeDirectory && !owningProjectRoot && projectRoots !== undefined) {
         folderLookup = planFolderLookup(uri, {
           kind: 'bytecode',

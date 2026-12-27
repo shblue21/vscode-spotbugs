@@ -4,6 +4,7 @@ import * as os from 'os';
 import * as path from 'path';
 import type { CancellationToken, Uri } from 'vscode';
 import type { ClasspathLookupOutcome } from '../lsp/javaLsOutcome';
+import type { SourceLookupContext } from '../model/analysisExecutionUnit';
 import type { AnalyzedSources } from '../model/analysisMetadata';
 import { relativePath } from '../workspace/pathIdentity';
 import { installVscodeMock, resetVscodeMock } from './helpers/mockVscode';
@@ -836,11 +837,12 @@ describe('analysisTargetResolver', () => {
       await fs.promises.mkdir(path.dirname(alias));
       await fs.promises.symlink(main, alias, 'junction');
       const folder = vscode.Uri.file(path.join(alias, 'demo')) as unknown as Uri;
-      const resolver = createResolver(vscode, {
+      const options = {
         isDirectoryTarget: true,
         containsJavaSources: async () => true,
         findOutputFolderFromProject: async () => output,
-      });
+      };
+      const resolver = createResolver(vscode, options);
       const { resolution } = await resolver.resolveFileAnalysisTargetDetailed(folder);
       assert.strictEqual(resolution.status, 'ok');
       const scope = resolution.target.diagnosticScope;
@@ -860,6 +862,18 @@ describe('analysisTargetResolver', () => {
         [{ root: alias, canLink: true }],
       );
 
+      const managed = createResolver(vscode, {
+        ...options,
+        projectRootPaths: [project],
+        metadataProjectRoot: vscode.Uri.file(project).toString(),
+      });
+      const registered = await managed.resolveFileAnalysisTargetDetailed(folder);
+      assert.strictEqual(registered.resolution.status, 'ok');
+      assert.deepStrictEqual(registered.resolution.target.diagnosticScope, {
+        kind: 'folder',
+        uri: folder,
+      });
+
       await fs.promises.unlink(alias);
       const missing = await resolver.resolveFileAnalysisTargetDetailed(folder);
       assert.strictEqual(missing.resolution.status, 'ok');
@@ -871,6 +885,31 @@ describe('analysisTargetResolver', () => {
       await fs.promises.rm(project, { recursive: true, force: true });
     }
   });
+
+  async function assertLocalSource(lookup: SourceLookupContext, folder: string) {
+    const { createPathResolver } = await import('../workspace/pathResolver');
+    const vscode = await import('vscode');
+    const relative = 'demo/Broken.java';
+    const expected = path.join(folder, 'Broken.java');
+    const paths = createPathResolver({
+      realpath: async (file) => file,
+      getProjectRootPaths: async () => ['/other'],
+      statPath: async () => ({ type: vscode.FileType.File }),
+      requestProjectSourcePaths: async (target) => {
+        assert.ok(typeof target !== 'string');
+        assert.deepStrictEqual(target.projectUris, []);
+        const candidates = target.fallbackRootUris.map((uri) =>
+          path.join(vscode.Uri.parse(uri).fsPath, relative),
+        );
+        return candidates.includes(expected) ? new Map([[relative, expected]]) : new Map();
+      },
+    });
+    const { findings } = await paths.addFullPaths(
+      [{ patternId: 'NP', location: { realSourcePath: relative } }],
+      lookup,
+    );
+    assert.strictEqual(findings[0].location.fullPath, expected);
+  }
 
   it('preserves source lookup when a plain Java folder falls back to bin', async () => {
     const vscode = installVscodeMock();
@@ -895,7 +934,8 @@ describe('analysisTargetResolver', () => {
     assert.strictEqual(isJavaSourceDirectory, true);
     assert.deepStrictEqual(unit.inputs[0].resolutionRoots, [bin]);
     assert.strictEqual(unit.sourceLookup.roots, undefined);
-    assert.strictEqual(unit.sourceLookup.project, undefined);
+    assert.deepStrictEqual(resolution.target.diagnosticScope, { kind: 'folder', uri: folder });
+    await assertLocalSource(unit.sourceLookup, folder.fsPath);
   });
 
   it('falls back from archive-only output for Java source folder analysis', async () => {
@@ -934,7 +974,7 @@ describe('analysisTargetResolver', () => {
 
       assert.strictEqual(result.resolution.status, 'ok', selectedFolder);
       assert.strictEqual(result.resolution.target.isJavaSourceDirectory, true);
-      assert.strictEqual(result.resolution.target.unit.sourceLookup.project, undefined);
+      await assertLocalSource(result.resolution.target.unit.sourceLookup, selectedFolder);
       assert.deepStrictEqual(
         result.resolution.target.unit.inputs[0].resolutionRoots,
         [looseOutput],

@@ -33,7 +33,7 @@ describe('source lookup policy', () => {
     );
   });
 
-  it('only supplies diagnostic ownership for source selections', () => {
+  it('only supplies diagnostic ownership for unregistered source folders', () => {
     const source = folder('module/src/main/java');
     const output = folder('module/target/classes');
     const plan = planFolderLookup(source, { kind: 'source', outputPath: output.fsPath });
@@ -46,6 +46,28 @@ describe('source lookup policy', () => {
     const bytecode = planFolderLookup(output, { kind: 'bytecode', workspaceFolder });
     assert.strictEqual(bytecode.sourceFolder, undefined);
     assert.strictEqual(bytecode.includeAnalyzedSourcePaths, true);
+  });
+
+  it('checks project sources for conflicts only when a custom folder has a known owner', () => {
+    const selected = folder('module/side/src/main/java');
+    const outputPath = folder('module/bin/main').fsPath;
+    const selection = { kind: 'source' as const, outputPath };
+    const local = { root: selected.fsPath, canLink: true };
+    const standalone = planFolderLookup(selected, selection);
+    assert.deepStrictEqual(standalone.sourceFolder?.roots, [local]);
+
+    const plan = planFolderLookup(selected, { ...selection, managed: true });
+    assert.strictEqual(plan.sourceFolder, undefined);
+    const policy = plan.projectLookup;
+    assert.ok(typeof policy === 'object' && 'fallback' in policy);
+    const lookup = policy.fallback;
+    assert.ok(typeof lookup === 'object' && 'folder' in lookup);
+    assert.deepStrictEqual(
+      lookup.roots.filter((root) => root.canLink),
+      [local],
+    );
+    assert.ok(lookup.roots.some(({ root }) => root === folder('module/src/main/java').fsPath));
+    assert.ok(!lookup.roots.some(({ root }) => root === folder('module/src/test/java').fsPath));
   });
 
   it('requests output depth below the workspace root, including direct children', () => {
