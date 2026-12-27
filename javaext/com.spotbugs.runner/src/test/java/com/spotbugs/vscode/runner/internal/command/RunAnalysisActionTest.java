@@ -221,17 +221,40 @@ public class RunAnalysisActionTest {
     }
 
     @Test
-    public void archiveFindingsPreventLooseClassDepthEvenWithOtherLooseFindings() throws Exception {
-        // Sort the loose class before the JAR fixture so checking only the first finding would miss the archive.
+    public void mixedFindingsReportOnlyDistinctLooseSourcePaths() throws Exception {
         Path output = compile(
-                "package app; class Shift { public int shift(int value) { return value << -1; } }", "-g");
+                "package app; class Shift { public int shift(int value) { return value << -1; } }"
+                        + " class Other { public int shift(int value) { return value << -1; } }", "-g");
+        // Put loose findings on both sides of the JAR fixture in SpotBugs' class order.
+        Path last = temporary.newFile("Last.java").toPath();
+        Files.writeString(last, "package z; class Last { public int shift(int value) { return value << -1; } }");
+        assertEquals(0, ToolProvider.getSystemJavaCompiler().run(null, null, null,
+                "-proc:none", "-g", "-d", output.toString(), last.toString()));
         try (JarOutputStream jar = new JarOutputStream(Files.newOutputStream(output.resolve("library.jar")))) {
             jar.putNextEntry(new JarEntry(NegativeShiftFixture.class.getName().replace('.', '/') + ".class"));
             Files.copy(fixtureClassFile(), jar);
         }
-        JsonObject summary = analyzeFolder(output, 2);
+        JsonObject summary = analyzeFolder(output, 4);
         assertFalse(summary.has("analyzedOutputDepth"));
         assertFalse(summary.has("looseClassOutputDepth"));
+        if (inputKind == AnalysisInput.Kind.SOURCE) {
+            JsonObject mixed = summary.getAsJsonObject("mixedOutput");
+            assertEquals(0, mixed.get("depth").getAsInt());
+            JsonArray paths = mixed.getAsJsonArray("looseSourcePaths");
+            assertEquals(2, paths.size());
+            assertTrue(paths.contains(new JsonPrimitive("app/Definitions.java")));
+            assertTrue(paths.contains(new JsonPrimitive("z/Last.java")));
+        } else {
+            assertFalse(summary.has("mixedOutput"));
+        }
+
+        Files.delete(output.resolve("app/Shift.class"));
+        Files.delete(output.resolve("app/Other.class"));
+        Files.delete(output.resolve("z/Last.class"));
+        JsonObject archiveOnly = analyzeFolder(output);
+        assertFalse(archiveOnly.has("mixedOutput"));
+        assertFalse(archiveOnly.has("looseClassOutputDepth"));
+        assertFalse(archiveOnly.has("analyzedOutputDepth"));
     }
 
     @Test
@@ -569,6 +592,7 @@ public class RunAnalysisActionTest {
     }
 
     private void assertLooseClassDepth(JsonObject summary, int depth) {
+        assertFalse(summary.has("mixedOutput"));
         assertFalse(summary.has("analyzedOutputDepth"));
         if (inputKind == AnalysisInput.Kind.SOURCE) {
             assertEquals(new JsonPrimitive(depth), summary.get("looseClassOutputDepth"));
@@ -578,6 +602,7 @@ public class RunAnalysisActionTest {
     }
 
     private void assertSourceOnlyOutputDepth(JsonObject summary, int depth) {
+        assertFalse(summary.has("mixedOutput"));
         assertFalse(summary.has("looseClassOutputDepth"));
         if (inputKind == AnalysisInput.Kind.SOURCE) {
             assertEquals(new JsonPrimitive(depth), summary.get("analyzedOutputDepth"));

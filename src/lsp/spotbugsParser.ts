@@ -129,13 +129,15 @@ function isSourceSegment(segment: string): boolean {
   return segment !== '' && segment !== '.' && segment !== '..' && !/[/\\:\p{Cc}]/u.test(segment);
 }
 
+function isSourcePath(item: unknown): item is string {
+  return typeof item === 'string' && item.split('/').every(isSourceSegment);
+}
+
 function normalizeAnalyzedSources(summary: Record<string, unknown>): AnalyzedSources | undefined {
   if (!Array.isArray(summary.analyzedSourcePaths)) return undefined;
-  const { analyzedSourcePaths: paths, unknownSourcePackages: packages = [] } = summary;
+  const { analyzedSourcePaths: paths, unknownSourcePackages: packages = [], mixedOutput } = summary;
   // Dropping one invalid entry could incorrectly allow a search in a parent project.
-  if (!paths.every((item) => typeof item === 'string' && item.split('/').every(isSourceSegment))) {
-    return undefined;
-  }
+  if (!paths.every(isSourcePath)) return undefined;
   if (
     !Array.isArray(packages) ||
     !packages.every(
@@ -149,6 +151,16 @@ function normalizeAnalyzedSources(summary: Record<string, unknown>): AnalyzedSou
     sources.outputDepth = summary.analyzedOutputDepth;
   } else if (isNonNegativeInteger(summary.looseClassOutputDepth)) {
     sources.looseClassOutputDepth = summary.looseClassOutputDepth;
+  } else if (isRecord(mixedOutput)) {
+    const { depth, looseSourcePaths } = mixedOutput;
+    if (
+      isNonNegativeInteger(depth) &&
+      Array.isArray(looseSourcePaths) &&
+      looseSourcePaths.length > 0 &&
+      looseSourcePaths.every(isSourcePath)
+    ) {
+      sources.mixedOutput = { depth, looseSourcePaths: new Set(looseSourcePaths) };
+    }
   }
   return sources;
 }

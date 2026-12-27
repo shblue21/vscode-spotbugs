@@ -8,6 +8,8 @@ export interface AnalyzedSources {
   outputDepth?: number;
   /** Mixed outputs can only use this depth to check for conflicting external sources. */
   looseClassOutputDepth?: number;
+  /** When archives also have findings, only these relative paths need external conflict checks. */
+  mixedOutput?: { depth: number; looseSourcePaths: ReadonlySet<string> };
 }
 
 export interface SourceLookupMetadata {
