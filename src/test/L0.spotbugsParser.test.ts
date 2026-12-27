@@ -218,7 +218,11 @@ describe('spotbugsParser', () => {
     const parse = (
       analyzedSourcePaths: unknown,
       unknownSourcePackages?: unknown,
-      depths: { analyzedOutputDepth?: unknown; looseClassOutputDepth?: unknown } = {},
+      depths: {
+        analyzedOutputDepth?: unknown;
+        looseClassOutputDepth?: unknown;
+        mixedOutput?: unknown;
+      } = {},
     ) => {
       const reportSummary = {
         analyzedClassCount: 3,
@@ -246,6 +250,25 @@ describe('spotbugsParser', () => {
       paths: new Set(['Good.java']),
       unknownPackages: new Set<string>(),
     };
+    const mixed = {
+      mixedOutput: { depth: 0, looseSourcePaths: ['Good.java', 'Good.java'] },
+    } satisfies AnalysisResponse['reportSummary'];
+    assert.deepStrictEqual(parse(['Good.java'], [], mixed), {
+      ...expectedSources,
+      mixedOutput: { depth: 0, looseSourcePaths: new Set(['Good.java']) },
+    });
+    assert.deepStrictEqual(parse(['Good.java'], [], { ...mixed, analyzedOutputDepth: 1 }), {
+      ...expectedSources,
+      outputDepth: 1,
+    });
+    for (const mixedOutput of [
+      null,
+      { depth: -1, looseSourcePaths: ['Good.java'] },
+      { depth: 1, looseSourcePaths: [] },
+      { depth: 1, looseSourcePaths: ['Good.java', '../Bad.java'] },
+    ]) {
+      assert.deepStrictEqual(parse(['Good.java'], [], { mixedOutput }), expectedSources);
+    }
     for (const depth of [0, 2]) {
       assert.strictEqual(
         parse(['demo/extra/Good.java'], [], { analyzedOutputDepth: depth })?.outputDepth,

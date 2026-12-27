@@ -12,6 +12,7 @@ public final class AnalysisReportSummary {
     private final List<String> unknownSourcePackages;
     private final Integer analyzedOutputDepth;
     private final Integer looseClassOutputDepth;
+    private final MixedOutput mixedOutput;
 
     public AnalysisReportSummary(int analyzedCodeSize, int analyzedClassCount, int analyzedPackageCount) {
         this(analyzedCodeSize, analyzedClassCount, analyzedPackageCount, null);
@@ -25,13 +26,6 @@ public final class AnalysisReportSummary {
     public AnalysisReportSummary(int analyzedCodeSize, int analyzedClassCount, int analyzedPackageCount,
             List<String> analyzedClassNames, Collection<String> analyzedSourcePaths,
             Collection<String> unknownSourcePackages) {
-        this(analyzedCodeSize, analyzedClassCount, analyzedPackageCount, analyzedClassNames,
-                analyzedSourcePaths, unknownSourcePackages, null, null);
-    }
-
-    private AnalysisReportSummary(int analyzedCodeSize, int analyzedClassCount, int analyzedPackageCount,
-            List<String> analyzedClassNames, Collection<String> analyzedSourcePaths,
-            Collection<String> unknownSourcePackages, Integer analyzedOutputDepth, Integer looseClassOutputDepth) {
         this.analyzedCodeSize = analyzedCodeSize;
         this.analyzedClassCount = analyzedClassCount;
         this.analyzedPackageCount = analyzedPackageCount;
@@ -39,18 +33,45 @@ public final class AnalysisReportSummary {
         this.analyzedSourcePaths = analyzedSourcePaths == null ? null : List.copyOf(analyzedSourcePaths);
         this.unknownSourcePackages = unknownSourcePackages == null || unknownSourcePackages.isEmpty()
                 ? null : List.copyOf(unknownSourcePackages);
+        this.analyzedOutputDepth = null;
+        this.looseClassOutputDepth = null;
+        this.mixedOutput = null;
+    }
+
+    private AnalysisReportSummary(AnalysisReportSummary summary, Integer analyzedOutputDepth,
+            Integer looseClassOutputDepth, MixedOutput mixedOutput) {
+        this.analyzedCodeSize = summary.analyzedCodeSize;
+        this.analyzedClassCount = summary.analyzedClassCount;
+        this.analyzedPackageCount = summary.analyzedPackageCount;
+        this.analyzedClassNames = summary.analyzedClassNames;
+        this.analyzedSourcePaths = summary.analyzedSourcePaths;
+        this.unknownSourcePackages = summary.unknownSourcePackages;
         this.analyzedOutputDepth = analyzedOutputDepth;
         this.looseClassOutputDepth = looseClassOutputDepth;
+        this.mixedOutput = mixedOutput;
     }
 
     public AnalysisReportSummary withAnalyzedOutputDepth(int depth) {
-        return new AnalysisReportSummary(analyzedCodeSize, analyzedClassCount, analyzedPackageCount,
-                analyzedClassNames, analyzedSourcePaths, unknownSourcePackages, depth, null);
+        return new AnalysisReportSummary(this, depth, null, null);
     }
 
     public AnalysisReportSummary withLooseClassOutputDepth(int depth) {
-        return new AnalysisReportSummary(analyzedCodeSize, analyzedClassCount, analyzedPackageCount,
-                analyzedClassNames, analyzedSourcePaths, unknownSourcePackages, null, depth);
+        return new AnalysisReportSummary(this, null, depth, null);
+    }
+
+    public AnalysisReportSummary withMixedOutput(int depth, Collection<String> looseSourcePaths) {
+        return new AnalysisReportSummary(this, null, null, new MixedOutput(depth, looseSourcePaths));
+    }
+
+    // A separate depth lets older clients keep their existing lookup behavior for mixed findings.
+    private static final class MixedOutput {
+        private final int depth;
+        private final List<String> looseSourcePaths;
+
+        private MixedOutput(int depth, Collection<String> looseSourcePaths) {
+            this.depth = depth;
+            this.looseSourcePaths = List.copyOf(looseSourcePaths);
+        }
     }
 
     public int getAnalyzedCodeSize() {

@@ -424,6 +424,99 @@ describe('pathResolver', () => {
     assert.strictEqual(requests.length, 5);
   });
 
+  it('checks mixed external outputs once per path and discards partial lookup results', async () => {
+    const { createPathResolver } = await import('../workspace/pathResolver');
+    const loose = 'demo/Loose.java';
+    const shared = 'demo/Shared.java';
+    const archived = 'demo/Archived.java';
+    const missing = 'demo/Missing.java';
+    const paths = [archived, shared, loose, shared];
+    const lookup = {
+      ...bytecodeLookup('bin/demo'),
+      analyzedSources: {
+        paths: new Set([...paths, missing]),
+        unknownPackages: new Set<string>(),
+        mixedOutput: { depth: 1, looseSourcePaths: new Set([loose, shared]) },
+      },
+    };
+    const calls: [boolean, readonly string[]][] = [];
+    const token = { isCancellationRequested: false };
+    let interruption: { at: number; kind: 'fail' | 'cancel' } | undefined;
+    const resolver = createPathResolver(
+      makeDeps({
+        getClasspathsOutcome: async () => ({ status: 'unavailable', issues: [] }),
+        realpath: async (file) => (file === '/b/bin/demo' ? '/producer/target/classes/demo' : file),
+        requestProjectSourcePaths: async (target, requested) => {
+          assert.ok(typeof target !== 'string');
+          const checksPeers = target.fallbackRootUris.includes('file:///producer/src');
+          calls.push([checksPeers, requested]);
+          if (interruption?.at === calls.length) {
+            if (interruption.kind === 'fail') throw new Error('Source lookup unavailable');
+            token.isCancellationRequested = true;
+          }
+          return new Map(
+            requested.filter((p) => p !== shared && p !== missing).map((p) => [p, '/b/src/' + p]),
+          );
+        },
+      }),
+    );
+    const resolve = (selected = paths) => {
+      calls.length = 0;
+      return resolver.addFullPaths(selected.map(makeFinding), lookup, token as CancellationToken);
+    };
+    const result = await resolve();
+    assert.deepStrictEqual(calls, [
+      [true, [shared, loose]],
+      [false, [archived]],
+    ]);
+    assert.deepStrictEqual(
+      result.findings.map((f) => f.location.fullPath),
+      ['/b/src/' + archived, undefined, '/b/src/' + loose, undefined],
+    );
+    assert.strictEqual(result.bytecodeSourceLookupFailed, undefined);
+
+    const conflict = await resolve([shared, shared]);
+    assert.deepStrictEqual(calls, [[true, [shared]]]);
+    assert.strictEqual(conflict.bytecodeSourceLookupFailed, undefined);
+    assert.ok(conflict.findings.every((f) => f.location.sourceResolution === 'unresolved'));
+
+    const miss = await resolve([shared, archived]);
+    assert.strictEqual(miss.bytecodeSourceLookupFailed, undefined);
+    assert.strictEqual(miss.findings[1].location.fullPath, '/b/src/' + archived);
+
+    const localMiss = await resolve([loose, missing]);
+    assert.strictEqual(localMiss.bytecodeSourceLookupFailed, undefined);
+    assert.strictEqual(localMiss.findings[0].location.fullPath, '/b/src/' + loose);
+    assert.strictEqual(localMiss.findings[1].location.sourceResolution, 'unresolved');
+
+    await resolve([archived]);
+    assert.deepStrictEqual(calls, [[false, [archived]]]);
+
+    for (const kind of ['fail', 'cancel'] as const) {
+      for (const at of [1, 2]) {
+        interruption = { at, kind };
+        token.isCancellationRequested = false;
+        const interrupted = await resolve();
+        assert.strictEqual(calls.length, at);
+        assert.strictEqual(token.isCancellationRequested, kind === 'cancel');
+        assert.strictEqual(
+          interrupted.bytecodeSourceLookupFailed,
+          kind === 'fail' ? true : undefined,
+        );
+        assert.ok(interrupted.findings.every((f) => f.location.sourceResolution === 'unresolved'));
+      }
+    }
+
+    // An open producer workspace already checks all paths together.
+    interruption = undefined;
+    token.isCancellationRequested = false;
+    vscodeMock.workspace.workspaceFolders = [
+      { name: 'producer', uri: vscodeMock.Uri.file('/producer') },
+    ];
+    await resolve();
+    assert.deepStrictEqual(calls, [[true, [archived, shared, loose]]]);
+  });
+
   it('recovers a local alias only for an eligible source of a linked output', async () => {
     const { createPathResolver } = await import('../workspace/pathResolver');
     const src = path.normalize('/b/app/src');

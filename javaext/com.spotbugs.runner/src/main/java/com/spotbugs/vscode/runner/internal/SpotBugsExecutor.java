@@ -100,11 +100,9 @@ public class SpotBugsExecutor {
             VerifiedClassOutput output = verifiedClassOutput(
                     selectedPath, input.getTargets(), classFilesByResource, monitor);
             if (output != null) {
-                if (!output.hasArchiveTargets) {
-                    summary = summary.withAnalyzedOutputDepth(output.depth);
-                } else if (allLocationsFromLooseClasses(result.getBugs(), classFilesByResource, monitor)) {
-                    summary = summary.withLooseClassOutputDepth(output.depth);
-                }
+                summary = output.hasArchiveTargets
+                        ? summarizeMixedOutput(result, output.depth, classFilesByResource, monitor)
+                        : summary.withAnalyzedOutputDepth(output.depth);
             }
             checkCanceled(monitor);
         }
@@ -182,16 +180,31 @@ public class SpotBugsExecutor {
         }
     }
 
-    private static boolean allLocationsFromLooseClasses(List<BugInfo> bugs,
+    private static AnalysisReportSummary summarizeMixedOutput(SpotBugsAnalysisResult result, int depth,
             Map<String, String> classFilesByResource, IProgressMonitor monitor) {
-        for (BugInfo bug : bugs) {
+        AnalysisReportSummary summary = result.getReportSummary();
+        Set<String> looseSourcePaths = new LinkedHashSet<>();
+        boolean hasArchiveFindings = false;
+        for (BugInfo bug : result.getBugs()) {
             checkCanceled(monitor);
             String className = bug.getLocationClassName();
-            if (className == null) return false;
+            if (className == null) return summary;
             String origin = classFilesByResource.get(className.replace('.', '/') + ".class");
-            if (origin == null || isArchive(origin)) return false;
+            if (origin == null) return summary;
+            if (isArchive(origin)) {
+                hasArchiveFindings = true;
+                continue;
+            }
+
+            String sourcePath = bug.getRealSourcePath();
+            if (sourcePath.isEmpty()) continue;
+            if (SourceLineAnnotation.UNKNOWN_SOURCE_FILE.equals(bug.getSourceFile())) continue;
+            looseSourcePaths.add(sourcePath);
         }
-        return true;
+        if (!hasArchiveFindings) return summary.withLooseClassOutputDepth(depth);
+        if (looseSourcePaths.isEmpty()) return summary;
+
+        return summary.withMixedOutput(depth, looseSourcePaths);
     }
 
     private static boolean isArchive(String path) {

@@ -321,6 +321,11 @@ export function createPathResolver(overrides: Partial<PathResolverDeps> = {}) {
     return resolveWithSourcepaths(realSourcePath, sourcepaths, deps.getProjectRootPaths);
   }
 
+  interface LinkedOutputPeers {
+    roots: SourceFolderLookup['roots'];
+    conflictCheckPaths?: ReadonlySet<string>;
+  }
+
   async function resolveBytecodeSources(
     lookup: BytecodeFolderLookup,
     sources: AnalyzedSources | undefined,
@@ -388,15 +393,34 @@ export function createPathResolver(overrides: Partial<PathResolverDeps> = {}) {
 
     const peers = await linkedOutputPeers(lookup, folder, realSelected, sources, token);
     if (token?.isCancellationRequested) return new Map();
-    return resolveFolderSources(
-      {
-        folder: logical.folder,
-        roots: [...logical.roots, ...peers],
-        hasLinkedOutputPeers: peers.length > 0,
-      },
-      paths,
-      token,
-    );
+    if (!peers?.roots.length) return resolveFolderSources(logical, paths, token);
+
+    const lookupWithPeers = {
+      ...logical,
+      roots: [...logical.roots, ...peers.roots],
+      hasLinkedOutputPeers: true,
+    };
+    if (!peers.conflictCheckPaths) return resolveFolderSources(lookupWithPeers, paths, token);
+
+    // A path shared by loose and archived classes gets one conflict check.
+    const checkedPaths: string[] = [];
+    const localPaths: string[] = [];
+    for (const sourcePath of paths) {
+      if (peers.conflictCheckPaths.has(sourcePath)) checkedPaths.push(sourcePath);
+      else localPaths.push(sourcePath);
+    }
+    if (!checkedPaths.length) return resolveFolderSources(logical, paths, token);
+
+    const matches = await resolveFolderSources(lookupWithPeers, checkedPaths, token);
+    if (matches === undefined || !localPaths.length) return matches;
+    if (token?.isCancellationRequested) return new Map();
+
+    // A partial result must not replace diagnostics for the entire selection.
+    const localMatches = await resolveFolderSources(logical, localPaths, token);
+    if (token?.isCancellationRequested) return new Map();
+    if (localMatches === undefined) return undefined;
+
+    return new Map([...matches, ...localMatches]);
   }
 
   async function linkedOutputPeers(
@@ -405,38 +429,40 @@ export function createPathResolver(overrides: Partial<PathResolverDeps> = {}) {
     realSelected: string,
     sources: AnalyzedSources | undefined,
     token?: CancellationToken,
-  ): Promise<SourceFolderLookup['roots']> {
+  ): Promise<LinkedOutputPeers | undefined> {
     const realWorkspace = await deps.realpath(workspaceFolder.fsPath);
     // A linked workspace alone does not introduce a second output location.
     const expected = path.join(
       realWorkspace,
       path.relative(workspaceFolder.fsPath, selected.fsPath),
     );
-    if (token?.isCancellationRequested || samePath(expected, realSelected)) return [];
+    if (token?.isCancellationRequested || samePath(expected, realSelected)) return undefined;
 
     // A nested workspace opened through an alias may be more specific than a direct match.
     const realRoots = [realWorkspace];
     for (const uri of getWorkspaceFolderUris()) {
       if (uri.scheme !== 'file' || samePath(uri.fsPath, workspaceFolder.fsPath)) continue;
       const root = await deps.realpath(uri.fsPath).catch(() => undefined);
-      if (token?.isCancellationRequested) return [];
+      if (token?.isCancellationRequested) return undefined;
       if (root) realRoots.push(root);
     }
     const boundary = findContainingRoot(realSelected, realRoots);
     if (!boundary) {
-      return externalOutputPeers(
-        realSelected,
-        sources?.outputDepth ?? sources?.looseClassOutputDepth,
-      );
+      const depth =
+        sources?.outputDepth ?? sources?.looseClassOutputDepth ?? sources?.mixedOutput?.depth;
+      return {
+        roots: externalOutputPeers(realSelected, depth),
+        conflictCheckPaths: sources?.mixedOutput?.looseSourcePaths,
+      };
     }
     const layout = bytecodeLayout(realSelected, boundary, sources?.outputDepth);
-    if (!layout) return [];
+    if (!layout) return undefined;
 
     // Include an independent workspace root, but stop before a shared ancestor.
     const realFolder = samePath(folder, workspaceFolder.fsPath)
       ? realWorkspace
       : await deps.realpath(folder);
-    if (token?.isCancellationRequested) return [];
+    if (token?.isCancellationRequested) return undefined;
     let limit = layout.start;
     while (!samePath(limit, boundary) && !isPathInsideOrEqual(limit, realFolder)) {
       limit = path.dirname(limit);
@@ -444,13 +470,14 @@ export function createPathResolver(overrides: Partial<PathResolverDeps> = {}) {
     const peer = samePath(layout.start, limit)
       ? limit
       : await findBytecodeSourceFolder(realSelected, limit, layout, sources, token);
-    if (isPathInsideOrEqual(peer, realFolder)) return [];
+    if (isPathInsideOrEqual(peer, realFolder)) return undefined;
 
     // These roots can veto a conflicting match but cannot supply a source link.
-    return bytecodeSourceRoots(peer, layout.outputSet).roots.map(({ root }) => ({
+    const roots = bytecodeSourceRoots(peer, layout.outputSet).roots.map(({ root }) => ({
       root,
       canLink: false,
     }));
+    return { roots };
   }
 
   async function resolveFolderSources(
