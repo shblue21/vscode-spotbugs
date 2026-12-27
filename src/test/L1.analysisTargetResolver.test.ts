@@ -4,6 +4,7 @@ import * as os from 'os';
 import * as path from 'path';
 import type { CancellationToken, Uri } from 'vscode';
 import type { ClasspathLookupOutcome } from '../lsp/javaLsOutcome';
+import { relativePath } from '../workspace/pathIdentity';
 import { installVscodeMock, resetVscodeMock } from './helpers/mockVscode';
 
 describe('analysisTargetResolver', () => {
@@ -1770,6 +1771,8 @@ describe('analysisTargetResolver', () => {
       const storage = path.join(shared, 'storage');
       const output = path.join(storage, 'dist/classes');
       const sharedOutput = path.join(shared, 'target/classes');
+      const external = path.join(root, 'producer');
+      const externalOutput = path.join(external, 'target/classes');
       const relative = 'demo/Broken.java';
       for (const folder of [client, shared]) {
         fs.mkdirSync(path.join(folder, 'src/demo'), { recursive: true });
@@ -1777,10 +1780,12 @@ describe('analysisTargetResolver', () => {
       }
       fs.mkdirSync(output, { recursive: true });
       fs.mkdirSync(sharedOutput, { recursive: true });
+      fs.mkdirSync(path.join(externalOutput, 'demo'), { recursive: true });
       fs.symlinkSync(path.dirname(shared), workspace, 'junction');
       fs.symlinkSync(output, path.join(client, 'bin'), 'junction');
       fs.symlinkSync(output, path.join(client, 'custom'), 'junction');
       fs.symlinkSync(sharedOutput, path.join(client, 'out'), 'junction');
+      fs.symlinkSync(externalOutput, path.join(client, 'external'), 'junction');
 
       const resolver = createResolver(vscode, {
         workspacePath: workspace,
@@ -1803,6 +1808,7 @@ describe('analysisTargetResolver', () => {
       });
       const check = async (
         name: string,
+        outputDepth: number | undefined,
         expectedPeers: string[],
         match: string | undefined,
         expectedFile = match,
@@ -1824,15 +1830,16 @@ describe('analysisTargetResolver', () => {
             analyzedSources: {
               paths: new Set([relative]),
               unknownPackages: new Set(),
-              outputDepth: name === 'custom' ? undefined : 0,
+              outputDepth,
             },
           },
           token,
         );
         assert.strictEqual(finding.location.fullPath, expectedFile);
-        const roots = [logical, ...expectedPeers].flatMap((folder) =>
-          bytecodeCandidates.map((marker) => vscode.Uri.file(path.join(folder, marker)).toString()),
-        );
+        const roots = [
+          ...bytecodeCandidates.map((marker) => path.join(logical, marker)),
+          ...expectedPeers,
+        ].map((root) => vscode.Uri.file(root).toString());
         const args: unknown[] = [
           'java.spotbugs.resolveProjectSources',
           [],
@@ -1849,18 +1856,29 @@ describe('analysisTargetResolver', () => {
         }
         assert.deepStrictEqual(searches, [[...args, token]]);
       };
-      await check('bin', [], source);
-      await check('out', [], source);
+      await check('bin', 0, [], source);
+      await check('out', 0, [], source);
+      // External roots are relative to the volume, including Windows case normalization.
+      const volume = path.parse(external).root;
+      const externalRoots = ['src/main/java', 'src'].map((marker) =>
+        path.join(volume, relativePath(volume, external), marker),
+      );
+      await check('external', undefined, [], source);
+      await check('external', 0, externalRoots, source);
+      await check('external', 0, externalRoots, undefined);
+      await check('external/demo', 1, externalRoots, undefined);
+
+      const storageRoots = bytecodeCandidates.map((marker) => path.join(storage, marker));
       fs.mkdirSync(path.join(storage, 'src/demo'), { recursive: true });
       const storedSource = path.join(storage, 'src', relative);
 
       // The physical output must not hide the producer's conflicting source root.
       fs.mkdirSync(path.join(output, 'src'));
       fs.writeFileSync(storedSource, '');
-      await check('custom', [storage], undefined);
+      await check('custom', undefined, storageRoots, undefined);
       fs.unlinkSync(storedSource);
       fs.linkSync(source, storedSource);
-      await check('bin', [storage], source);
+      await check('bin', 0, storageRoots, source);
 
       // Windows can allow junctions while denying file symlink creation.
       const checkFileSymlink = async () => {
@@ -1874,7 +1892,7 @@ describe('analysisTargetResolver', () => {
           }
           throw error;
         }
-        await check('bin', [storage], linkedSource, source);
+        await check('bin', 0, storageRoots, linkedSource, source);
         fs.unlinkSync(linkedSource);
       };
       await checkFileSymlink();
@@ -1886,12 +1904,12 @@ describe('analysisTargetResolver', () => {
         { name: 'workspace', uri: vscode.Uri.file(workspace) },
         { name: 'nested', uri: vscode.Uri.file(alias) },
       ];
-      await check('bin', [storage], source);
+      await check('bin', 0, storageRoots, source);
       // Without a source marker, only the nested workspace stops ascent before shared.
       fs.rmSync(path.join(storage, 'src'), { recursive: true });
-      await check('bin', [storage], source);
+      await check('bin', 0, storageRoots, source);
       // Java omits the path when the candidates conflict.
-      await check('bin', [storage], undefined);
+      await check('bin', 0, storageRoots, undefined);
     } finally {
       fs.rmSync(temp, { recursive: true, force: true });
     }
