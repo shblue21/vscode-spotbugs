@@ -52,6 +52,7 @@ type SettingsLookup = {
 
 export interface ClasspathLookupOptions {
   projectAnalysis?: boolean;
+  includeFolderSources?: boolean;
   logFailures?: boolean;
   scope?: ClasspathScope;
   expectedProjectRoot?: ProjectRef;
@@ -72,12 +73,37 @@ export async function lookupJavaProjectClasspath(
   }
 
   const token = options.token;
+  let loaded: SettingsLookup | undefined;
+
+  // The settings request can succeed even when the runtime classpath request fails.
+  function withFolderSources(outcome: ClasspathLookupOutcome): ClasspathLookupOutcome {
+    if (!options.includeFolderSources || options.projectAnalysis) return outcome;
+    if (outcome.status === 'resolved' && outcome.classpath.sourcepaths.length) return outcome;
+
+    const owner = pathOf(options.expectedProjectRoot);
+    const resource = pathOf(options.analysisResource);
+    const sources = loaded?.settings.registeredSources;
+    if (
+      !sources?.length ||
+      !owner ||
+      !resource ||
+      !sameProjectRoot(queryUri, options.expectedProjectRoot) ||
+      !isPathInsideOrEqual(owner, resource)
+    ) {
+      return outcome;
+    }
+
+    const folderSources = sources
+      .filter(({ sourcepath }) => isPathInsideOrEqual(owner, sourcepath))
+      .map((source) => ({ root: source.sourcepath, output: sourceOutputPath(source) }));
+    return { ...outcome, folderSources };
+  }
+
   try {
     throwIfCancelled(token);
     const resourcePath = pathOf(options.analysisResource ?? project);
     const issues: AnalysisResolutionIssue[] = [];
     const expectedRoot = options.expectedProjectRoot;
-    let loaded: SettingsLookup | undefined;
     let scope = options.scope;
 
     if (!scope && resourcePath?.toLowerCase().endsWith('.java')) {
@@ -101,9 +127,11 @@ export async function lookupJavaProjectClasspath(
     );
     throwIfCancelled(token);
     if (!response) {
-      return unavailable(
-        'JAVA_LS_NO_RESULT',
-        'Java Language Server returned invalid project classpath metadata.',
+      return withFolderSources(
+        unavailable(
+          'JAVA_LS_NO_RESULT',
+          'Java Language Server returned invalid project classpath metadata.',
+        ),
       );
     }
 
@@ -180,28 +208,30 @@ export async function lookupJavaProjectClasspath(
           : projectSettings.sourceInventory,
     };
     if (hasVerifiedProjectLink) classpath.hasVerifiedProjectLink = true;
-    if (projectSettings.registeredSources && projectSettings.sourceInventory === 'known') {
-      classpath.projectSourceInfo = getProjectSourceInfo(
-        projectSettings.registeredSources,
-        projectRoot,
-      );
-    }
-    if (projectRoot && projectSettings.registeredSources) {
-      const sharedSources = selectSharedOutputSources(
-        projectSettings.registeredSources,
-        selectedSources,
-        projectRoot,
-      );
-      if (sharedSources) classpath.sharedSources = sharedSources;
+    const { registeredSources } = projectSettings;
+    if (options.projectAnalysis && registeredSources) {
+      if (projectSettings.sourceInventory === 'known') {
+        classpath.projectSourceInfo = getProjectSourceInfo(registeredSources, projectRoot);
+      }
+      if (projectRoot) {
+        const sharedSources = selectSharedOutputSources(
+          registeredSources,
+          selectedSources,
+          projectRoot,
+        );
+        if (sharedSources) classpath.sharedSources = sharedSources;
+      }
     }
     Logger.log(
       `getClasspaths(${scope}) succeeded: projectRoot=${response.projectRoot}, auxPaths=${runtimeClasspaths.length}, targetResolutionRoots=${targetResolutionRoots.length}, sourcepaths=${sourcepaths.length}`,
     );
-    return { status: 'resolved', classpath, issues };
+    return withFolderSources({ status: 'resolved', classpath, issues });
   } catch (error) {
     throwIfCancelled(token);
     logFailure(options, 'getClasspaths', error);
-    return unavailable('JAVA_LS_REQUEST_FAILED', 'Java project metadata lookup failed.', error);
+    return withFolderSources(
+      unavailable('JAVA_LS_REQUEST_FAILED', 'Java project metadata lookup failed.', error),
+    );
   }
 }
 
@@ -257,19 +287,31 @@ function normalizeSettings(
   const defaultOutput = text(raw[OUTPUT_PATH]);
   const entries = raw[CLASSPATH_ENTRIES];
   const sourceOutputs: SourceOutput[] = [];
+  const registeredSources: SourceOutput[] = [];
+  const registeredPaths = new Set<string>();
+  let validEntries = Array.isArray(entries);
   if (Array.isArray(entries)) {
     for (const entry of entries) {
-      if (!record(entry)) continue;
+      if (!record(entry) || typeof entry.kind !== 'number') {
+        validEntries = false;
+        continue;
+      }
       const sourcepath = text(entry.path);
-      if (!sourcepath) continue;
+      if (!sourcepath) {
+        if (entry.kind === CPE_SOURCE) validEntries = false;
+        continue;
+      }
 
-      if (projectAnalysis && entry.kind === CPE_SOURCE) {
-        sourceOutputs.push({
+      if (entry.kind === CPE_SOURCE) {
+        const source = {
           sourcepath,
           output: defaultOutput,
-          declaredOutput: text(entry.output),
+          declaredOutput: text(declaredSourceOutputs[sourcepath]) ?? text(entry.output),
           test: record(entry.attributes) && entry.attributes.test === 'true',
-        });
+        };
+        registeredSources.push(source);
+        registeredPaths.add(pathComparisonKey(sourcepath));
+        if (projectAnalysis) sourceOutputs.push(source);
       } else if (!projectAnalysis && entry.kind === CPE_LIBRARY) {
         // Preserve the existing candidate and scope rules for direct resource lookups.
         sourceOutputs.push({
@@ -280,9 +322,11 @@ function normalizeSettings(
       }
     }
   }
-  // Keep JDT registrations separate from candidates added from sourcePaths alone.
-  const registeredSources = projectAnalysis ? sourceOutputs.slice() : undefined;
-  for (const sourcepath of strings(raw[SOURCE_PATHS]) ?? []) {
+  // Library candidates still affect direct analysis, but are not source registrations.
+  const sourcePaths = strings(raw[SOURCE_PATHS]);
+  let completeRegistration = validEntries && sourcePaths !== undefined;
+  for (const sourcepath of sourcePaths ?? []) {
+    if (!registeredPaths.has(pathComparisonKey(sourcepath))) completeRegistration = false;
     if (sourceOutputs.some((entry) => samePath(entry.sourcepath, sourcepath))) continue;
     sourceOutputs.push({
       sourcepath,
@@ -298,9 +342,11 @@ function normalizeSettings(
   return {
     settings: {
       defaultOutput,
-      registeredSources,
+      registeredSources: projectAnalysis || completeRegistration ? registeredSources : undefined,
       sourceOutputs,
-      sourceInventory: resolveSourceInventory(raw, declaredSourceOutputs, sourceOutputs),
+      sourceInventory: validEntries
+        ? resolveSourceInventory(raw, declaredSourceOutputs, sourceOutputs, registeredPaths)
+        : 'unknown',
     },
     complete: Array.isArray(entries),
   };
@@ -310,23 +356,13 @@ function resolveSourceInventory(
   raw: Record<string, unknown>,
   declaredSourceOutputs: Record<string, string>,
   sourceOutputs: readonly SourceOutput[],
+  registeredPaths: ReadonlySet<string>,
 ): ProjectSettings['sourceInventory'] {
-  const entries = raw[CLASSPATH_ENTRIES];
-  if (!Array.isArray(entries)) return 'unknown';
-
-  const registeredPaths: string[] = [];
-  for (const entry of entries) {
-    if (!record(entry) || typeof entry.kind !== 'number') return 'unknown';
-    if (entry.kind !== CPE_SOURCE) continue;
-    if (typeof entry.path !== 'string' || !entry.path.trim()) return 'unknown';
-    registeredPaths.push(entry.path);
-  }
-
   const sourcePaths = raw[SOURCE_PATHS];
   if (
     Array.isArray(sourcePaths) &&
     sourcePaths.length === 0 &&
-    registeredPaths.length === 0 &&
+    registeredPaths.size === 0 &&
     Object.keys(declaredSourceOutputs).length === 0
   ) {
     return 'source-less';
@@ -334,7 +370,7 @@ function resolveSourceInventory(
 
   if (sourceOutputs.length === 0) return 'unknown';
   const allRegistered = sourceOutputs.every((source) =>
-    registeredPaths.some((root) => samePath(root, source.sourcepath)),
+    registeredPaths.has(pathComparisonKey(source.sourcepath)),
   );
   return allRegistered ? 'known' : 'unknown';
 }

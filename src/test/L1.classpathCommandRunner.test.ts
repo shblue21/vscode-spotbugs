@@ -356,6 +356,26 @@ describe('Java classpath contract', () => {
       '/workspace/project/generated/java',
       '/workspace/project/src/integrationTest/java',
     ]);
+    assert.strictEqual(result.classpath.projectSourceInfo, undefined);
+    assert.strictEqual(result.classpath.sharedSources, undefined);
+    const owner = 'file:///workspace/project';
+    const unrelated = await service.getClasspathsOutcome(owner, {
+      expectedProjectRoot: owner,
+      analysisResource: owner + '/side/src/main/java',
+      includeFolderSources: true,
+    });
+    assert.strictEqual(unrelated.status, 'resolved');
+    assert.strictEqual(unrelated.classpath.sourceSelection, 'unknown');
+    assert.deepStrictEqual(unrelated.classpath.sourcepaths, []);
+    assert.deepStrictEqual(unrelated.folderSources, [
+      { root: '/workspace/project/src/main/java', output: '/workspace/project/bin/main' },
+      { root: '/workspace/project/generated/java', output: '/workspace/project/bin/main' },
+      { root: '/workspace/project/src/test/java', output: '/workspace/project/bin/test' },
+      {
+        root: '/workspace/project/src/integrationTest/java',
+        output: '/workspace/project/bin/integrationTest',
+      },
+    ]);
     assert.strictEqual(
       result.classpath.sourceOutputs?.['/workspace/project/src/main/java'],
       '/workspace/project/bin/main',
@@ -387,6 +407,75 @@ describe('Java classpath contract', () => {
       externalRuntimeSources: [],
       testOnlyOutputs: ['/workspace/project/bin/test', '/workspace/project/bin/integrationTest'],
     });
+  });
+
+  it('keeps local registrations from the same settings snapshot when classpath lookup fails', async () => {
+    const { gateway, service } = loadService();
+    const owner = 'file:///workspace/b';
+    const main = '/workspace/b/src/main/java';
+    const custom = '/workspace/b/custom/java';
+    const entries = [
+      { kind: 3, path: main },
+      { kind: 3, path: custom },
+      { kind: 3, path: '/shared' },
+    ];
+    const paths = entries.map((entry) => entry.path);
+    let reads = 0;
+    gateway.requestJavaProjectSettings = async () => {
+      reads++;
+      return snapshot(
+        {
+          'org.eclipse.jdt.ls.core.classpathEntries': entries,
+          'org.eclipse.jdt.ls.core.sourcePaths': paths,
+          'org.eclipse.jdt.ls.core.outputPath': '/workspace/b/bin',
+        },
+        { [custom]: '/workspace/b/other' },
+      );
+    };
+    const options = {
+      expectedProjectRoot: owner,
+      analysisResource: owner + '/src/main/java/demo',
+      includeFolderSources: true,
+    };
+    for (const reason of ['JAVA_LS_REQUEST_FAILED', 'JAVA_LS_NO_RESULT']) {
+      reads = 0;
+      gateway.requestJavaClasspaths = async () => {
+        if (reason === 'JAVA_LS_REQUEST_FAILED') throw new Error('unavailable');
+        return undefined;
+      };
+      const result = await service.getClasspathsOutcome(owner, options);
+      assert.strictEqual(reads, 1);
+      assert.strictEqual(result.status, 'unavailable');
+      assert.strictEqual(result.issues[0].code, reason);
+      assert.ok(!('classpath' in result));
+      assert.deepStrictEqual(result.folderSources, [
+        { root: main, output: '/workspace/b/bin' },
+        { root: custom, output: '/workspace/b/other' },
+      ]);
+    }
+    gateway.requestJavaClasspaths = async () => ({
+      projectRoot: 'file:///workspace/a',
+      classpaths: [],
+      modulepaths: [],
+    });
+    const mismatch = await service.getClasspathsOutcome(owner, options);
+    assert.strictEqual(mismatch.issues[0].code, 'JAVA_PROJECT_METADATA_MISMATCH');
+    assert.strictEqual(mismatch.folderSources, undefined);
+    gateway.requestJavaClasspaths = async () => ({
+      projectRoot: owner,
+      classpaths: [],
+      modulepaths: [],
+    });
+    assert.strictEqual(
+      (await service.getClasspathsOutcome(owner, options)).folderSources,
+      undefined,
+    );
+    paths.push('/workspace/b/unverified');
+    gateway.requestJavaClasspaths = async () => undefined;
+    assert.strictEqual(
+      (await service.getClasspathsOutcome(owner, options)).folderSources,
+      undefined,
+    );
   });
 
   it('uses the visible folder for project ownership and reads linked settings once', async () => {
