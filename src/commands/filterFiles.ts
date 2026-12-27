@@ -10,6 +10,7 @@ import {
   planPathAdditions,
   planFilterPathRemoval,
   readPathSetting,
+  updateProjectBaselines,
 } from '../services/pathSetting';
 
 export interface FilterConfigurationDeps {
@@ -35,7 +36,7 @@ export async function addFilterFiles(
   deps: FilterConfigurationDeps = defaultFilterConfigurationDeps(),
 ): Promise<void> {
   const kind = target?.filterKind ?? (await deps.selectFilterKind());
-  if (!kind) {
+  if (!kind || kind === 'projectBaseline') {
     return;
   }
 
@@ -95,18 +96,25 @@ export async function removeFilterFile(
     return;
   }
 
-  const state = deps.readConfiguration(target.filterKind);
-  const remainingPaths = planFilterPathRemoval(state, target.filterPath);
-  if (!remainingPaths) {
+  const { filterKind, filterPath } = target;
+  let removed: boolean;
+  if (filterKind === 'projectBaseline') {
+    removed = await updateProjectBaselines((state) => planFilterPathRemoval(state, filterPath));
+  } else {
+    const state = deps.readConfiguration(filterKind);
+    const remainingPaths = planFilterPathRemoval(state, filterPath);
+    if (remainingPaths) await deps.writeConfiguration(filterKind, remainingPaths, state.target);
+    removed = !!remainingPaths;
+  }
+  if (!removed) {
     await window.showInformationMessage(
       l10n.t('The filter configuration changed. Refresh the Filters view and try again.'),
     );
     return;
   }
 
-  await deps.writeConfiguration(target.filterKind, remainingPaths, state.target);
   await window.showInformationMessage(
-    l10n.t('Removed SpotBugs filter file: {0}', path.basename(target.filterPath)),
+    l10n.t('Removed SpotBugs filter file: {0}', path.basename(filterPath)),
   );
 }
 

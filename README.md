@@ -73,7 +73,11 @@ For a method warning in a Java file, open **Quick Fix** and choose **Suppress â€
 
 Right-click a finding or group and choose **Suppress Findings...** to add an XML exclusion rule.
 
-To ignore existing findings in future runs, use **SpotBugs: Create Baseline from Current Workspace Results...** after a successful, complete workspace analysis. This includes all findings, even those hidden by view filters. Both XML suppression and baseline creation require a single-folder workspace.
+To ignore existing findings in future runs, use **SpotBugs: Create Baseline from Current Workspace Results...** after a successful, complete workspace analysis. This includes all findings, even those hidden by view filters. XML suppression requires a single-folder workspace.
+
+In a single-folder workspace, baseline files are saved in the workspace root and added to **Baseline bugs**. In a multi-root workspace, SpotBugs saves each baseline in the corresponding project root and records its absolute path in Workspace settings. Review these paths before sharing or moving the workspace.
+
+**Project baselines** apply only to the matching project during project and workspace analysis. They do not apply to nested projects, individual files, folders, or artifacts. Removing a registration in **Filters** leaves the XML file on disk.
 
 ## Settings
 
@@ -95,9 +99,10 @@ Use the **Filters** and **Plugins** views to add or remove files, or configure p
 - `spotbugs.filters.includePaths`: XML include filters
 - `spotbugs.filters.excludePaths`: XML exclude filters
 - `spotbugs.filters.excludeBaselineBugsPaths`: XML baseline bug collections
+- `spotbugs.filters.projectBaselinePaths`: project baseline XML files (absolute paths in Workspace settings only)
 - `spotbugs.plugins.registrations`: SpotBugs plugin JAR registrations
 
-Paths can be absolute or workspace-relative. Right-click a plugin to enable or disable it for the next analysis. Each registration has a stable ID and owns its path, enabled state, and detector overrides:
+Other paths can be absolute or workspace-relative. Right-click a plugin to enable or disable it for the next analysis. Each registration has a stable ID and owns its path, enabled state, and detector overrides:
 
 ```json
 "spotbugs.plugins.registrations": [

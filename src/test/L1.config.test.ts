@@ -76,6 +76,52 @@ describe('Config', () => {
     }
   });
 
+  it('adds workspace project baselines only for the exact project alongside manual baselines', async () => {
+    const configModule = await import('../core/config');
+    const root = path.resolve('/app');
+    const child = path.join(root, 'sub');
+    const external = path.resolve('/other');
+    const manual = path.join(root, 'manual.xml');
+    const a = path.join(root, 'baseline.xml');
+    const b = path.join(child, 'baseline.xml');
+    const second = path.join(child, 'baseline-2.xml');
+    const globalValue = [path.join(child, 'user.xml')];
+    let workspaceValue: string[] | undefined;
+    resetVscodeMock({
+      workspace: {
+        workspaceFolders: [{ name: 'app', uri: vscode.Uri.file(root) }],
+        getConfiguration: () => ({
+          get: (key: string) =>
+            key === settingKeys.filtersExcludeBaselineBugsPaths ? ['manual.xml'] : undefined,
+          inspect: (key: string) =>
+            key === settingKeys.filtersProjectBaselinePaths
+              ? { globalValue, workspaceValue }
+              : undefined,
+        }),
+      },
+    } as never);
+    const config = new configModule.Config({} as never);
+    const paths = (dir: string, kind: 'project' | 'source' | 'artifact' = 'project') =>
+      config.getAnalysisSettings(vscode.Uri.file(dir) as never, kind).excludeBaselineBugsPaths;
+    assert.deepStrictEqual(paths(child), [manual]);
+    workspaceValue = [
+      manual,
+      a,
+      b,
+      second,
+      path.join(external, 'other.xml'),
+      'relative.xml',
+      path.join(child, 'other.txt'),
+    ];
+    config.init();
+    assert.deepStrictEqual(config.projectBaselinePaths, workspaceValue.slice(0, 5));
+    assert.deepStrictEqual(paths(root), [manual, a]);
+    assert.deepStrictEqual(paths(child), [manual, b, second]);
+    assert.deepStrictEqual(paths(child, 'source'), [manual]);
+    assert.deepStrictEqual(paths(child, 'artifact'), [manual]);
+    assert.deepStrictEqual(paths(external), [manual]);
+  });
+
   it('keeps the external file directory as the fallback with zero or multiple workspace folders', async () => {
     const configModule = await import('../core/config');
     const file = path.resolve('/shared/src/demo/Broken.java');

@@ -623,7 +623,8 @@ describe('analysisService', () => {
     const result = await service
       .analyzeWorkspaceFromProjectsDetailed(
         {
-          getAnalysisSettings: (resource?: { toString(): string }) => {
+          getAnalysisSettings: (resource: { toString(): string }, kind: string) => {
+            assert.strictEqual(kind, 'project');
             const resourceString = resource?.toString() ?? '';
             settingsResources.push(resourceString);
             events.push(`settings:${resourceString.split('/').pop()}`);

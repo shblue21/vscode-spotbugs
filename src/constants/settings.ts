@@ -9,6 +9,7 @@ export const settingKeys = {
   filtersIncludePaths: 'filters.includePaths',
   filtersExcludePaths: 'filters.excludePaths',
   filtersExcludeBaselineBugsPaths: 'filters.excludeBaselineBugsPaths',
+  filtersProjectBaselinePaths: 'filters.projectBaselinePaths',
   pluginsRegistrations: 'plugins.registrations',
   analysisDetectors: 'analysis.detectors',
   resultsRevealSourceOnSelection: 'results.revealSourceOnSelection',

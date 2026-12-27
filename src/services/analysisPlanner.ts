@@ -29,8 +29,8 @@ export async function planAnalysis(
       : [run];
   const workspaceFolder = run.kind === 'workspace' ? run.workspaceFolder : undefined;
   const includeBaselineXml = run.options?.includeBaselineXml === true;
-  const settings = selections.map(({ resource }) =>
-    structuredClone(config.getAnalysisSettings(resource)),
+  const settings = selections.map(({ resource, kind }) =>
+    structuredClone(config.getAnalysisSettings(resource, kind)),
   );
   const units: PlannedAnalysisUnit[] = [];
   const problems: Array<AnalysisPlan['problems'][number]> = [];

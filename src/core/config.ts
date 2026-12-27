@@ -11,6 +11,9 @@ import {
   type PluginConfigurationState,
 } from '../services/pluginConfiguration';
 import type { AnalysisError, AnalysisPlugin } from '../model/analysisProtocol';
+import type { AnalysisSelection } from '../model/analysisPlan';
+import { readProjectBaselinePaths } from '../services/pathSetting';
+import { samePath, uniquePaths } from '../workspace/pathIdentity';
 
 export interface AnalysisSettings {
   effort: string;
@@ -34,6 +37,7 @@ export class Config {
   public includeFilterPaths?: string[];
   public excludeFilterPaths?: string[];
   public excludeBaselineBugsPaths?: string[];
+  public projectBaselinePaths!: string[];
   private pluginConfiguration!: PluginConfigurationState;
   public revealSourceOnSelection!: boolean;
 
@@ -69,6 +73,7 @@ export class Config {
       settingKeys.filtersExcludeBaselineBugsPaths,
       config.get<unknown>(settingKeys.filtersExcludeBaselineBugsPaths),
     );
+    this.projectBaselinePaths = readProjectBaselinePaths();
 
     this.pluginConfiguration = readPluginConfiguration();
 
@@ -165,7 +170,7 @@ export class Config {
     return values.length > 0 ? values : undefined;
   }
 
-  public getAnalysisSettings(resource?: Uri): AnalysisSettings {
+  public getAnalysisSettings(resource?: Uri, kind?: AnalysisSelection['kind']): AnalysisSettings {
     const settings: AnalysisSettings = {
       effort: this.effort,
       minimumConfidence: this.minimumConfidence,
@@ -191,6 +196,22 @@ export class Config {
     );
     if (excludeBaselineBugsPaths) {
       settings.excludeBaselineBugsPaths = excludeBaselineBugsPaths;
+    }
+    if (
+      kind === 'project' &&
+      this.projectBaselinePaths.length &&
+      resource?.scheme === 'file' &&
+      workspace.getWorkspaceFolder(resource)
+    ) {
+      const owned = this.projectBaselinePaths.filter((file) =>
+        samePath(path.dirname(file), resource.fsPath),
+      );
+      if (owned.length) {
+        settings.excludeBaselineBugsPaths = uniquePaths([
+          ...(excludeBaselineBugsPaths ?? []),
+          ...owned,
+        ]);
+      }
     }
     const plugins = this.getConfiguredPlugins(resource)
       .filter((plugin) => plugin.enabled)
