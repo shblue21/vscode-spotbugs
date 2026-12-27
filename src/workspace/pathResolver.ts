@@ -19,6 +19,7 @@ import { getProjectRootPaths } from './projectDiscovery';
 import {
   bytecodeLayout,
   bytecodeSourceRoots,
+  externalOutputPeers,
   SOURCE_LOOKUP_ROOTS,
   type BytecodeLayout,
 } from './sourceLookupPolicy';
@@ -422,7 +423,7 @@ export function createPathResolver(overrides: Partial<PathResolverDeps> = {}) {
       if (root) realRoots.push(root);
     }
     const boundary = findContainingRoot(realSelected, realRoots);
-    if (!boundary) return [];
+    if (!boundary) return externalOutputPeers(realSelected, sources?.outputDepth);
     const layout = bytecodeLayout(realSelected, boundary, sources?.outputDepth);
     if (!layout) return [];
 

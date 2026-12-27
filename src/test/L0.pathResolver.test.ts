@@ -377,10 +377,16 @@ describe('pathResolver', () => {
         },
       }),
     );
-    const resolve = () =>
+    const resolve = (outputDepth?: number) =>
       resolver.addFullPaths(
         ['Good.java', 'Physical.java', 'Ambiguous.java'].map(makeFinding),
-        bytecodeLookup('bin'),
+        {
+          ...bytecodeLookup('bin'),
+          analyzedSources:
+            outputDepth === undefined
+              ? undefined
+              : { paths: new Set(['Good.java']), unknownPackages: new Set(), outputDepth },
+        },
         token as CancellationToken,
       );
     const {
@@ -392,14 +398,18 @@ describe('pathResolver', () => {
     assert.ok(requests[0].includes('file:///b/cache/src'));
 
     output = '/build/project/bin';
-    await resolve();
+    await resolve(0);
     assert.ok(!requests[1].includes('file:///build/project/src'));
+    output = '/build/project/target/classes';
+    await resolve();
+    assert.ok(!requests[2].includes('file:///build/project/src'));
+    output = '/build/project/bin';
     vscodeMock.workspace.workspaceFolders = [
       { name: 'missing', uri: vscodeMock.Uri.file('/missing') },
       { name: 'build', uri: vscodeMock.Uri.file('/alias') },
     ];
     await resolve();
-    assert.ok(requests[2].includes('file:///build/project/src'));
+    assert.ok(requests[3].includes('file:///build/project/src'));
 
     output = '/b/bin';
     await resolve();
@@ -411,7 +421,7 @@ describe('pathResolver', () => {
     });
     await resolve();
     assert.deepStrictEqual(checked, ['/alias']);
-    assert.strictEqual(requests.length, 4);
+    assert.strictEqual(requests.length, 5);
   });
 
   it('recovers a local alias only for an eligible source of a linked output', async () => {

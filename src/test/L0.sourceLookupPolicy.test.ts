@@ -4,8 +4,13 @@ import type { Uri } from 'vscode';
 import { installVscodeMock } from './helpers/mockVscode';
 
 const vscode = installVscodeMock();
-const { bytecodeLayout, bytecodeSourceRoots, createSourceLookup, planFolderLookup } =
-  require('../workspace/sourceLookupPolicy') as typeof import('../workspace/sourceLookupPolicy');
+const {
+  bytecodeLayout,
+  bytecodeSourceRoots,
+  createSourceLookup,
+  externalOutputPeers,
+  planFolderLookup,
+} = require('../workspace/sourceLookupPolicy') as typeof import('../workspace/sourceLookupPolicy');
 
 describe('source lookup policy', () => {
   const folder = (name: string) => vscode.Uri.file(path.join('/workspace', name)) as unknown as Uri;
@@ -102,5 +107,44 @@ describe('source lookup policy', () => {
       );
     }
     assert.strictEqual(bytecodeLayout(path.join(workspace, 'bin/demo'), workspace, 3), undefined);
+  });
+
+  it('limits external conflicts to src and the verified output source set', () => {
+    const root = path.parse(process.cwd()).root;
+    const project = path.join(root, 'external', 'producer');
+    for (const [selection, depth, sourceSet] of [
+      ['target/classes', 0, 'main'],
+      ['target/test-classes/demo', 1, 'test'],
+      ['build/classes/java/main/com/classes', 2, 'main'],
+      ['build/classes/kotlin/test', 0, 'test'],
+      ['bin/main', 0, 'main'],
+      ['bin/test', 0, 'test'],
+      ['out/production', 0, 'main'],
+    ] as const) {
+      assert.deepStrictEqual(
+        externalOutputPeers(path.join(project, selection), depth),
+        [
+          { root: path.join(project, 'src', sourceSet, 'java'), canLink: false },
+          { root: path.join(project, 'src'), canLink: false },
+        ],
+        selection,
+      );
+    }
+
+    assert.deepStrictEqual(
+      externalOutputPeers(path.join(project, 'target/classes'), undefined),
+      [],
+    );
+    assert.deepStrictEqual(externalOutputPeers(path.join(root, 'target/classes'), 0), []);
+    if (path.sep === '/') {
+      // A literal backslash does not separate the project from a target directory.
+      assert.deepStrictEqual(
+        externalOutputPeers(path.join(root, 'staging\\target/classes'), 0),
+        [],
+      );
+    }
+    for (const output of ['bin', 'out', 'dist/classes', 'build/classes', 'cache']) {
+      assert.deepStrictEqual(externalOutputPeers(path.join(project, output), 0), [], output);
+    }
   });
 });

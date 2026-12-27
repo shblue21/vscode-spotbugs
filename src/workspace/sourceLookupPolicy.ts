@@ -118,6 +118,28 @@ export function bytecodeSourceRoots(
   return { folder: Uri.file(folder), roots };
 }
 
+/** Compatible external source roots can veto a local match but cannot supply a source link. */
+export function externalOutputPeers(
+  realSelected: string,
+  depth: number | undefined,
+): SourceFolderLookup['roots'] {
+  if (depth === undefined) return [];
+  // Layout normalization would turn a literal POSIX backslash into a path separator.
+  if (path.sep === '/' && realSelected.includes('\\')) return [];
+
+  const volumeRoot = path.parse(realSelected).root;
+  const layout = bytecodeLayout(realSelected, volumeRoot, depth);
+  if (!layout || samePath(layout.start, volumeRoot)) return [];
+
+  const { start, outputSet } = layout;
+  if (outputSet !== 'main' && outputSet !== 'test') return [];
+
+  const src = path.join(start, 'src');
+  return bytecodeSourceRoots(start, outputSet)
+    .roots.filter(({ root, canLink }) => canLink && isPathInsideOrEqual(src, root))
+    .map(({ root }) => ({ root, canLink: false }));
+}
+
 function createSourceFolderLookup(folder: Uri, output: string): SourceFolderLookup | 'unavailable' {
   // Classify paths relative to the selected output's project, ignoring parent directory names.
   const projectRoot = inferProjectRootFromOutputPath(output);
