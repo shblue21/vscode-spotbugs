@@ -1463,7 +1463,9 @@ describe('analysisTargetResolver', () => {
       message: 'Null pointer',
       location: { realSourcePath: 'demo/Broken.java' },
     };
-    const [finding] = await addFullPaths([source], failed.resolution.target.unit.sourceLookup);
+    const {
+      findings: [finding],
+    } = await addFullPaths([source], failed.resolution.target.unit.sourceLookup);
     assert.strictEqual(finding.location.sourceResolution, 'unresolved');
     assert.deepStrictEqual(calls, ['java.project.getAll']);
 
@@ -1491,11 +1493,9 @@ describe('analysisTargetResolver', () => {
     };
     const standalone = await resolver.resolveFileAnalysisTargetDetailed(archive, token, 'artifact');
     assert.strictEqual(standalone.resolution.status, 'ok');
-    const [recovered] = await addFullPaths(
-      [source],
-      standalone.resolution.target.unit.sourceLookup,
-      token,
-    );
+    const {
+      findings: [recovered],
+    } = await addFullPaths([source], standalone.resolution.target.unit.sourceLookup, token);
     assert.strictEqual(recovered.location.fullPath, '/c/demo/Broken.java');
     assert.deepStrictEqual(requests, [
       [
@@ -1815,7 +1815,9 @@ describe('analysisTargetResolver', () => {
         const uri = vscode.Uri.file(path.join(logical, name)) as unknown as Uri;
         const { resolution } = await resolver.resolveFileAnalysisTargetDetailed(uri);
         assert.strictEqual(resolution.status, 'ok');
-        const [finding] = await paths.addFullPaths(
+        const {
+          findings: [finding],
+        } = await paths.addFullPaths(
           [{ patternId: 'NP', message: 'Null pointer', location: { realSourcePath: relative } }],
           {
             ...resolution.target.unit.sourceLookup,
@@ -1933,7 +1935,9 @@ describe('analysisTargetResolver', () => {
       return JSON.stringify({ results: [{ [relative]: expected }] });
     };
     const paths = createPathResolver({ realpath: async (file) => file });
-    const [finding] = await paths.addFullPaths(
+    const {
+      findings: [finding],
+    } = await paths.addFullPaths(
       [{ patternId: 'NP', message: 'Null pointer', location: { realSourcePath: relative } }],
       resolution.target.unit.sourceLookup,
     );

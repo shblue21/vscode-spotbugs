@@ -20,8 +20,13 @@ interface AnalysisFailure {
   code?: string;
 }
 
-export interface AnalysisOutcome extends DiagnosticMetadata {
+export interface ResolvedFindings {
   findings: Finding[];
+  /** The source lookup command failed for an unregistered bytecode folder. */
+  bytecodeSourceLookupFailed?: true;
+}
+
+export interface AnalysisOutcome extends DiagnosticMetadata, ResolvedFindings {
   errors?: AnalysisError[];
   warnings?: AnalysisWarning[];
   stats?: AnalysisStats;

@@ -63,7 +63,7 @@ function makeDeps(overrides: Partial<AnalysisExecutorDeps> = {}): AnalysisExecut
       },
     }),
     mapBugsToFindings: () => [],
-    addFullPaths: async (findings) => findings,
+    addFullPaths: async (findings) => ({ findings }),
     logger: {
       log: () => undefined,
       error: () => undefined,
@@ -322,7 +322,7 @@ describe('analysisExecution', () => {
           assert.deepStrictEqual(findings, [mappedFinding]);
           addFullPathsProject = lookup?.preferredResource;
           addFullPathsSourcepaths = lookup?.roots;
-          return [enrichedFinding];
+          return { findings: [enrichedFinding] };
         },
       }),
     );
@@ -364,7 +364,7 @@ describe('analysisExecution', () => {
       },
       addFullPaths: async (findings, context) => {
         lookup = context;
-        return findings;
+        return { findings, bytecodeSourceLookupFailed: true };
       },
     });
 
@@ -379,6 +379,13 @@ describe('analysisExecution', () => {
     });
     assert.strictEqual('analyzedSources' in target.sourceLookup, false);
     assert.strictEqual('analyzedSources' in outcome, false);
+    assert.strictEqual(outcome.bytecodeSourceLookupFailed, true);
+    assert.deepStrictEqual(
+      outcome.findings.map((finding) => finding.location.realSourcePath),
+      ['demo/extra/Shift.java'],
+    );
+    assert.strictEqual(outcome.warnings, undefined);
+    assert.strictEqual(outcome.failure, undefined);
     assert.deepStrictEqual(outcome.analyzedClassNames, new Set(['demo.extra.Shift']));
     assert.deepStrictEqual(outcome.reportSummary, {
       analyzedCodeSize: 4,
@@ -415,7 +422,7 @@ describe('analysisExecution', () => {
         mapBugsToFindings: () => [makeFinding()],
         addFullPaths: async (findings, lookup) => {
           enrichmentSourcepaths = lookup?.roots;
-          return findings;
+          return { findings };
         },
       }),
     );

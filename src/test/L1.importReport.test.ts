@@ -94,6 +94,36 @@ describe('XML report import', () => {
     binding.dispose();
   });
 
+  it('opens the XML report without a source link when the selected project lookup fails', async () => {
+    for (const { xml, expectedIncomplete } of [
+      { xml: JSON.stringify({ results: [bug] }), expectedIncomplete: undefined },
+      { xml: response, expectedIncomplete: true },
+    ]) {
+      const tree = new treeModule.SpotBugsTreeDataProvider();
+      const errors = captureErrors();
+      chooseProject(serverProject.fsPath);
+      let lookups = 0;
+      vscode.commands.executeCommand = async (_, id) => {
+        if (id === SpotBugsLSCommands.IMPORT_XML_REPORT) return xml;
+        if (id === JavaLanguageServerCommands.GET_ALL_JAVA_PROJECTS)
+          return [serverProject.toString()];
+        if (id === SpotBugsLSCommands.RESOLVE_PROJECT_SOURCES) {
+          lookups++;
+          throw new Error('Source lookup unavailable');
+        }
+      };
+
+      await importXmlReport(tree, new AnalysisRunCoordinator());
+      assert.strictEqual(lookups, 1);
+      assert.deepStrictEqual(errors, []);
+      assert.strictEqual(tree.getResultScope()?.kind, 'imported');
+      const [finding] = tree.getAllFindings();
+      assert.strictEqual(finding.location.realSourcePath, bug.realSourcePath);
+      assert.strictEqual(finding.location.sourceResolution, 'unresolved');
+      assert.strictEqual(tree.getReportRuns()[0].analysisIncomplete, expectedIncomplete);
+    }
+  });
+
   it('never guesses a source from the report directory, even with a single project', async () => {
     const tree = new treeModule.SpotBugsTreeDataProvider();
     const single = [clientProject.toString()];

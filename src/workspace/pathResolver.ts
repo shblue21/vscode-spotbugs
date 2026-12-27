@@ -11,6 +11,7 @@ import type {
   SourceLookupContext,
 } from '../model/analysisExecutionUnit';
 import type { AnalyzedSources, SourceLookupMetadata } from '../model/analysisMetadata';
+import type { ResolvedFindings } from '../model/analysisOutcome';
 import type { Finding } from '../model/finding';
 import { getClasspaths, getClasspathsOutcome } from './classpathService';
 import { findContainingRoot, isPathInsideOrEqual, samePath } from './pathIdentity';
@@ -324,7 +325,7 @@ export function createPathResolver(overrides: Partial<PathResolverDeps> = {}) {
     sources: AnalyzedSources | undefined,
     paths: readonly string[],
     token?: CancellationToken,
-  ): Promise<ReadonlyMap<string, string>> {
+  ): Promise<ReadonlyMap<string, string> | undefined> {
     const { selected, workspaceFolder } = lookup;
     // A project may have been registered since planning, or own the target of a directory link.
     const projects = await deps.getProjectRootPaths({ includeWorkspaceFallback: false, token });
@@ -458,16 +459,21 @@ export function createPathResolver(overrides: Partial<PathResolverDeps> = {}) {
     },
     paths: readonly string[],
     token?: CancellationToken,
-  ): Promise<ReadonlyMap<string, string>> {
+  ): Promise<ReadonlyMap<string, string> | undefined> {
     if (!roots.some(({ canLink }) => canLink)) return new Map();
 
-    // Let JDT enforce exclusions and uniqueness, then require the returned file to match a mapped root.
-    const matches = await deps.requestProjectSourcePaths(
-      scope ? folder.toString() : buildFolderSourceLookup(roots, hasLinkedOutputPeers),
-      paths,
-      scope ?? 'all',
-      token,
-    );
+    // An empty map is a valid answer. Only a failed lookup command returns undefined.
+    const target = scope ? folder.toString() : buildFolderSourceLookup(roots, hasLinkedOutputPeers);
+    let matches: ReadonlyMap<string, string>;
+    try {
+      matches = await deps.requestProjectSourcePaths(target, paths, scope ?? 'all', token);
+    } catch (error) {
+      if (token?.isCancellationRequested) return new Map();
+      deps.logger.log(`Project source lookup failed for ${folder}: ${String(error)}`);
+      return undefined;
+    }
+
+    // JDT checks exclusions and uniqueness. Require each match to belong to a mapped root.
     const resolved = new Map<string, string>();
     if (!matches.size || token?.isCancellationRequested) return resolved;
 
@@ -528,7 +534,7 @@ export function createPathResolver(overrides: Partial<PathResolverDeps> = {}) {
     lookup: ProjectLookupPolicy,
     sources: AnalyzedSources | undefined,
     token?: CancellationToken,
-  ): Promise<Finding[]> {
+  ): Promise<ResolvedFindings> {
     const fallbackOnly = typeof lookup === 'object' && 'fallback' in lookup;
     const target = fallbackOnly ? lookup.fallback : lookup;
     const shouldKeepFullPath = (finding: Finding) =>
@@ -542,7 +548,7 @@ export function createPathResolver(overrides: Partial<PathResolverDeps> = {}) {
       if (bytecode && realSourcePath && path.basename(realSourcePath) === '<Unknown>') continue;
       if (realSourcePath) paths.add(realSourcePath);
     }
-    let resolved: ReadonlyMap<string, string> = new Map();
+    let resolved: ReadonlyMap<string, string> | undefined = new Map();
     if (target !== 'unavailable' && paths.size > 0 && !token?.isCancellationRequested) {
       try {
         if (bytecode) {
@@ -574,10 +580,10 @@ export function createPathResolver(overrides: Partial<PathResolverDeps> = {}) {
       }
     }
 
-    return findings.map((finding) => {
+    const mapped = findings.map((finding): Finding => {
       if (shouldKeepFullPath(finding)) return finding;
       const { location } = finding;
-      const fullPath = location.realSourcePath ? resolved.get(location.realSourcePath) : undefined;
+      const fullPath = location.realSourcePath ? resolved?.get(location.realSourcePath) : undefined;
       return {
         ...finding,
         location: fullPath
@@ -585,15 +591,18 @@ export function createPathResolver(overrides: Partial<PathResolverDeps> = {}) {
           : { ...location, fullPath: undefined, sourceResolution: 'unresolved' },
       };
     });
+    return bytecode && resolved === undefined
+      ? { findings: mapped, bytecodeSourceLookupFailed: true }
+      : { findings: mapped };
   }
 
   async function addFullPaths(
     findings: Finding[],
     lookup: SourceLookupContext & SourceLookupMetadata = {},
     token?: CancellationToken,
-  ): Promise<Finding[]> {
+  ): Promise<ResolvedFindings> {
     if (!findings.length) {
-      return [];
+      return { findings: [] };
     }
 
     if (lookup.project !== undefined) {
@@ -657,7 +666,7 @@ export function createPathResolver(overrides: Partial<PathResolverDeps> = {}) {
         resolved.push(finding);
       }
     }
-    return resolved;
+    return { findings: resolved };
   }
 
   return { addFullPaths, resolveSourceFullPath };

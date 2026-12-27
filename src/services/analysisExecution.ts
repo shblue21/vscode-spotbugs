@@ -193,10 +193,10 @@ export function createAnalysisExecutor(overrides: Partial<AnalysisExecutorDeps> 
 
     const findings = deps.mapBugsToFindings(bugs);
     const { sourceLookup, diagnostics } = splitAnalysisMetadata(context.sourceLookup, parsed);
-    const withFullPaths = await deps.addFullPaths(findings, sourceLookup, token);
-    logSuccessfulAnalysis(withFullPaths.length, stats);
+    const resolved = await deps.addFullPaths(findings, sourceLookup, token);
+    logSuccessfulAnalysis(resolved.findings.length, stats);
     const outcome: AnalysisOutcome = {
-      findings: withFullPaths,
+      ...resolved,
       stats,
       reportSummary,
       ...diagnostics,
@@ -229,7 +229,7 @@ export function createAnalysisExecutor(overrides: Partial<AnalysisExecutorDeps> 
         logParts.push(`${field}=${value}`);
       }
     }
-    deps.logger.log(`Successfully parsed and added full paths (${logParts.join(', ')}).`);
+    deps.logger.log(`Analysis completed (${logParts.join(', ')}).`);
   }
 
   return {
