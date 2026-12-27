@@ -218,13 +218,13 @@ describe('spotbugsParser', () => {
     const parse = (
       analyzedSourcePaths: unknown,
       unknownSourcePackages?: unknown,
-      analyzedOutputDepth?: unknown,
+      depths: { analyzedOutputDepth?: unknown; looseClassOutputDepth?: unknown } = {},
     ) => {
       const reportSummary = {
         analyzedClassCount: 3,
         analyzedSourcePaths,
         unknownSourcePackages,
-        analyzedOutputDepth,
+        ...depths,
       };
       const result = parseAnalysisResponse(
         JSON.stringify({ results: [{ type: 'NP' }], reportSummary }),
@@ -242,11 +242,32 @@ describe('spotbugsParser', () => {
       paths: new Set(),
       unknownPackages: new Set(['', 'demo.extra']),
     });
+    const expectedSources = {
+      paths: new Set(['Good.java']),
+      unknownPackages: new Set<string>(),
+    };
     for (const depth of [0, 2]) {
-      assert.strictEqual(parse(['demo/extra/Good.java'], [], depth)?.outputDepth, depth);
+      assert.strictEqual(
+        parse(['demo/extra/Good.java'], [], { analyzedOutputDepth: depth })?.outputDepth,
+        depth,
+      );
+      const mixedDepth = {
+        looseClassOutputDepth: depth,
+      } satisfies AnalysisResponse['reportSummary'];
+      assert.deepStrictEqual(parse(['Good.java'], [], mixedDepth), {
+        ...expectedSources,
+        looseClassOutputDepth: depth,
+      });
     }
     for (const depth of [null, '2', -1, 0.5, Number.MAX_SAFE_INTEGER + 1]) {
-      assert.deepStrictEqual(parse(['Good.java'], [], depth), parse(['Good.java']));
+      assert.deepStrictEqual(
+        parse(['Good.java'], [], { analyzedOutputDepth: depth }),
+        expectedSources,
+      );
+      assert.deepStrictEqual(
+        parse(['Good.java'], [], { looseClassOutputDepth: depth }),
+        expectedSources,
+      );
     }
     for (const invalid of [
       null,
@@ -263,7 +284,7 @@ describe('spotbugsParser', () => {
       assert.strictEqual(parse(['Good.java'], invalid), undefined);
     }
     assert.strictEqual(parse(undefined, ['demo']), undefined);
-    assert.strictEqual(parse(undefined, [], 0), undefined);
+    assert.strictEqual(parse(undefined, [], { analyzedOutputDepth: 0 }), undefined);
   });
 
   it('ignores malformed stats values without rejecting the envelope', () => {
