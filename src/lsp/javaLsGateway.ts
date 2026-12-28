@@ -2,6 +2,7 @@ import * as path from 'path';
 import { commands, type CancellationToken, type Uri } from 'vscode';
 import { JavaLanguageServerCommands, SpotBugsLSCommands } from '../constants/commands';
 import type { ProjectSourceScope } from '../model/analysisExecutionUnit';
+import type { JarMethodChecks } from '../model/analysisMetadata';
 import { decodeCommandResponseEnvelope } from './commandResponseEnvelope';
 
 export interface JavaLsClasspathResponse {
@@ -103,6 +104,7 @@ interface WorkspaceSourceLookup {
   fallbackRootUris: readonly string[];
   /** Break ties between aliases of the same file without excluding other candidates. */
   preferredRootUris?: readonly string[];
+  methodChecks?: JarMethodChecks;
 }
 
 export async function requestProjectSourcePaths(
@@ -112,10 +114,17 @@ export async function requestProjectSourcePaths(
   token?: CancellationToken,
 ): Promise<ReadonlyMap<string, string>> {
   const singleProject = typeof target === 'string';
+  const checks = singleProject ? undefined : target.methodChecks;
+  const requested = checks?.size
+    ? sourcePaths.map((path) => {
+        const check = checks.get(path);
+        return check ? { path, ...check } : path;
+      })
+    : sourcePaths;
   const response = await executeWorkspaceCommand<unknown>(
     SpotBugsLSCommands.RESOLVE_PROJECT_SOURCES,
     singleProject ? target : target.projectUris,
-    JSON.stringify(sourcePaths),
+    JSON.stringify(requested),
     scope,
     ...(singleProject ? [] : [target.fallbackRootUris]),
     ...(!singleProject && target.preferredRootUris?.length ? [target.preferredRootUris] : []),

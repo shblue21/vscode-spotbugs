@@ -266,6 +266,69 @@ public class ResolveProjectSourcesActionTest {
     }
 
     @Test
+    public void vetoesOnlyAConflictingMethodInAUniqueJavaSource() throws Exception {
+        Path src = folder.newFolder("app").toPath();
+        Path file = Files.createDirectories(src.resolve("q")).resolve("Broken.java");
+        Path other = Files.createFile(src.resolve("Other.java"));
+        List<String> roots = List.of(src.toUri().toString());
+        String check = "{\"path\":\"q/Broken.java\",\"method\":\"bugHere\",\"line\":5}";
+        String paths = "[" + check + ",\"Other.java\"]";
+        String source = "package q;\nclass Broken {\n int clean()\n {\n  return 42;\n }\n";
+        Files.writeString(file, "\uFEFF" + source + "}");
+        JsonObject response = executeFor(List.of(), paths, false, "all", roots);
+        assertEquals(0, response.getAsJsonArray("errors").size());
+        JsonObject matches = response.getAsJsonArray("results").get(0).getAsJsonObject();
+        assertFalse(matches.has("q/Broken.java"));
+        assertEquals(other.toString(), matches.get("Other.java").getAsString());
+
+        // A plain request disables the check for the same path in either order.
+        String plain = "\"q/Broken.java\"";
+        for (String request : List.of("[" + plain + "]", "[" + check + "," + plain + "]",
+                "[" + plain + "," + check + "]")) {
+            assertEquals(request, file.toString(), resolveBroken(request, roots));
+        }
+        // The type and method declarations are both outside the method body.
+        assertEquals(file.toString(), resolveBroken(paths.replace(":5", ":2"), roots));
+        assertEquals(file.toString(), resolveBroken(paths.replace(":5", ":3"), roots));
+        for (String text : List.of(source + "int bugHere(int n) { return n; }\n}",
+                source.replace("package q;", "package different;") + "}",
+                source.replace("class Broken", "class Different") + "}",
+                source.replace("return 42;", "return +;") + "}", source + "int ; }")) {
+            Files.writeString(file, text);
+            assertEquals(file.toString(), resolveBroken(paths, roots));
+        }
+        Files.write(file, new byte[] { (byte) 0xff });
+        assertEquals(file.toString(), resolveBroken(paths, roots));
+    }
+
+    private String resolveBroken(String paths, List<String> roots) {
+        JsonObject response = executeFor(List.of(), paths, false, "all", roots);
+        JsonObject matches = response.getAsJsonArray("results").get(0).getAsJsonObject();
+        assertTrue(paths, matches.has("q/Broken.java"));
+        return matches.get("q/Broken.java").getAsString();
+    }
+
+    @Test
+    public void validatesMethodChecksOnlyForWorkspaceLookupsAndKeepsPathRestrictions() {
+        String paths = "[{\"path\":\"../Broken.java\",\"method\":\"run\",\"line\":5}]";
+        JsonObject response = executeFor(List.of(), paths, false, "all");
+        assertEquals(0, response.getAsJsonArray("errors").size());
+        assertTrue(response.getAsJsonArray("results").get(0).getAsJsonObject().entrySet().isEmpty());
+        assertEquals("INVALID_ARGUMENT", firstError(execute(paths, false)));
+        assertEquals("INVALID_ARGUMENT", firstError(executeFor(List.of(), paths, false, "runtime")));
+        for (String invalid : List.of("null", "\"5\"", "0", "1.5", "true")) {
+            assertEquals("INVALID_ARGUMENT", firstError(executeFor(List.of(), paths.replace(":5", ":" + invalid), false)));
+        }
+        for (String invalid : List.of("\"\"", "\"   \"", "42")) {
+            String request = paths.replace("\"run\"", invalid);
+            JsonObject rejected = executeFor(List.of(), request, false);
+            assertEquals(request, 1, rejected.getAsJsonArray("errors").size());
+            assertEquals(request, "INVALID_ARGUMENT", firstError(rejected));
+        }
+        assertEquals("ANALYSIS_CANCELLED", firstError(executeFor(List.of(), paths, true)));
+    }
+
+    @Test
     public void prefersOnlyKnownFallbackRootsForFolderLookups() throws Exception {
         String root = folder.newFolder("app").toURI().toString();
         List<String> roots = List.of(root);

@@ -425,6 +425,81 @@ describe('pathResolver', () => {
     assert.strictEqual(requests.length, 5);
   });
 
+  it('extends only linked external JAR requests and keeps the existing source map response', async () => {
+    const { createPathResolver } = await import('../workspace/pathResolver');
+    const { requestProjectSourcePaths } = await import('../lsp/javaLsGateway');
+    const relative = 'q/Broken.java';
+    const other = 'q/Other.java';
+    const check = { method: 'bugHere', line: 5 };
+    const methodChecks = new Map([[relative, check]]);
+    const folders = ['/top', '/b'];
+    vscodeMock.workspace.workspaceFolders = folders.map((name) => ({
+      name,
+      uri: vscodeMock.Uri.file(name),
+    }));
+    const calls: unknown[][] = [];
+    vscodeMock.commands.executeCommand = async (...args) => {
+      calls.push(JSON.parse(args[3] as string));
+      return JSON.stringify({ results: [{ [other]: '/b/' + other }] });
+    };
+    const token = { isCancellationRequested: false };
+    let realRoot = '/b';
+    let output = '/outside/classes';
+    const resolver = createPathResolver(
+      makeDeps({
+        requestProjectSourcePaths,
+        getClasspathsOutcome: async () => ({ status: 'unavailable', issues: [] }),
+        realpath: async (file) => {
+          if (file === '/b') return realRoot;
+          if (file !== '/b/bin') return file;
+          if (output === 'missing') throw new Error('unavailable');
+          if (output === 'cancel') token.isCancellationRequested = true;
+          return output;
+        },
+      }),
+    );
+    const resolve = async (name: string) => {
+      const lookup = {
+        preferredResource: vscodeMock.Uri.file('/b/bin/' + name) as unknown as Uri,
+        project: { projectRoots: ['/top'], workspaceFolders: folders },
+        methodChecks,
+      };
+      return resolver.addFullPaths(
+        [relative, other].map(makeFinding),
+        lookup,
+        token as CancellationToken,
+      );
+    };
+    const { findings } = await resolve('lib.jar');
+    assert.strictEqual(findings[0].location.sourceResolution, 'unresolved');
+    assert.strictEqual(findings[1].location.fullPath, '/b/' + other);
+    await resolver.addFullPaths([relative, other].map(makeFinding), {
+      ...bytecodeLookup('bin'),
+      methodChecks,
+    });
+    const checked = [{ path: relative, ...check }, other];
+    assert.deepStrictEqual(calls, [checked, checked]);
+
+    for (const [name, jar, root, directory] of [
+      ['ZIP archive', 'lib.zip', '/b', '/outside/classes'],
+      ['local output', 'lib.jar', '/b', '/b/bin'],
+      ['linked workspace root', 'lib.jar', '/physical', '/physical/bin'],
+      ['another workspace folder', 'lib.jar', '/physical', '/top/classes'],
+      ['unavailable output', 'lib.jar', '/physical', 'missing'],
+    ]) {
+      calls.length = 0;
+      realRoot = root;
+      output = directory;
+      await resolve(jar);
+      assert.deepStrictEqual(calls, [[relative, other]], name);
+    }
+
+    calls.length = 0;
+    output = 'cancel';
+    await resolve('lib.jar');
+    assert.deepStrictEqual(calls, []);
+  });
+
   it('checks mixed external outputs once per path and discards partial lookup results', async () => {
     const { createPathResolver } = await import('../workspace/pathResolver');
     const loose = 'demo/Loose.java';
@@ -434,6 +509,7 @@ describe('pathResolver', () => {
     const paths = [archived, shared, loose, shared];
     const lookup = {
       ...bytecodeLookup('bin/demo'),
+      methodChecks: new Map([[archived, { method: 'run', line: 5 }]]),
       analyzedSources: {
         paths: new Set([...paths, missing]),
         unknownPackages: new Set<string>(),
@@ -451,6 +527,10 @@ describe('pathResolver', () => {
           assert.ok(typeof target !== 'string');
           const checksPeers = target.fallbackRootUris.includes('file:///producer/src');
           calls.push([checksPeers, requested]);
+          assert.deepStrictEqual(
+            target.methodChecks,
+            checksPeers ? undefined : lookup.methodChecks,
+          );
           if (interruption?.at === calls.length) {
             if (interruption.kind === 'fail') throw new Error('Source lookup unavailable');
             token.isCancellationRequested = true;

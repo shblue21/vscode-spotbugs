@@ -5,12 +5,15 @@ import { Logger } from '../core/logger';
 import { requestProjectSourcePaths } from '../lsp/javaLsGateway';
 import type {
   BytecodeFolderLookup,
-  ProjectLookupPolicy,
   ProjectSourceScope,
   SourceFolderLookup,
   SourceLookupContext,
 } from '../model/analysisExecutionUnit';
-import type { AnalyzedSources, SourceLookupMetadata } from '../model/analysisMetadata';
+import type {
+  AnalyzedSources,
+  JarMethodChecks,
+  SourceLookupMetadata,
+} from '../model/analysisMetadata';
 import type { ResolvedFindings } from '../model/analysisOutcome';
 import type { Finding } from '../model/finding';
 import { getClasspaths, getClasspathsOutcome } from './classpathService';
@@ -321,18 +324,20 @@ export function createPathResolver(overrides: Partial<PathResolverDeps> = {}) {
     return resolveWithSourcepaths(realSourcePath, sourcepaths, deps.getProjectRootPaths);
   }
 
-  interface LinkedOutputPeers {
+  interface LinkedOutputLookup {
     roots: SourceFolderLookup['roots'];
     conflictCheckPaths?: ReadonlySet<string>;
+    methodChecks?: JarMethodChecks;
   }
 
   async function resolveBytecodeSources(
     lookup: BytecodeFolderLookup,
-    sources: AnalyzedSources | undefined,
+    metadata: SourceLookupMetadata,
     paths: readonly string[],
     token?: CancellationToken,
   ): Promise<ReadonlyMap<string, string> | undefined> {
     const { selected, workspaceFolder } = lookup;
+    const sources = metadata.analyzedSources;
     // A project may have been registered since planning, or own the target of a directory link.
     const projects = await deps.getProjectRootPaths({ includeWorkspaceFallback: false, token });
     if (token?.isCancellationRequested) return new Map();
@@ -391,68 +396,101 @@ export function createPathResolver(overrides: Partial<PathResolverDeps> = {}) {
     const logical = bytecodeSourceRoots(folder, layout.outputSet);
     if (samePath(location, realSelected)) return resolveFolderSources(logical, paths, token);
 
-    const peers = await linkedOutputPeers(lookup, folder, realSelected, sources, token);
+    const linked = await linkedOutputLookup(lookup, folder, realSelected, metadata, token);
     if (token?.isCancellationRequested) return new Map();
-    if (!peers?.roots.length) return resolveFolderSources(logical, paths, token);
+    const local = { ...logical, methodChecks: linked?.methodChecks };
+    if (!linked?.roots.length) return resolveFolderSources(local, paths, token);
 
     const lookupWithPeers = {
       ...logical,
-      roots: [...logical.roots, ...peers.roots],
+      roots: [...logical.roots, ...linked.roots],
       hasLinkedOutputPeers: true,
     };
-    if (!peers.conflictCheckPaths) return resolveFolderSources(lookupWithPeers, paths, token);
+    if (!linked.conflictCheckPaths) return resolveFolderSources(lookupWithPeers, paths, token);
 
     // A path shared by loose and archived classes gets one conflict check.
     const checkedPaths: string[] = [];
     const localPaths: string[] = [];
     for (const sourcePath of paths) {
-      if (peers.conflictCheckPaths.has(sourcePath)) checkedPaths.push(sourcePath);
+      if (linked.conflictCheckPaths.has(sourcePath)) checkedPaths.push(sourcePath);
       else localPaths.push(sourcePath);
     }
-    if (!checkedPaths.length) return resolveFolderSources(logical, paths, token);
+    if (!checkedPaths.length) return resolveFolderSources(local, paths, token);
 
     const matches = await resolveFolderSources(lookupWithPeers, checkedPaths, token);
     if (matches === undefined || !localPaths.length) return matches;
     if (token?.isCancellationRequested) return new Map();
 
     // A partial result must not replace diagnostics for the entire selection.
-    const localMatches = await resolveFolderSources(logical, localPaths, token);
+    const localMatches = await resolveFolderSources(local, localPaths, token);
     if (token?.isCancellationRequested) return new Map();
     if (localMatches === undefined) return undefined;
 
     return new Map([...matches, ...localMatches]);
   }
 
-  async function linkedOutputPeers(
-    { selected, workspaceFolder }: BytecodeFolderLookup,
-    folder: string,
+  async function linkedOutputBoundary(
+    selected: string,
+    workspaceFolder: string,
     realSelected: string,
-    sources: AnalyzedSources | undefined,
     token?: CancellationToken,
-  ): Promise<LinkedOutputPeers | undefined> {
-    const realWorkspace = await deps.realpath(workspaceFolder.fsPath);
+  ) {
+    const realWorkspace = await deps.realpath(workspaceFolder);
     // A linked workspace alone does not introduce a second output location.
-    const expected = path.join(
-      realWorkspace,
-      path.relative(workspaceFolder.fsPath, selected.fsPath),
-    );
+    const expected = path.join(realWorkspace, path.relative(workspaceFolder, selected));
     if (token?.isCancellationRequested || samePath(expected, realSelected)) return undefined;
 
     // A nested workspace opened through an alias may be more specific than a direct match.
     const realRoots = [realWorkspace];
     for (const uri of getWorkspaceFolderUris()) {
-      if (uri.scheme !== 'file' || samePath(uri.fsPath, workspaceFolder.fsPath)) continue;
+      if (uri.scheme !== 'file' || samePath(uri.fsPath, workspaceFolder)) continue;
       const root = await deps.realpath(uri.fsPath).catch(() => undefined);
       if (token?.isCancellationRequested) return undefined;
       if (root) realRoots.push(root);
     }
-    const boundary = findContainingRoot(realSelected, realRoots);
+    return { realWorkspace, boundary: findContainingRoot(realSelected, realRoots) };
+  }
+
+  async function isJarInLinkedExternalOutput(
+    resource: Uri | undefined,
+    folders: readonly string[],
+    token?: CancellationToken,
+  ): Promise<boolean> {
+    if (resource?.scheme !== 'file' || path.extname(resource.fsPath).toLowerCase() !== '.jar')
+      return false;
+    const directory = path.dirname(resource.fsPath);
+    const root = findContainingRoot(directory, folders);
+    if (!root || samePath(root, directory)) return false;
+
+    // A failed optional link check must not disable the existing standalone artifact lookup.
+    const real = await deps.realpath(directory).catch(() => undefined);
+    if (!real || samePath(real, directory) || token?.isCancellationRequested) return false;
+    const link = await linkedOutputBoundary(directory, root, real, token).catch(() => undefined);
+    return link !== undefined && !link.boundary;
+  }
+
+  async function linkedOutputLookup(
+    { selected, workspaceFolder }: BytecodeFolderLookup,
+    folder: string,
+    realSelected: string,
+    { analyzedSources: sources, methodChecks }: SourceLookupMetadata,
+    token?: CancellationToken,
+  ): Promise<LinkedOutputLookup | undefined> {
+    const link = await linkedOutputBoundary(
+      selected.fsPath,
+      workspaceFolder.fsPath,
+      realSelected,
+      token,
+    );
+    if (!link) return undefined;
+    const { realWorkspace, boundary } = link;
     if (!boundary) {
       const depth =
         sources?.outputDepth ?? sources?.looseClassOutputDepth ?? sources?.mixedOutput?.depth;
       return {
         roots: externalOutputPeers(realSelected, depth),
         conflictCheckPaths: sources?.mixedOutput?.looseSourcePaths,
+        methodChecks,
       };
     }
     const layout = bytecodeLayout(realSelected, boundary, sources?.outputDepth);
@@ -486,9 +524,11 @@ export function createPathResolver(overrides: Partial<PathResolverDeps> = {}) {
       roots,
       scope,
       hasLinkedOutputPeers = false,
+      methodChecks,
     }: SourceFolderLookup & {
       scope?: ProjectSourceScope;
       hasLinkedOutputPeers?: boolean;
+      methodChecks?: JarMethodChecks;
     },
     paths: readonly string[],
     token?: CancellationToken,
@@ -501,7 +541,12 @@ export function createPathResolver(overrides: Partial<PathResolverDeps> = {}) {
     let matches: ReadonlyMap<string, string>;
     let realFolder: string;
     try {
-      matches = await deps.requestProjectSourcePaths(target, paths, scope ?? 'all', token);
+      matches = await deps.requestProjectSourcePaths(
+        methodChecks?.size && typeof target !== 'string' ? { ...target, methodChecks } : target,
+        paths,
+        scope ?? 'all',
+        token,
+      );
       if (!matches.size || token?.isCancellationRequested) return new Map();
       realFolder = await deps.realpath(folder.fsPath);
     } catch (error) {
@@ -571,12 +616,12 @@ export function createPathResolver(overrides: Partial<PathResolverDeps> = {}) {
 
   async function resolveProjectFindings(
     findings: Finding[],
-    lookup: ProjectLookupPolicy,
-    sources: AnalyzedSources | undefined,
+    lookup: SourceLookupContext & SourceLookupMetadata,
     token?: CancellationToken,
   ): Promise<ResolvedFindings> {
-    const fallbackOnly = typeof lookup === 'object' && 'fallback' in lookup;
-    const target = fallbackOnly ? lookup.fallback : lookup;
+    const { project } = lookup;
+    const fallbackOnly = typeof project === 'object' && 'fallback' in project;
+    const target = fallbackOnly ? project.fallback : project;
     const shouldKeepFullPath = (finding: Finding) =>
       fallbackOnly && path.isAbsolute(finding.location.fullPath ?? '');
 
@@ -595,19 +640,30 @@ export function createPathResolver(overrides: Partial<PathResolverDeps> = {}) {
     if (typeof target === 'object' && paths.size > 0 && !token?.isCancellationRequested) {
       try {
         if (bytecode) {
-          resolved = await resolveBytecodeSources(target, sources, [...paths], token);
+          resolved = await resolveBytecodeSources(target, lookup, [...paths], token);
         } else if ('folder' in target) {
           resolved = await resolveFolderSources(target, [...paths], token, () => {
             fileVerificationFailed = true;
           });
+        } else if ('projectRoots' in target) {
+          const { preferredResource, methodChecks } = lookup;
+          const request = buildWorkspaceSourceLookup(target.projectRoots, target.workspaceFolders);
+          const checkJar =
+            !!methodChecks?.size &&
+            (await isJarInLinkedExternalOutput(preferredResource, target.workspaceFolders, token));
+          if (!token?.isCancellationRequested) {
+            resolved = await deps.requestProjectSourcePaths(
+              checkJar ? { ...request, methodChecks } : request,
+              [...paths],
+              'all',
+              token,
+            );
+          }
         } else {
-          const workspaceLookup = 'projectRoots' in target;
           resolved = await deps.requestProjectSourcePaths(
-            workspaceLookup
-              ? buildWorkspaceSourceLookup(target.projectRoots, target.workspaceFolders)
-              : target.uri.toString(),
+            target.uri.toString(),
             [...paths],
-            workspaceLookup ? 'all' : target.scope,
+            target.scope,
             token,
           );
         }
@@ -656,7 +712,7 @@ export function createPathResolver(overrides: Partial<PathResolverDeps> = {}) {
     }
 
     if (lookup.project !== undefined) {
-      return resolveProjectFindings(findings, lookup.project, lookup.analyzedSources, token);
+      return resolveProjectFindings(findings, lookup, token);
     }
 
     const { preferredResource, roots: sourcepaths } = lookup;
