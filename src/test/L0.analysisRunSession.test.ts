@@ -50,6 +50,10 @@ function createFinding(file = '/workspace/src/Foo.java'): Finding {
   };
 }
 
+function discoveredProjects(projectUris: string[], linkedRoots = new Map<string, string>()) {
+  return { projectUris, linkedRoots, issues: [] };
+}
+
 function createBaseDependencies(
   vscode: ReturnType<typeof installVscodeMock>,
 ): AnalysisSessionDependencies {
@@ -72,10 +76,7 @@ function createBaseDependencies(
     }),
     buildJavaAuto: async () => 0,
     getWorkspaceFolderUris: () => [vscode.Uri.file('/workspace') as unknown as Uri],
-    getWorkspaceProjectDiscovery: async () => ({
-      projectUris: [],
-      issues: [],
-    }),
+    getWorkspaceProjectDiscovery: async () => discoveredProjects([]),
     logger: {
       log: () => undefined,
       error: () => undefined,
@@ -127,7 +128,7 @@ function createFileHarness() {
           diagnosticUpdates.push(args);
           calls.push(`diagnostics:${args[1].length}`);
         },
-        replaceAll: () => calls.push('replaceAll'),
+        replaceAll: () => assert.fail('Unexpected workspace diagnostic refresh'),
         replaceProjects: () => calls.push('replaceProjects'),
         hasStandaloneDiagnosticsForEditedFiles: () =>
           assert.fail('Unexpected workspace diagnostic check'),
@@ -564,6 +565,7 @@ function createWorkspaceHarness(overrides: Partial<AnalysisSessionDependencies> 
   const progressMessages: string[] = [];
   const workspaceResults: ProjectResult[][] = [];
   const partialUpdates: ProjectResult[][] = [];
+  const partialRoots: ReadonlyMap<string, string>[] = [];
   const workspaceResultUris: string[][] = [];
   const token = { isCancellationRequested: false } as any;
   const dependencies = {
@@ -588,6 +590,7 @@ function createWorkspaceHarness(overrides: Partial<AnalysisSessionDependencies> 
     progressMessages,
     workspaceResults,
     partialUpdates,
+    partialRoots,
     workspaceResultUris,
     token,
     args: {
@@ -611,13 +614,15 @@ function createWorkspaceHarness(overrides: Partial<AnalysisSessionDependencies> 
         trackSourceChanges: () => trackSourceChanges(tracking),
         prepareFolderScope: async () => assert.fail('Unexpected folder cleanup'),
         replaceForScope: () => assert.fail('Workspace analysis must update diagnostics by project'),
-        replaceAll: (projects) => {
+        replaceAll: (projects, _folders, _linkedRoots): boolean => {
           tracking.push('publish');
           assert.deepStrictEqual(projects, workspaceResults.at(-1));
           calls.push(`replaceAll:${projects.flatMap((project) => project.findings).length}`);
+          return false;
         },
         hasStandaloneDiagnosticsForEditedFiles: (): boolean => false,
-        replaceProjects: (projects) => {
+        replaceProjects: (projects, roots) => {
+          partialRoots.push(roots);
           tracking.push('publish');
           partialUpdates.push(projects);
           calls.push('replaceProjects');
@@ -648,7 +653,7 @@ describe('analysisRunSession workspace analysis', () => {
       },
       getWorkspaceProjectDiscovery: async () => {
         discoveryCalled = true;
-        return { projectUris: [], issues: [] };
+        return discoveredProjects([]);
       },
       analyzeWorkspaceFromProjectsDetailed: async () => {
         analysisCalled = true;
@@ -668,10 +673,7 @@ describe('analysisRunSession workspace analysis', () => {
   it('applies all-success workspace results and replaces diagnostics once', async () => {
     const finding = createFinding('/workspace/project-a/src/Foo.java');
     const harness = createWorkspaceHarness({
-      getWorkspaceProjectDiscovery: async () => ({
-        projectUris: ['file:///workspace/project-a'],
-        issues: [],
-      }),
+      getWorkspaceProjectDiscovery: async () => discoveredProjects(['file:///workspace/project-a']),
       analyzeWorkspaceFromProjectsDetailed: async (_config, _workspace, projectUris, notify) => {
         notify?.onStart?.(0, { uri: projectUris[0], current: 1, total: 1 });
         const project = { projectUri: projectUris[0], findings: [finding] };
@@ -735,10 +737,7 @@ describe('analysisRunSession workspace analysis', () => {
       findings: [],
     };
     const harness = createWorkspaceHarness({
-      getWorkspaceProjectDiscovery: async () => ({
-        projectUris: ['file:///workspace/project-a'],
-        issues: [],
-      }),
+      getWorkspaceProjectDiscovery: async () => discoveredProjects(['file:///workspace/project-a']),
       analyzeWorkspaceFromProjectsDetailed: async (_config, _workspace, projectUris, notify) => {
         notify?.onStart?.(0, { uri: projectUris[0], current: 1, total: 1 });
         notify?.onResult?.(0, projectResult);
@@ -779,10 +778,7 @@ describe('analysisRunSession workspace analysis', () => {
   it('renders workspace results only after the progress callback resolves', async () => {
     const finding = createFinding('/workspace/project-a/src/Foo.java');
     const harness = createWorkspaceHarness({
-      getWorkspaceProjectDiscovery: async () => ({
-        projectUris: ['file:///workspace/project-a'],
-        issues: [],
-      }),
+      getWorkspaceProjectDiscovery: async () => discoveredProjects(['file:///workspace/project-a']),
       analyzeWorkspaceFromProjectsDetailed: async (_config, _workspace, projectUris) => ({
         results: [
           {
@@ -820,12 +816,16 @@ describe('analysisRunSession workspace analysis', () => {
     ]);
   });
 
-  it('preserves the original workspace folders while forwarding analysis inputs and the progress token', async () => {
+  it('keeps the original report scope but refreshes diagnostics against the current folders', async () => {
     const vscode = installVscodeMock();
     const initialFolderUris = [
       vscode.Uri.file('/workspace'),
       vscode.Uri.file('/other'),
     ] as unknown as readonly Uri[];
+    const linkedRoots = new Map([
+      ['/workspace', '/real'],
+      ['/other', '/removed'],
+    ]);
     let currentFolderUris = initialFolderUris;
     let discoveryInput: readonly Uri[] | undefined;
     const projectUris = ['file:///workspace/project-a'];
@@ -838,7 +838,7 @@ describe('analysisRunSession workspace analysis', () => {
       getWorkspaceProjectDiscovery: async (uris) => {
         discoveryInput = uris;
         currentFolderUris = [initialFolderUris[0]];
-        return { projectUris, issues: [] };
+        return discoveredProjects(projectUris, linkedRoots);
       },
       analyzeWorkspaceFromProjectsDetailed: async (
         config,
@@ -852,16 +852,24 @@ describe('analysisRunSession workspace analysis', () => {
         receivedProjectUris = backendProjectUris;
         receivedToken = token;
         return {
-          results: [],
+          results: [{ projectUri: projectUris[0], findings: [] }],
           context: {
             resolutionIssues: [],
           },
         };
       },
     });
+    harness.args.diagnostics.replaceAll = (_, folders, roots) => {
+      assert.deepStrictEqual(roots, linkedRoots);
+      assert.deepStrictEqual(folders, [initialFolderUris[0]]);
+      return true;
+    };
 
     await runWorkspaceAnalysisSession(harness.args);
 
+    assert.deepStrictEqual(harness.infos, [
+      'SpotBugs: Workspace analysis completed - No issues found in analyzed projects. Problems still shows earlier diagnostics for projects that were not analyzed.',
+    ]);
     assert.strictEqual(receivedConfig, harness.args.config);
     assert.deepStrictEqual(discoveryInput, initialFolderUris);
     assert.strictEqual(receivedWorkspace, initialFolderUris[0]);
@@ -880,10 +888,7 @@ describe('analysisRunSession workspace analysis', () => {
         log: (message) => logMessages.push(message),
         error: () => undefined,
       },
-      getWorkspaceProjectDiscovery: async () => ({
-        projectUris: ['file:///workspace/project-a'],
-        issues: [],
-      }),
+      getWorkspaceProjectDiscovery: async () => discoveredProjects(['file:///workspace/project-a']),
       analyzeWorkspaceFromProjectsDetailed: async () => ({
         results: [
           {
@@ -907,10 +912,8 @@ describe('analysisRunSession workspace analysis', () => {
 
   it('preserves diagnostics when all workspace projects fail', async () => {
     const harness = createWorkspaceHarness({
-      getWorkspaceProjectDiscovery: async () => ({
-        projectUris: ['file:///workspace/project-a', 'file:///workspace/project-b'],
-        issues: [],
-      }),
+      getWorkspaceProjectDiscovery: async () =>
+        discoveredProjects(['file:///workspace/project-a', 'file:///workspace/project-b']),
       analyzeWorkspaceFromProjectsDetailed: async () => ({
         results: [
           {
@@ -942,10 +945,7 @@ describe('analysisRunSession workspace analysis', () => {
 
   it('preserves diagnostics when workspace projects are skipped for no class targets', async () => {
     const harness = createWorkspaceHarness({
-      getWorkspaceProjectDiscovery: async () => ({
-        projectUris: ['file:///workspace/project-a'],
-        issues: [],
-      }),
+      getWorkspaceProjectDiscovery: async () => discoveredProjects(['file:///workspace/project-a']),
       analyzeWorkspaceFromProjectsDetailed: async () => ({
         results: [
           {
@@ -983,11 +983,10 @@ describe('analysisRunSession workspace analysis', () => {
 
   it('refreshes only successful projects, including those with no findings, after a partial failure', async () => {
     const complete = { projectUri: 'file:///workspace/project-b', findings: [] };
+    const linkedRoots = new Map([['/workspace', '/real']]);
     const harness = createWorkspaceHarness({
-      getWorkspaceProjectDiscovery: async () => ({
-        projectUris: ['file:///workspace/project-a', complete.projectUri],
-        issues: [],
-      }),
+      getWorkspaceProjectDiscovery: async () =>
+        discoveredProjects(['file:///workspace/project-a', complete.projectUri], linkedRoots),
       analyzeWorkspaceFromProjectsDetailed: async (_config, _workspace, projectUris, notify) => {
         const failed = {
           projectUri: projectUris[0],
@@ -1016,6 +1015,7 @@ describe('analysisRunSession workspace analysis', () => {
 
     assert.deepStrictEqual(harness.tracking, ['start', 'publish', 'end']);
     assert.deepStrictEqual(harness.partialUpdates, [[complete]]);
+    assert.deepStrictEqual(harness.partialRoots, [linkedRoots]);
     assert.deepStrictEqual(harness.calls, [
       'progress:2',
       'running:0',
@@ -1038,10 +1038,8 @@ describe('analysisRunSession workspace analysis', () => {
       errorCode: 'no-class-targets',
     };
     const harness = createWorkspaceHarness({
-      getWorkspaceProjectDiscovery: async () => ({
-        projectUris: [project.projectUri, skipped.projectUri],
-        issues: [],
-      }),
+      getWorkspaceProjectDiscovery: async () =>
+        discoveredProjects([project.projectUri, skipped.projectUri]),
       analyzeWorkspaceFromProjectsDetailed: async () => ({
         results: [project, skipped],
         context: { resolutionIssues: [] },
@@ -1058,7 +1056,8 @@ describe('analysisRunSession workspace analysis', () => {
     assert.deepStrictEqual(harness.calls, ['progress:2', 'workspaceResults:2', 'replaceProjects']);
   });
 
-  it('preserves all diagnostics for a project URI with any incomplete result', async () => {
+  it('preserves diagnostics when any result for the same project is incomplete', async () => {
+    const linkedRoots = new Map([['/linked', '/workspace']]);
     const complete = {
       projectUri: 'file:///workspace/a',
       findings: [createFinding('/workspace/a/A.java')],
@@ -1070,6 +1069,7 @@ describe('analysisRunSession workspace analysis', () => {
     };
     const empty = { projectUri: 'file:///workspace/c', findings: [], analysisIncomplete: true };
     const sameProject = { projectUri: incomplete.projectUri, findings: [] };
+    const linkedProject = { projectUri: 'file:///linked/b', findings: [] };
     const failed = { projectUri: complete.projectUri, findings: [], error: 'Build failed' };
     const skipped = {
       projectUri: complete.projectUri,
@@ -1098,12 +1098,23 @@ describe('analysisRunSession workspace analysis', () => {
         expectedUpdates: [],
         expectedCalls: ['progress:2', 'workspaceResults:2'],
       },
+      {
+        results: [incomplete, linkedProject, complete],
+        expectedUpdates: [[complete]],
+        expectedCalls: ['progress:3', 'workspaceResults:3', 'replaceProjects'],
+      },
+      {
+        results: [sameProject, { ...linkedProject, analysisIncomplete: true }],
+        expectedUpdates: [],
+        expectedCalls: ['progress:2', 'workspaceResults:2'],
+      },
     ]) {
       const harness = createWorkspaceHarness({
-        getWorkspaceProjectDiscovery: async () => ({
-          projectUris: results.map((project) => project.projectUri),
-          issues: [],
-        }),
+        getWorkspaceProjectDiscovery: async () =>
+          discoveredProjects(
+            results.map((project) => project.projectUri),
+            linkedRoots,
+          ),
         analyzeWorkspaceFromProjectsDetailed: async (_config, _workspace, _uris, notify) => {
           results.forEach((project, index) => notify?.onResult?.(index, project));
           return { results, context: { resolutionIssues: [] } };
@@ -1171,10 +1182,8 @@ describe('analysisRunSession workspace analysis', () => {
   ]) {
     it(`clears workspace progress tree state on ${scenario.name}`, async () => {
       const harness = createWorkspaceHarness({
-        getWorkspaceProjectDiscovery: async () => ({
-          projectUris: ['file:///workspace/project-a'],
-          issues: [],
-        }),
+        getWorkspaceProjectDiscovery: async () =>
+          discoveredProjects(['file:///workspace/project-a']),
         analyzeWorkspaceFromProjectsDetailed: async () => scenario.result,
       });
       harness.token.isCancellationRequested = scenario.tokenCancelled;
@@ -1218,10 +1227,8 @@ describe('analysisRunSession workspace analysis', () => {
         throw new Error(message);
       };
       const harness = createWorkspaceHarness({
-        getWorkspaceProjectDiscovery: async () => ({
-          projectUris: ['file:///workspace/project-a'],
-          issues: [],
-        }),
+        getWorkspaceProjectDiscovery: async () =>
+          discoveredProjects(['file:///workspace/project-a']),
         [dependency]: dependency === 'getWorkspaceFolderUris' ? () => [] : fail,
         logger: { log: () => undefined, error: (text) => loggedErrors.push(text) },
       });

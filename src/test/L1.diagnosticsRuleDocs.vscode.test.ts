@@ -11,6 +11,7 @@ import {
 } from '../constants/commands';
 import type { FolderDiagnosticScope } from '../model/diagnosticScope';
 import { Finding } from '../model/finding';
+import { pathComparisonKey } from '../workspace/pathIdentity';
 import { SpotBugsDiagnosticsManager } from '../services/diagnosticsManager';
 import { SpotBugsDiagnosticCodeActionProvider } from '../services/spotbugsDiagnosticCodeActionProvider';
 import {
@@ -696,6 +697,102 @@ describe('SpotBugs scoped diagnostics', () => {
       manager.replaceProjects([{ projectUri: a, findings: [] }]);
       assertPublishedFinding(manager, fileUri, 'C');
       manager.replaceProjects([{ projectUri: c, findings: [] }]);
+      assert.deepStrictEqual(spotbugsDiagnostics(fileUri), []);
+    } finally {
+      manager.dispose();
+    }
+  });
+
+  it('retains only omitted workspace owners across full refreshes, including on shared files', async () => {
+    const manager = new SpotBugsDiagnosticsManager();
+    try {
+      const { rootUri, fileUri: shared } = await createTempJavaFile('shared/Common.java');
+      const { fileUri: local } = await createTempJavaFile('workspace/b/B.java', rootUri.fsPath);
+      const { fileUri: standalone } = await createTempJavaFile(
+        'workspace/a/Single.java',
+        rootUri.fsPath,
+      );
+      const folder = vscode.Uri.joinPath(rootUri, 'workspace');
+      const a = vscode.Uri.joinPath(folder, 'a').toString();
+      const b = vscode.Uri.joinPath(folder, 'b').toString();
+      const removed = vscode.Uri.joinPath(rootUri, 'workspace-old').toString();
+      const previous = createFinding(shared, { patternId: 'B', type: 'B' });
+      manager.replaceAll([
+        { projectUri: a, findings: [createFinding(shared)] },
+        { projectUri: b + '/', findings: [previous, createFinding(local)] },
+        { projectUri: removed, findings: [createFinding(shared)] },
+      ]);
+      manager.replaceForScope({ kind: 'file', uri: standalone }, [createFinding(standalone)]);
+      const document = await vscode.workspace.openTextDocument(shared);
+      await editDocument(document);
+      await document.save();
+
+      const fresh = createFinding(shared, { patternId: 'A', type: 'A' });
+      assert.strictEqual(
+        manager.replaceAll([{ projectUri: a, findings: [fresh] }], [folder]),
+        true,
+      );
+      const [updated, retained] = spotbugsDiagnostics(shared);
+      assert.deepStrictEqual(spotbugsDiagnostics(shared).map(diagnosticCodeValue), ['A', 'B']);
+      assert.strictEqual(manager.getFindingForSourceEdit(shared, updated), fresh);
+      assert.strictEqual(manager.getFindingForDiagnostic(shared, retained), previous);
+      assert.strictEqual(manager.getFindingForSourceEdit(shared, retained), undefined);
+      assertPublishedFinding(manager, local, 'NP_ALWAYS_NULL');
+      assert.deepStrictEqual(spotbugsDiagnostics(standalone), []);
+
+      const clean = { projectUri: a, findings: [] };
+      assert.strictEqual(manager.replaceAll([clean], [folder]), true);
+      assertPublishedFinding(manager, shared, 'B');
+      assertPublishedFinding(manager, local, 'NP_ALWAYS_NULL');
+      assert.strictEqual(
+        manager.replaceAll([clean, { projectUri: b, findings: [] }], [folder]),
+        false,
+      );
+      assert.deepStrictEqual(spotbugsDiagnostics(shared), []);
+      assert.deepStrictEqual(spotbugsDiagnostics(local), []);
+    } finally {
+      manager.dispose();
+    }
+  });
+
+  it('uses the same diagnostic owner for linked fallback and physical Java projects', async () => {
+    const manager = new SpotBugsDiagnosticsManager();
+    try {
+      const { rootUri, fileUri } = await createTempJavaFile('real/module/Broken.java');
+      const real = vscode.Uri.joinPath(rootUri, 'real');
+      const link = vscode.Uri.joinPath(rootUri, 'link');
+      const linkedRoots = new Map([[pathComparisonKey(link.fsPath), real.fsPath]]);
+      const fallback = {
+        projectUri: vscode.Uri.joinPath(link, 'module').toString(),
+        findings: [createFinding(fileUri)],
+      };
+      const registered = {
+        ...fallback,
+        projectUri: vscode.Uri.joinPath(real, 'module').toString(),
+      };
+      const parent = { projectUri: real.toString(), findings: [] };
+
+      // Switching from fallback discovery to JDT must replace the same owner.
+      manager.replaceAll([fallback], [link], linkedRoots);
+      assert.strictEqual(manager.replaceAll([registered], [link], linkedRoots), false);
+      assertPublishedFinding(manager, fileUri, 'NP_ALWAYS_NULL');
+
+      manager.replaceProjects([fallback], linkedRoots);
+      assertPublishedFinding(manager, fileUri, 'NP_ALWAYS_NULL');
+      // Analyzing the parent does not refresh the omitted child project.
+      assert.strictEqual(manager.replaceAll([parent], [link], linkedRoots), true);
+      assertPublishedFinding(manager, fileUri, 'NP_ALWAYS_NULL');
+
+      const clean = { ...registered, findings: [] };
+      assert.strictEqual(manager.replaceAll([clean], [link], linkedRoots), false);
+      assert.deepStrictEqual(spotbugsDiagnostics(fileUri), []);
+      manager.replaceProjects([registered], linkedRoots);
+      manager.replaceProjects([{ ...fallback, findings: [] }], linkedRoots);
+      assert.deepStrictEqual(spotbugsDiagnostics(fileUri), []);
+
+      manager.replaceAll([fallback], [link], linkedRoots);
+      // A removed workspace folder no longer protects earlier diagnostics.
+      assert.strictEqual(manager.replaceAll([parent], [], linkedRoots), false);
       assert.deepStrictEqual(spotbugsDiagnostics(fileUri), []);
     } finally {
       manager.dispose();

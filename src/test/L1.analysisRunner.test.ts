@@ -517,7 +517,11 @@ describe('analysisRunner', () => {
       require('../services/analysisService') as typeof import('../services/analysisService');
     const originalDiscovery = discovery.getWorkspaceProjectDiscovery;
     const originalAnalysis = analysis.analyzeWorkspaceFromProjectsDetailed;
-    const discovered = { projectUris: ['file:///workspace/project'], issues: [] };
+    const discovered = {
+      projectUris: ['file:///workspace/project'],
+      linkedRoots: new Map(),
+      issues: [],
+    };
     const analyzed = {
       results: [{ projectUri: discovered.projectUris[0], findings: [] }],
       context: { resolutionIssues: [] },
