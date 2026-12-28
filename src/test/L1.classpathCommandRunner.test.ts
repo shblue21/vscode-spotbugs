@@ -453,8 +453,19 @@ describe('Java classpath contract', () => {
         { root: custom, output: '/workspace/b/other' },
       ]);
     }
+
+    const other = 'file:///workspace/a';
+    gateway.requestJavaClasspaths = async () => undefined;
+    const wrongQuery = await service.getClasspathsOutcome(other, options);
+    const outside = await service.getClasspathsOutcome(owner, {
+      ...options,
+      analysisResource: other + '/src/main/java/demo',
+    });
+    assert.strictEqual(wrongQuery.folderSources, undefined);
+    assert.strictEqual(outside.folderSources, undefined);
+
     gateway.requestJavaClasspaths = async () => ({
-      projectRoot: 'file:///workspace/a',
+      projectRoot: other,
       classpaths: [],
       modulepaths: [],
     });
@@ -519,9 +530,22 @@ describe('Java classpath contract', () => {
     assert.deepStrictEqual(result.classpath.targetResolutionRoots, [output]);
     assert.deepStrictEqual(result.classpath.runtimeClasspaths, [output]);
     assert.deepStrictEqual(result.classpath.projectSourceInfo?.externalRuntimeSources, []);
+
+    calls.length = 0;
+    const folder = await service.getClasspathsOutcome(root, {
+      expectedProjectRoot: root,
+      includeFolderSources: true,
+      analysisResource: root + '/src/demo',
+    });
+    assert.deepStrictEqual(calls, ['settings', 'classpath']);
+    assert.deepStrictEqual(folder, {
+      status: 'unavailable',
+      issues: [],
+      folderSources: [{ root: source, output }],
+    });
   });
 
-  it('skips link lookup for matching projects and scope inference', async () => {
+  it('skips link lookup for matching project scans and ordinary scope inference', async () => {
     const { gateway, service } = loadService();
     const root = 'file:///workspace/app';
     const internal = 'file:///jdt/app_123';
@@ -587,6 +611,15 @@ describe('Java classpath contract', () => {
       assert.strictEqual(result.status, 'unavailable');
       assert.strictEqual(result.issues[0].code, 'JAVA_PROJECT_METADATA_MISMATCH');
       assert.strictEqual(reads, 1);
+
+      const folder = await service.getClasspathsOutcome(expected, {
+        expectedProjectRoot: expected,
+        includeFolderSources: true,
+        analysisResource: expected + '/custom/java/demo',
+      });
+      assert.strictEqual(folder.issues[0].code, 'JAVA_PROJECT_METADATA_MISMATCH');
+      assert.strictEqual(folder.folderSources, undefined);
+      assert.strictEqual(reads, 2);
     }
 
     linkedProjectUri = internal;

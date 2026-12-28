@@ -945,19 +945,27 @@ describe('analysisTargetResolver', () => {
     const project = '/workspace/project';
     const root = project + '/custom/java';
     const output = project + '/bin/main';
+    const folder = vscode.Uri.file(root + '/demo') as unknown as Uri;
+    const scans: string[] = [];
+    let outcome: ClasspathLookupOutcome = {
+      ...unavailableClasspath('JAVA_LS_REQUEST_FAILED'),
+      folderSources: [{ root, output }],
+    };
     const resolver = createTargetResolver({
       ...createResolverDeps(vscode, {
         isDirectoryTarget: true,
         projectRootPaths: [project],
-        containsJavaSources: async () => true,
+        containsJavaSources: async (selected) => {
+          scans.push(selected);
+          return true;
+        },
         findOutputFolderFromProject: async () => output,
       }),
       getClasspathsOutcome: async (_, options) => ({
-        ...unavailableClasspath('JAVA_LS_REQUEST_FAILED'),
-        folderSources: options?.includeFolderSources ? [{ root, output }] : undefined,
+        ...outcome,
+        folderSources: options?.includeFolderSources ? outcome.folderSources : undefined,
       }),
     });
-    const folder = vscode.Uri.file(root + '/demo') as unknown as Uri;
     const { resolution } = await resolver.resolveFileAnalysisTargetDetailed(folder);
     assert.strictEqual(resolution.status, 'ok');
     const { unit, diagnosticScope } = resolution.target;
@@ -968,6 +976,25 @@ describe('analysisTargetResolver', () => {
     assert.strictEqual(payload.sourceLookupPaths, undefined);
     assert.deepStrictEqual(diagnosticScope, { kind: 'folder', uri: folder });
     await assertLocalSource(unit.sourceLookup, folder.fsPath);
+
+    // A verified JDT link can supply sources without replacing the external build output.
+    outcome = {
+      status: 'unavailable',
+      issues: [],
+      folderSources: [{ root, output: '/jdt/internal/bin' }],
+    };
+    const linked = await resolver.resolveFileAnalysisTargetDetailed(folder);
+    assert.strictEqual(linked.resolution.status, 'ok');
+    assert.deepStrictEqual(
+      linked.issues.map((issue) => issue.code),
+      ['OUTPUT_FALLBACK_USED'],
+    );
+    assert.deepStrictEqual(
+      buildAnalysisRequestPayload({ effort: 'default' }, linked.resolution.target.unit),
+      payload,
+    );
+    await assertLocalSource(linked.resolution.target.unit.sourceLookup, folder.fsPath);
+    assert.deepStrictEqual(scans, [folder.fsPath, folder.fsPath]);
   });
 
   it('distinguishes missing metadata from a rejected custom source folder', async () => {
@@ -1101,24 +1128,35 @@ describe('analysisTargetResolver', () => {
 
   it('does not treat bytecode-only folders under sourcepaths as source folders', async () => {
     const vscode = installVscodeMock();
+    const token = { isCancellationRequested: false } as CancellationToken;
     const selectedFolder = '/workspace/project/src/main/java/lib';
     const outputRoot = '/workspace/project/target/classes';
+    const scans: string[] = [];
+    const folderLookups: boolean[] = [];
     const resolver = createResolver(vscode, {
       isDirectoryTarget: true,
       projectRootPaths: ['/workspace/project'],
       outputPath: outputRoot,
       sourcepaths: ['/workspace/project/src/main/java'],
       hasClassTargets: async (targetPath: string) => targetPath === selectedFolder,
-      containsJavaSources: async () => false,
+      containsJavaSources: async (selected, scanToken) => {
+        assert.strictEqual(scanToken, token);
+        scans.push(selected);
+        return false;
+      },
+      onClasspathProject: (_, options) => folderLookups.push(!!options?.includeFolderSources),
     });
 
     const result = await resolver.resolveFileAnalysisTargetDetailed(
       vscode.Uri.file(selectedFolder) as any,
+      token,
     );
 
     assert.strictEqual(result.resolution.status, 'ok');
     assert.strictEqual(result.resolution.target.isJavaSourceDirectory, undefined);
     assert.strictEqual(result.resolution.target.unit.inputs[0].path, selectedFolder);
+    assert.deepStrictEqual(scans, [selectedFolder]);
+    assert.deepStrictEqual(folderLookups, [false]);
   });
 
   it('rejects non-source folders without direct or mapped analysis targets', async () => {
@@ -2235,7 +2273,7 @@ function createResolverDeps(
     ) => Promise<string | undefined>;
     hasClassTargets?: (targetPath: string) => Promise<boolean>;
     hasLooseClassTargets?: (targetPath: string) => Promise<boolean>;
-    containsJavaSources?: (targetPath: string) => Promise<boolean>;
+    containsJavaSources?: (targetPath: string, token?: CancellationToken) => Promise<boolean>;
     sourcepaths?: string[];
     sourceOutputs?: Record<string, string>;
     workspacePath?: string;
@@ -2246,6 +2284,7 @@ function createResolverDeps(
       project: string | { toString(): string } | undefined,
       lookupOptions?: {
         scope?: 'runtime' | 'test';
+        includeFolderSources?: boolean;
         analysisResource?: { toString(): string };
       },
     ) => void;
@@ -2263,7 +2302,7 @@ function createResolverDeps(
   return {
     getClasspathsOutcome: async (
       project?: string | { toString(): string },
-      lookupOptions?: { scope?: 'runtime' | 'test' },
+      lookupOptions?: { scope?: 'runtime' | 'test'; includeFolderSources?: boolean },
     ) => {
       options.onClasspathProject?.(project, lookupOptions);
       return {

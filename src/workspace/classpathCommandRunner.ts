@@ -73,25 +73,25 @@ export async function lookupJavaProjectClasspath(
   }
 
   const token = options.token;
+  const owner =
+    options.includeFolderSources && !options.projectAnalysis
+      ? pathOf(options.expectedProjectRoot)
+      : undefined;
+  const resource = owner && pathOf(options.analysisResource);
+  const includeFolderSources =
+    !!owner &&
+    !!resource &&
+    sameProjectRoot(queryUri, options.expectedProjectRoot) &&
+    isPathInsideOrEqual(owner, resource);
   let loaded: SettingsLookup | undefined;
 
   // The settings request can succeed even when the runtime classpath request fails.
   function withFolderSources(outcome: ClasspathLookupOutcome): ClasspathLookupOutcome {
-    if (!options.includeFolderSources || options.projectAnalysis) return outcome;
+    if (!includeFolderSources) return outcome;
     if (outcome.status === 'resolved' && outcome.classpath.sourcepaths.length) return outcome;
 
-    const owner = pathOf(options.expectedProjectRoot);
-    const resource = pathOf(options.analysisResource);
     const sources = loaded?.settings.registeredSources;
-    if (
-      !sources?.length ||
-      !owner ||
-      !resource ||
-      !sameProjectRoot(queryUri, options.expectedProjectRoot) ||
-      !isPathInsideOrEqual(owner, resource)
-    ) {
-      return outcome;
-    }
+    if (!sources?.length) return outcome;
 
     const folderSources = sources
       .filter(({ sourcepath }) => isPathInsideOrEqual(owner, sourcepath))
@@ -118,7 +118,7 @@ export async function lookupJavaProjectClasspath(
     }
 
     if (!scope) {
-      loaded = await loadSettings(queryUri, token, options);
+      loaded = await loadSettings(queryUri, token, options, includeFolderSources);
       scope = inferScope(resourcePath, loaded.settings.sourceOutputs);
     }
 
@@ -138,12 +138,10 @@ export async function lookupJavaProjectClasspath(
     let projectUri = response.projectRoot;
     let hasVerifiedProjectLink = false;
     if (expectedRoot && !sameProjectRoot(expectedRoot, response.projectRoot)) {
-      // Only a project scan may accept JDT's internal URI for the requested workspace folder.
-      const canVerifyLink =
-        options.projectAnalysis && !loaded && sameProjectRoot(queryUri, expectedRoot);
-      const linkedSettings = canVerifyLink
-        ? await loadSettings(queryUri, token, options, true)
-        : undefined;
+      let linkedSettings = includeFolderSources ? loaded : undefined;
+      if (options.projectAnalysis && !loaded && sameProjectRoot(queryUri, expectedRoot)) {
+        linkedSettings = await loadSettings(queryUri, token, options, true);
+      }
       if (
         !linkedSettings ||
         !sameProjectRoot(linkedSettings.linkedProjectUri, response.projectRoot)
@@ -152,6 +150,13 @@ export async function lookupJavaProjectClasspath(
           'JAVA_PROJECT_METADATA_MISMATCH',
           'Java Language Server returned metadata for a different project.',
         );
+      }
+      // Folder analysis keeps its filesystem output and uses the link only for source lookup.
+      if (includeFolderSources) {
+        return withFolderSources({
+          status: 'unavailable',
+          issues: linkedSettings.issue ? [linkedSettings.issue] : [],
+        });
       }
       loaded = linkedSettings;
       projectUri = uriOf(expectedRoot);

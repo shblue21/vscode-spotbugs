@@ -465,6 +465,16 @@ export function createTargetResolver(overrides: Partial<TargetResolverDeps> = {}
       }
     }
 
+    const isBytecode = kind === 'artifact' || deps.isBytecodeTarget(targetPath);
+    // Only a source folder can use linked registrations. Other layouts need JDT paths first.
+    const markedSourceFolder =
+      owningProjectRoot &&
+      isDirectoryTarget &&
+      !isBytecode &&
+      matchJavaSourceDirectory(`/${relativePath(owningProjectRoot, targetPath)}`)
+        ? await deps.containsJavaSources(targetPath, token)
+        : undefined;
+
     const classpathInfo: ClasspathInfo = metadataUri
       ? await readClasspaths(metadataUri, {
           logSuccess: true,
@@ -475,7 +485,7 @@ export function createTargetResolver(overrides: Partial<TargetResolverDeps> = {}
           ...(owningProjectRoot
             ? {
                 expectedProjectRoot: metadataUri,
-                includeFolderSources: isDirectoryTarget && kind !== 'artifact',
+                includeFolderSources: markedSourceFolder === true,
               }
             : {}),
         })
@@ -506,11 +516,11 @@ export function createTargetResolver(overrides: Partial<TargetResolverDeps> = {}
     let resolvedOutputPath: string | undefined;
     let targetRootCandidates = targetResolutionRoots ?? [];
     let inputKind: AnalysisInputKind = kind ?? 'source';
-    const isBytecode = kind === 'artifact' || deps.isBytecodeTarget(targetPath);
     const isJavaSourceDirectoryTarget =
       !isBytecode &&
       isDirectoryTarget &&
-      (await isJavaSourceDirectoryPath(targetPath, sourcepaths, deps.containsJavaSources));
+      (markedSourceFolder ??
+        (await isJavaSourceDirectoryPath(targetPath, sourcepaths, deps.containsJavaSources)));
     // Java can match secondary classes that filename-based preflight would miss.
     const useDeclaredOutputs =
       isJavaSourceDirectoryTarget &&
@@ -1115,8 +1125,11 @@ function isJavaSourceFile(targetPath: string): boolean {
   return path.extname(targetPath).toLowerCase() === '.java';
 }
 
-async function containsJavaSources(targetPath: string): Promise<boolean> {
-  return containsMatchingFile(targetPath, isJavaSourceFile);
+async function containsJavaSources(
+  targetPath: string,
+  token?: CancellationToken,
+): Promise<boolean> {
+  return containsMatchingFile(targetPath, isJavaSourceFile, token);
 }
 
 async function isJavaSourceDirectoryPath(
