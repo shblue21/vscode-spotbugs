@@ -24,6 +24,8 @@ export interface Bug {
   startLine?: number;
   endLine?: number;
   locationOrigin?: unknown;
+  /** The reported location and primary method share a class in an application JAR. */
+  jarMethodLocation?: true;
   realSourcePath?: string;
   fullPath?: string;
 }

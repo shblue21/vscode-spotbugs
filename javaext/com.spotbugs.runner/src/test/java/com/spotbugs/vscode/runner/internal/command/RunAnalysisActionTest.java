@@ -9,7 +9,9 @@ import static org.junit.Assume.assumeNoException;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.Collections;
+import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.jar.JarEntry;
@@ -204,16 +206,18 @@ public class RunAnalysisActionTest {
 
     @Test
     public void mixedOutputReportsOnlyLooseClassDepthWhenTheArchiveHasNoFindings() throws Exception {
-        Path classes = compile("package demo; class Plain {}", "-g");
-        Path output = temporary.newFolder("mixed").toPath();
+        // Verifying the output layout must also account for Plain.class, which has no findings.
+        Path output = compile("package demo; class Plain {}", "-g");
         copyFixture(output);
         Path selection = output.resolve("com/spotbugs");
         new JarOutputStream(Files.newOutputStream(selection.resolve("empty.jar"))).close();
-        assertLooseClassDepth(analyzeFolder(output), 0);
+        JsonObject rootSummary = analyzeFolder(output);
+        assertEquals(2, rootSummary.get("analyzedClassCount").getAsInt());
+        assertLooseClassDepth(rootSummary, 0);
 
         try (JarOutputStream jar = new JarOutputStream(Files.newOutputStream(selection.resolve("library.ZIP")))) {
             jar.putNextEntry(new JarEntry("demo/Plain.class"));
-            Files.copy(classes.resolve("demo/Plain.class"), jar);
+            Files.copy(output.resolve("demo/Plain.class"), jar);
         }
         JsonObject summary = analyzeFolder(selection);
         assertEquals(2, summary.get("analyzedClassCount").getAsInt());
@@ -230,11 +234,17 @@ public class RunAnalysisActionTest {
         Files.writeString(last, "package z; class Last { public int shift(int value) { return value << -1; } }");
         assertEquals(0, ToolProvider.getSystemJavaCompiler().run(null, null, null,
                 "-proc:none", "-g", "-d", output.toString(), last.toString()));
-        try (JarOutputStream jar = new JarOutputStream(Files.newOutputStream(output.resolve("library.jar")))) {
-            jar.putNextEntry(new JarEntry(NegativeShiftFixture.class.getName().replace('.', '/') + ".class"));
-            Files.copy(fixtureClassFile(), jar);
+        writeFixtureJar(output.resolve("library.jar"));
+        JsonObject response = analyzeWithSourcePaths(output, 4);
+        List<String> jarLocations = new ArrayList<>();
+        for (var result : response.getAsJsonArray("results")) {
+            JsonObject bug = result.getAsJsonObject();
+            if (!bug.has("jarMethodLocation")) continue;
+            assertEquals(new JsonPrimitive(true), bug.get("jarMethodLocation"));
+            jarLocations.add(bug.get("realSourcePath").getAsString());
         }
-        JsonObject summary = analyzeFolder(output, 4);
+        assertEquals(List.of(FIXTURE_SOURCE_PATH), jarLocations);
+        JsonObject summary = response.getAsJsonObject("reportSummary");
         assertFalse(summary.has("analyzedOutputDepth"));
         assertFalse(summary.has("looseClassOutputDepth"));
         if (inputKind == AnalysisInput.Kind.SOURCE) {
@@ -251,10 +261,65 @@ public class RunAnalysisActionTest {
         Files.delete(output.resolve("app/Shift.class"));
         Files.delete(output.resolve("app/Other.class"));
         Files.delete(output.resolve("z/Last.class"));
-        JsonObject archiveOnly = analyzeFolder(output);
+        JsonObject jarOnly = analyzeWithSourcePaths(output, 1);
+        assertEquals(new JsonPrimitive(true), jarOnly.getAsJsonArray("results").get(0)
+                .getAsJsonObject().get("jarMethodLocation"));
+        JsonObject archiveOnly = jarOnly.getAsJsonObject("reportSummary");
         assertFalse(archiveOnly.has("mixedOutput"));
         assertFalse(archiveOnly.has("looseClassOutputDepth"));
         assertFalse(archiveOnly.has("analyzedOutputDepth"));
+    }
+
+    @Test
+    public void jarAndLooseFindingsSharingASourcePathKeepTheirOwnOrigins() throws Exception {
+        Path output = compile(
+                "package app; class Loose { int shift(int n) { return n << -1; } }"
+                        + " class Archived { int shift(int n) { return n << -1; } }", "-g");
+        Path archived = output.resolve("app/Archived.class");
+        try (var jar = new JarOutputStream(Files.newOutputStream(output.resolve("library.jar")))) {
+            jar.putNextEntry(new JarEntry("app/Archived.class"));
+            Files.copy(archived, jar);
+        }
+        Files.delete(archived);
+
+        JsonObject response = analyzeWithSourcePaths(output, 2);
+        List<String> classes = new ArrayList<>();
+        for (var result : response.getAsJsonArray("results")) {
+            JsonObject bug = result.getAsJsonObject();
+            assertEquals("app/Definitions.java", bug.get("realSourcePath").getAsString());
+            String className = bug.get("className").getAsString();
+            classes.add(className);
+            if ("app.Archived".equals(className)) {
+                assertEquals(new JsonPrimitive(true), bug.get("jarMethodLocation"));
+            } else {
+                assertFalse(bug.has("jarMethodLocation"));
+            }
+        }
+        Collections.sort(classes);
+        assertEquals(List.of("app.Archived", "app.Loose"), classes);
+        if (inputKind == AnalysisInput.Kind.SOURCE) {
+            JsonObject mixed = response.getAsJsonObject("reportSummary").getAsJsonObject("mixedOutput");
+            assertStringArray(mixed, "looseSourcePaths", "app/Definitions.java");
+        }
+    }
+
+    @Test
+    public void onlyJarLocationsAreMarkedWithoutRequestingSourceMetadata() throws Exception {
+        Path archive = temporary.newFile("library.JAR").toPath();
+        writeFixtureJar(archive);
+        Path zip = Files.copy(archive, archive.resolveSibling("library.zip"));
+        for (Path target : new Path[] { archive, zip }) {
+            String path = target.toString();
+            JsonObject request = validRequest(path);
+            request.addProperty("priorityThreshold", 20);
+            JsonObject response = execute(new RunAnalysisAction(command), path, request.toString());
+            assertEquals(0, response.getAsJsonArray("errors").size());
+            assertEquals(1, response.getAsJsonArray("results").size());
+            JsonObject bug = response.getAsJsonArray("results").get(0).getAsJsonObject();
+            if (target.equals(archive)) assertEquals(new JsonPrimitive(true), bug.get("jarMethodLocation"));
+            else assertFalse(bug.has("jarMethodLocation"));
+            assertFalse(response.getAsJsonObject("reportSummary").has("analyzedSourcePaths"));
+        }
     }
 
     @Test
@@ -557,6 +622,13 @@ public class RunAnalysisActionTest {
         return Path.of(fixture.toURI());
     }
 
+    private static void writeFixtureJar(Path archive) throws Exception {
+        try (JarOutputStream jar = new JarOutputStream(Files.newOutputStream(archive))) {
+            jar.putNextEntry(new JarEntry(NegativeShiftFixture.class.getName().replace('.', '/') + ".class"));
+            Files.copy(fixtureClassFile(), jar);
+        }
+    }
+
     private static void copyFixture(Path output) throws Exception {
         Path file = output.resolve(NegativeShiftFixture.class.getName().replace('.', '/') + ".class");
         Files.createDirectories(file.getParent());
@@ -577,10 +649,10 @@ public class RunAnalysisActionTest {
     }
 
     private JsonObject analyzeFolder(Path selection) {
-        return analyzeFolder(selection, 1);
+        return analyzeWithSourcePaths(selection, 1).getAsJsonObject("reportSummary");
     }
 
-    private JsonObject analyzeFolder(Path selection, int expectedFindings) {
+    private JsonObject analyzeWithSourcePaths(Path selection, int expectedFindings) {
         String path = selection.toString();
         JsonObject request = validRequest(path);
         request.addProperty("priorityThreshold", 20);
@@ -588,7 +660,7 @@ public class RunAnalysisActionTest {
         JsonObject response = execute(new RunAnalysisAction(command), path, request.toString());
         assertEquals(0, response.getAsJsonArray("errors").size());
         assertEquals(expectedFindings, response.getAsJsonArray("results").size());
-        return response.getAsJsonObject("reportSummary");
+        return response;
     }
 
     private void assertLooseClassDepth(JsonObject summary, int depth) {
