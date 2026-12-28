@@ -57,7 +57,7 @@ describe('workspaceSummary', () => {
     ]);
 
     assert.deepStrictEqual(
-      buildWorkspaceCompletionNotices(projects, 1, { hasRetainedStandaloneDiagnostics: true }),
+      buildWorkspaceCompletionNotices(projects, 1, { retainedDiagnostics: 'standalone' }),
       [
         notices[0],
         { level: 'info', message: `${notices[1].message} ${retainedDiagnosticsMessage}` },
@@ -85,7 +85,7 @@ describe('workspaceSummary', () => {
     ]);
 
     assert.deepStrictEqual(
-      buildWorkspaceCompletionNotices(projects, 0, { hasRetainedStandaloneDiagnostics: true }),
+      buildWorkspaceCompletionNotices(projects, 0, { retainedDiagnostics: 'standalone' }),
       [
         notices[0],
         { level: 'info', message: `${notices[1].message} ${retainedDiagnosticsMessage}` },
@@ -195,6 +195,25 @@ describe('workspaceSummary', () => {
     ]);
   });
 
+  it('counts only current findings and explains retained project diagnostics in the same notice', () => {
+    const retained =
+      'Problems still shows earlier diagnostics for projects that were not analyzed.';
+    const options = { retainedDiagnostics: 'project' as const };
+    const project = makeProjectResult();
+    assert.deepStrictEqual(buildWorkspaceCompletionNotices([project], 0, options), [
+      {
+        level: 'info',
+        message: `SpotBugs: Workspace analysis completed - No issues found in analyzed projects. ${retained}`,
+      },
+    ]);
+    assert.deepStrictEqual(buildWorkspaceCompletionNotices([project], 2, options), [
+      {
+        level: 'info',
+        message: `SpotBugs: Workspace analysis completed. Findings: 2. ${retained}`,
+      },
+    ]);
+  });
+
   it('does not report a clean workspace when analysis is incomplete', () => {
     const project = makeProjectResult({ analysisIncomplete: true });
     const [summary] = buildWorkspaceCompletionNotices([project], 0);
@@ -226,7 +245,7 @@ describe('workspaceSummary', () => {
     assert.deepStrictEqual(
       buildWorkspaceCompletionNotices([complete, project], 0, {
         projectWarnings,
-        hasRetainedStandaloneDiagnostics: true,
+        retainedDiagnostics: 'standalone',
       }),
       [{ level: 'warn', message: `${notices[0].message} ${retainedDiagnosticsMessage}` }],
     );

@@ -46,7 +46,7 @@ import {
   planFolderLookup,
   type ResourceLookupPlan,
 } from './sourceLookupPolicy';
-import { getWorkspaceFolderUris } from './workspaceRoots';
+import { getWorkspaceFolderUris, resolveRealFolder } from './workspaceRoots';
 import type {
   FolderSources,
   MappedSourceRoot,
@@ -863,10 +863,6 @@ export function createTargetResolver(overrides: Partial<TargetResolverDeps> = {}
 }
 
 const defaultResolver = createTargetResolver();
-
-export function resolveRealFolder(folder: Uri): Promise<string | undefined> {
-  return fs.promises.realpath(folder.fsPath).catch(() => undefined);
-}
 
 export async function resolveFileAnalysisTargetDetailed(
   uri: Uri,

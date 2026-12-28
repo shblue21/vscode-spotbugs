@@ -3,6 +3,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import type { CancellationToken, Uri } from 'vscode';
+import { pathComparisonKey } from '../workspace/pathIdentity';
 import { installVscodeMock, resetVscodeMock } from './helpers/mockVscode';
 
 const folderPaths = ['/workspace', '/workspace/child', '/other'];
@@ -40,6 +41,7 @@ describe('projectDiscovery', () => {
     const result = await discovery.getWorkspaceProjectDiscovery(folderUris);
 
     assert.deepStrictEqual(result, {
+      linkedRoots: new Map(),
       projectUris: ['file:///workspace/project-a'],
       issues: [],
     });
@@ -59,6 +61,7 @@ describe('projectDiscovery', () => {
     const result = await discovery.getWorkspaceProjectDiscovery(folderUris);
 
     assert.deepStrictEqual(result, {
+      linkedRoots: new Map(),
       projectUris: ['file:///workspace', 'file:///workspace/child', 'file:///other'],
       issues: [
         {
@@ -164,13 +167,16 @@ describe('projectDiscovery', () => {
         return [...markers, 'alias/api/pom.xml'].map(linkedUri);
       };
       vscode.commands.executeCommand = async () => [rootUri('registered').toString()];
-      assert.deepStrictEqual((await discovery.getWorkspaceProjectDiscovery(roots)).projectUris, [
-        rootUri('registered').toString(),
-      ]);
+      const registered = await discovery.getWorkspaceProjectDiscovery(roots);
+      assert.deepStrictEqual(registered.projectUris, [rootUri('registered').toString()]);
+      const alias = pathComparisonKey(roots[0].fsPath);
+      const realRoot = await fs.promises.realpath(root);
+      assert.strictEqual(registered.linkedRoots.get(alias), realRoot);
       assert.strictEqual(searches.length, 0);
 
       vscode.commands.executeCommand = async () => [];
       const result = await discovery.getWorkspaceProjectDiscovery(roots);
+      assert.strictEqual(result.linkedRoots.get(alias), realRoot);
       assert.deepStrictEqual(
         searches.map((search) => search.basePath),
         roots.map((root) => root.fsPath),

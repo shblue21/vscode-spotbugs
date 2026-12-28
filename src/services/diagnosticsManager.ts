@@ -23,7 +23,7 @@ import { Severity } from '../model/severity';
 import { formatFindingSummary, rankToSeverity } from '../formatters/findingFormatting';
 import type { ProjectResult } from './projectResult';
 import { pathComparisonKey, samePath } from '../workspace/pathIdentity';
-import { resolveRealFolder } from '../workspace/analysisTargetResolver';
+import { resolveRealFolder, workspaceProjectKey } from '../workspace/workspaceRoots';
 import { getBestEffortFileUri } from '../workspace/findingLocator';
 import {
   getFindingDiagnosticCodeValue,
@@ -127,14 +127,43 @@ export class SpotBugsDiagnosticsManager {
     this.filesByReturnedScope.clear();
   }
 
-  replaceAll(projects: readonly ProjectFindings[]): void {
-    const { grouped } = this.groupProjectFindings(projects);
+  /** Returns whether diagnostics from projects missing from this run were retained. */
+  replaceAll(
+    projects: readonly ProjectFindings[],
+    workspaceFolders: readonly Uri[] = [],
+    linkedRoots: ReadonlyMap<string, string> = new Map(),
+  ): boolean {
+    const { grouped, projectKeys } = this.groupProjectFindings(projects, linkedRoots);
+    const workspaceRoots = workspaceFolders
+      .filter((folder) => folder.scheme === 'file')
+      .map((folder) => linkedRoots.get(pathComparisonKey(folder.fsPath)) ?? folder.fsPath);
+    let hasRetainedDiagnostics = false;
+    for (const [key, entries] of this.findingsByFile) {
+      // Shared sources can be outside the workspace. Check the owning project instead.
+      const retainedEntries = entries.filter(
+        ({ projectKey }) =>
+          projectKey !== undefined &&
+          !projectKeys.has(projectKey) &&
+          workspaceRoots.some((root) => isPathInsideOrEqual(root, projectKey)),
+      );
+      if (!retainedEntries.length) continue;
+
+      const bucket = grouped.get(key) ?? { uri: Uri.parse(key), entries: [] };
+      bucket.entries.push(...retainedEntries);
+      grouped.set(key, bucket);
+      hasRetainedDiagnostics = true;
+    }
+
     this.clearAll();
     this.publishGrouped(grouped);
+    return hasRetainedDiagnostics;
   }
 
-  replaceProjects(projects: readonly ProjectFindings[]): void {
-    const { grouped, projectKeys } = this.groupProjectFindings(projects);
+  replaceProjects(
+    projects: readonly ProjectFindings[],
+    linkedRoots: ReadonlyMap<string, string> = new Map(),
+  ): void {
+    const { grouped, projectKeys } = this.groupProjectFindings(projects, linkedRoots);
     for (const [key, entries] of this.findingsByFile) {
       this.mergeProjectFindings(key, entries, grouped, projectKeys);
     }
@@ -266,11 +295,14 @@ export class SpotBugsDiagnosticsManager {
       ?.find((entry) => entry.diagnostic === diagnostic);
   }
 
-  private groupProjectFindings(projects: readonly ProjectFindings[]) {
+  private groupProjectFindings(
+    projects: readonly ProjectFindings[],
+    linkedRoots: ReadonlyMap<string, string>,
+  ) {
     const grouped = new Map<string, FindingBucket>();
     const projectKeys = new Set<string>();
     for (const { projectUri, findings } of projects) {
-      const projectKey = pathComparisonKey(Uri.parse(projectUri).fsPath);
+      const projectKey = workspaceProjectKey(projectUri, linkedRoots);
       // A successful project with no findings still replaces its previous diagnostics.
       projectKeys.add(projectKey);
       for (const finding of findings) {

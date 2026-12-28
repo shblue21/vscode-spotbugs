@@ -5,10 +5,12 @@ import { buildResolutionIssueNotices, dedupeNotices } from './analysisNotices';
 import { projectFailureStatus, type ProjectResult } from '../services/projectResult';
 import type { ProjectAnalysisWarning } from '../services/analysisService';
 
+export type RetainedDiagnostics = 'project' | 'standalone';
+
 interface WorkspaceNoticeOptions {
   resolutionIssues?: AnalysisResolutionIssue[];
   projectWarnings?: ProjectAnalysisWarning[];
-  hasRetainedStandaloneDiagnostics?: boolean;
+  retainedDiagnostics?: RetainedDiagnostics;
 }
 
 export function buildWorkspaceCompletionNotices(
@@ -16,11 +18,7 @@ export function buildWorkspaceCompletionNotices(
   findingCount: number,
   options: WorkspaceNoticeOptions = {},
 ): AnalysisNotice[] {
-  const {
-    resolutionIssues = [],
-    projectWarnings = [],
-    hasRetainedStandaloneDiagnostics = false,
-  } = options;
+  const { resolutionIssues = [], projectWarnings = [], retainedDiagnostics } = options;
   const skippedCount = projectResults.filter(
     (result) => projectFailureStatus(result) === 'skipped',
   ).length;
@@ -32,12 +30,7 @@ export function buildWorkspaceCompletionNotices(
     (projectResults.length > 0 && skippedCount === projectResults.length) ||
     (failedCount > 0 && succeededCount === 0);
   const projectWarningSentence = buildProjectWarningSentence(projectWarnings);
-  const retainedDiagnosticsSentence = hasRetainedStandaloneDiagnostics
-    ? ' ' +
-      l10n.t(
-        'Earlier diagnostics remain in Problems. Reanalyze the original files, folders, or artifacts to refresh them.',
-      )
-    : '';
+  const retainedDiagnosticsSentence = buildRetainedDiagnosticsSentence(retainedDiagnostics);
   const hasIncompleteAnalysis = projectResults.some((result) => result.analysisIncomplete);
   const notices: AnalysisNotice[] = [];
 
@@ -101,7 +94,7 @@ export function buildWorkspaceCompletionNotices(
         (findingCount === 0
           ? hasIncompleteAnalysis
             ? l10n.t('SpotBugs: Workspace analysis completed - No findings reported.')
-            : skippedCount > 0
+            : skippedCount > 0 || retainedDiagnostics === 'project'
               ? l10n.t(
                   'SpotBugs: Workspace analysis completed - No issues found in analyzed projects.',
                 )
@@ -129,4 +122,21 @@ function buildProjectWarningSentence(projectWarnings: ProjectAnalysisWarning[]):
     ' ' +
     l10n.t('Projects with warnings: {0}. See the SpotBugs output for details.', uniqueProjectCount)
   );
+}
+
+function buildRetainedDiagnosticsSentence(retained?: RetainedDiagnostics): string {
+  if (retained === 'project') {
+    return (
+      ' ' + l10n.t('Problems still shows earlier diagnostics for projects that were not analyzed.')
+    );
+  }
+  if (retained === 'standalone') {
+    return (
+      ' ' +
+      l10n.t(
+        'Earlier diagnostics remain in Problems. Reanalyze the original files, folders, or artifacts to refresh them.',
+      )
+    );
+  }
+  return '';
 }

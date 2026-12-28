@@ -17,10 +17,11 @@ import type {
 import { canAnalyzeProjectAfterBuild, type buildJavaAuto } from '../services/workspaceBuildService';
 import { projectFailureStatus, type ProjectResult } from '../services/projectResult';
 import type { WorkspaceProjectDiscoveryResult } from '../workspace/projectDiscovery';
+import { workspaceProjectKey } from '../workspace/workspaceRoots';
 import type { AnalysisRunLease } from './analysisRunCoordinator';
 import { JavaCompileWorkspaceStatus } from '../constants/commands';
 import { buildAnalysisNotices } from './analysisNotices';
-import { buildWorkspaceCompletionNotices } from './workspaceSummary';
+import { buildWorkspaceCompletionNotices, type RetainedDiagnostics } from './workspaceSummary';
 
 const ERROR_ANALYSIS_CANCELLED = 'ANALYSIS_CANCELLED';
 
@@ -60,8 +61,12 @@ interface AnalysisSessionDiagnostics {
     token?: CancellationToken,
   ): Promise<FolderDiagnosticScope>;
   replaceForScope(scope: DiagnosticUpdateScope, findings: Finding[]): void;
-  replaceAll(projects: ProjectResult[]): void;
-  replaceProjects(projects: ProjectResult[]): void;
+  replaceAll(
+    projects: ProjectResult[],
+    workspaceFolders: readonly Uri[],
+    linkedRoots: ReadonlyMap<string, string>,
+  ): boolean;
+  replaceProjects(projects: ProjectResult[], linkedRoots: ReadonlyMap<string, string>): void;
   hasStandaloneDiagnosticsForEditedFiles(): boolean;
 }
 
@@ -190,6 +195,7 @@ async function runWorkspaceBody(args: RunWorkspaceAnalysisSessionArgs): Promise<
   let resolutionIssues: AnalysisResolutionIssue[] = [];
   let projectWarnings: ProjectAnalysisWarning[] = [];
   let workspaceFolderUris: readonly Uri[] = [];
+  let linkedRoots: ReadonlyMap<string, string> = new Map();
   let cancelled = false;
 
   await args.runWithProgress(async (progress, token) => {
@@ -237,6 +243,7 @@ async function runWorkspaceBody(args: RunWorkspaceAnalysisSessionArgs): Promise<
       cancelled = true;
       return;
     }
+    linkedRoots = discovery.linkedRoots;
     args.tree.showWorkspaceProgress(discovery.projectUris);
 
     const res = await dependencies.analyzeWorkspaceFromProjectsDetailed(
@@ -281,22 +288,33 @@ async function runWorkspaceBody(args: RunWorkspaceAnalysisSessionArgs): Promise<
   }
 
   args.tree.showWorkspaceResults(projectResults, workspaceFolderUris);
-  // One incomplete run protects all previous diagnostics for the same project URI.
-  const incompleteProjectUris = new Set(
+  // One incomplete run protects all previous diagnostics for the same project.
+  const incompleteProjectKeys = new Set(
     projectResults
       .filter((result) => result.analysisIncomplete)
-      .map(({ projectUri }) => projectUri),
+      .map(({ projectUri }) => workspaceProjectKey(projectUri, linkedRoots)),
   );
-  const completeProjects = projectResults.filter(
-    (result) => !projectFailureStatus(result) && !incompleteProjectUris.has(result.projectUri),
-  );
-  let hasRetainedStandaloneDiagnostics = false;
+  const completeProjects = projectResults.filter((result) => {
+    if (projectFailureStatus(result)) return false;
+    if (!incompleteProjectKeys.size) return true;
+
+    const key = workspaceProjectKey(result.projectUri, linkedRoots);
+    return !incompleteProjectKeys.has(key);
+  });
+  let retainedDiagnostics: RetainedDiagnostics | undefined;
   if (completeProjects.length > 0) {
     if (completeProjects.length === projectResults.length) {
-      args.diagnostics.replaceAll(projectResults);
+      const retained = args.diagnostics.replaceAll(
+        projectResults,
+        dependencies.getWorkspaceFolderUris(),
+        linkedRoots,
+      );
+      if (retained) retainedDiagnostics = 'project';
     } else {
-      args.diagnostics.replaceProjects(completeProjects);
-      hasRetainedStandaloneDiagnostics = args.diagnostics.hasStandaloneDiagnosticsForEditedFiles();
+      args.diagnostics.replaceProjects(completeProjects, linkedRoots);
+      if (args.diagnostics.hasStandaloneDiagnosticsForEditedFiles()) {
+        retainedDiagnostics = 'standalone';
+      }
     }
   }
 
@@ -305,7 +323,11 @@ async function runWorkspaceBody(args: RunWorkspaceAnalysisSessionArgs): Promise<
     buildWorkspaceCompletionNotices(
       projectResults,
       projectResults.reduce((total, project) => total + project.findings.length, 0),
-      { resolutionIssues, projectWarnings, hasRetainedStandaloneDiagnostics },
+      {
+        resolutionIssues,
+        projectWarnings,
+        retainedDiagnostics,
+      },
     ),
   );
 }

@@ -6,11 +6,13 @@ import type { AnalysisResolutionIssue } from '../lsp/javaLsOutcome';
 import { JavaLsClient } from '../services/javaLsClient';
 import { hasMatchingMainOutput } from './outputResolver';
 import { isPathInsideOrEqual, pathComparisonKey, samePath } from './pathIdentity';
-import { getWorkspaceFolderUris } from './workspaceRoots';
+import { getWorkspaceFolderUris, resolveRealFolder } from './workspaceRoots';
 
 export interface WorkspaceProjectDiscoveryResult {
   projectUris: string[];
   issues: AnalysisResolutionIssue[];
+  /** Maps linked workspace folder keys to their physical paths. */
+  linkedRoots: ReadonlyMap<string, string>;
 }
 
 export async function getWorkspaceProjectDiscovery(
@@ -18,19 +20,38 @@ export async function getWorkspaceProjectDiscovery(
   token?: CancellationToken,
 ): Promise<WorkspaceProjectDiscoveryResult> {
   const outcome = await JavaLsClient.getAllProjectsOutcome(token);
+  throwIfCancelled(token);
+  const roots = await Promise.all(
+    workspaceFolderUris
+      .filter((folder) => folder.scheme === 'file')
+      .map(async (folder) => ({
+        folder,
+        realRoot: await resolveRealFolder(folder),
+      })),
+  );
+  throwIfCancelled(token);
+  const linkedRoots = new Map<string, string>();
+  for (const { folder, realRoot } of roots) {
+    if (realRoot && !samePath(folder.fsPath, realRoot)) {
+      linkedRoots.set(pathComparisonKey(folder.fsPath), realRoot);
+    }
+  }
+
   const projectUris = outcome.projectUris;
 
   if (outcome.status === 'resolved' && projectUris.length > 0) {
     Logger.log(`Workspace contains ${projectUris.length} Java projects.`);
     return {
       projectUris,
+      linkedRoots,
       issues: outcome.issues,
     };
   }
 
   Logger.log('No Java projects from LS; falling back to workspace folder analysis.');
   return {
-    projectUris: await discoverFallbackProjects(workspaceFolderUris, token),
+    projectUris: await discoverFallbackProjects(workspaceFolderUris, roots, token),
+    linkedRoots,
     issues: [
       ...outcome.issues,
       {
@@ -46,17 +67,10 @@ export async function getWorkspaceProjectDiscovery(
 
 async function discoverFallbackProjects(
   folders: readonly Uri[],
+  roots: readonly { folder: Uri; realRoot: string | undefined }[],
   token?: CancellationToken,
 ): Promise<string[]> {
   const projects = folders.map((folder) => folder.toString());
-  const roots = await Promise.all(
-    folders
-      .filter((folder) => folder.scheme === 'file')
-      .map(async (folder) => ({
-        folder,
-        realRoot: await fs.promises.realpath(folder.fsPath).catch(() => undefined),
-      })),
-  );
   const seen = new Set(
     roots.map(({ folder, realRoot }) => pathComparisonKey(realRoot ?? folder.fsPath)),
   );
