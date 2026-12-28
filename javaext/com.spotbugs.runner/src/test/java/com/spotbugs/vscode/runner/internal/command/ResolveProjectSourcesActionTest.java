@@ -271,7 +271,7 @@ public class ResolveProjectSourcesActionTest {
         Path file = Files.createDirectories(src.resolve("q")).resolve("Broken.java");
         Path other = Files.createFile(src.resolve("Other.java"));
         List<String> roots = List.of(src.toUri().toString());
-        String check = "{\"path\":\"q/Broken.java\",\"method\":\"bugHere\",\"line\":5}";
+        String check = "{\"path\":\"q/Broken.java\",\"checks\":[{\"method\":\"bugHere\",\"line\":5}]}";
         String paths = "[" + check + ",\"Other.java\"]";
         String source = "package q;\nclass Broken {\n int clean()\n {\n  return 42;\n }\n";
         Files.writeString(file, "\uFEFF" + source + "}");
@@ -301,21 +301,47 @@ public class ResolveProjectSourcesActionTest {
         assertEquals(file.toString(), resolveBroken(paths, roots));
     }
 
+    @Test
+    public void rejectsTheSourceOnlyWhenEveryJarLocationConflicts() throws Exception {
+        Path src = folder.newFolder("app").toPath();
+        Path file = Files.createDirectories(src.resolve("q")).resolve("Broken.java");
+        Files.writeString(file, "package q;\nclass Broken {\n int clean() {\n  return 42;\n }\n"
+                + " int other() { return 0; }\n}");
+        List<String> roots = List.of(src.toUri().toString());
+        String first = "{\"method\":\"run\",\"line\":3}";
+        String requestTemplate = "[{\"path\":\"q/Broken.java\",\"checks\":[%s,%s]}]";
+        for (String method : List.of("run", "second")) {
+            String second = "{\"method\":\"" + method + "\",\"line\":4}";
+            String request = String.format(requestTemplate, first, second);
+            assertNull(resolveBroken(request, roots));
+        }
+        String differentBody = "{\"method\":\"second\",\"line\":6}";
+        assertNull(resolveBroken(String.format(requestTemplate, first, differentBody), roots));
+        for (String keep : List.of(first.replace("run", "clean"), first.replace(":3", ":9"))) {
+            assertEquals(file.toString(), resolveBroken(String.format(requestTemplate, first, keep), roots));
+            assertEquals(file.toString(), resolveBroken(String.format(requestTemplate, keep, first), roots));
+        }
+    }
+
     private String resolveBroken(String paths, List<String> roots) {
         JsonObject response = executeFor(List.of(), paths, false, "all", roots);
+        assertEquals(paths, 0, response.getAsJsonArray("errors").size());
         JsonObject matches = response.getAsJsonArray("results").get(0).getAsJsonObject();
-        assertTrue(paths, matches.has("q/Broken.java"));
-        return matches.get("q/Broken.java").getAsString();
+        return matches.has("q/Broken.java") ? matches.get("q/Broken.java").getAsString() : null;
     }
 
     @Test
     public void validatesMethodChecksOnlyForWorkspaceLookupsAndKeepsPathRestrictions() {
-        String paths = "[{\"path\":\"../Broken.java\",\"method\":\"run\",\"line\":5}]";
+        String paths = "[{\"path\":\"../Broken.java\",\"checks\":[{\"method\":\"run\",\"line\":5}]}]";
         JsonObject response = executeFor(List.of(), paths, false, "all");
         assertEquals(0, response.getAsJsonArray("errors").size());
         assertTrue(response.getAsJsonArray("results").get(0).getAsJsonObject().entrySet().isEmpty());
         assertEquals("INVALID_ARGUMENT", firstError(execute(paths, false)));
         assertEquals("INVALID_ARGUMENT", firstError(executeFor(List.of(), paths, false, "runtime")));
+        for (String checks : List.of("[]", "[{\"method\":\"run\",\"line\":5},{}]")) {
+            String request = "[{\"path\":\"Broken.java\",\"checks\":" + checks + "}]";
+            assertEquals("INVALID_ARGUMENT", firstError(executeFor(List.of(), request, false)));
+        }
         for (String invalid : List.of("null", "\"5\"", "0", "1.5", "true")) {
             assertEquals("INVALID_ARGUMENT", firstError(executeFor(List.of(), paths.replace(":5", ":" + invalid), false)));
         }

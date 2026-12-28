@@ -114,11 +114,11 @@ export async function requestProjectSourcePaths(
   token?: CancellationToken,
 ): Promise<ReadonlyMap<string, string>> {
   const singleProject = typeof target === 'string';
-  const checks = singleProject ? undefined : target.methodChecks;
-  const requested = checks?.size
+  const methodChecks = singleProject ? undefined : target.methodChecks;
+  const requested = methodChecks?.size
     ? sourcePaths.map((path) => {
-        const check = checks.get(path);
-        return check ? { path, ...check } : path;
+        const checks = methodChecks.get(path);
+        return checks ? { path, checks } : path;
       })
     : sourcePaths;
   const response = await executeWorkspaceCommand<unknown>(
