@@ -11,6 +11,7 @@ import org.eclipse.core.runtime.IProgressMonitor;
 import org.eclipse.core.runtime.OperationCanceledException;
 import org.eclipse.jdt.core.JavaCore;
 import org.eclipse.jdt.core.dom.AST;
+import org.eclipse.jdt.core.dom.ASTNode;
 import org.eclipse.jdt.core.dom.ASTParser;
 import org.eclipse.jdt.core.dom.CompilationUnit;
 import org.eclipse.jdt.core.dom.MethodDeclaration;
@@ -59,15 +60,19 @@ final class JarMethodCheck {
         }
         String prefix = unit.getPackage() == null ? ""
                 : unit.getPackage().getName().getFullyQualifiedName().replace('.', '/') + "/";
-        for (Object node : unit.types()) {
+        var types = unit.types();
+        for (Object node : types) {
             if (!(node instanceof TypeDeclaration)) continue;
             TypeDeclaration type = (TypeDeclaration) node;
             if (!relativePath.equals(prefix + type.getName().getIdentifier() + ".java")) continue;
 
+            // Include later top-level types, but ignore trailing comments and whitespace.
+            var lastType = (ASTNode) types.get(types.size() - 1);
+            int lastTypeEndLine = endLine(unit, lastType);
             var methods = type.getMethods();
             for (var location : locations) {
                 if (monitor != null && monitor.isCanceled()) throw new OperationCanceledException();
-                if (!location.conflictsWith(unit, methods)) return false;
+                if (!location.conflictsWith(unit, methods, lastTypeEndLine)) return false;
             }
             return true;
         }
@@ -88,6 +93,10 @@ final class JarMethodCheck {
         }
     }
 
+    private static int endLine(CompilationUnit unit, ASTNode node) {
+        return unit.getLineNumber(node.getStartPosition() + node.getLength() - 1);
+    }
+
     private static final class MethodLocation {
         private final String method;
         private final int line;
@@ -97,7 +106,7 @@ final class JarMethodCheck {
             this.line = line;
         }
 
-        private boolean conflictsWith(CompilationUnit unit, MethodDeclaration[] methods) {
+        private boolean conflictsWith(CompilationUnit unit, MethodDeclaration[] methods, int lastTypeEndLine) {
             boolean inOtherMethod = false;
             for (var declaration : methods) {
                 if (declaration.isConstructor()) continue;
@@ -106,10 +115,10 @@ final class JarMethodCheck {
                 var body = declaration.getBody();
                 if (body == null) continue;
                 int start = unit.getLineNumber(body.getStartPosition());
-                int end = unit.getLineNumber(body.getStartPosition() + body.getLength() - 1);
+                int end = endLine(unit, body);
                 if (start > 0 && start <= line && line <= end) inOtherMethod = true;
             }
-            return inOtherMethod;
+            return inOtherMethod || (lastTypeEndLine > 0 && line > lastTypeEndLine);
         }
     }
 }

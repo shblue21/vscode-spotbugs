@@ -302,6 +302,34 @@ public class ResolveProjectSourcesActionTest {
     }
 
     @Test
+    public void rejectsLocationsBeyondTheLastTypeUnlessTheMethodExists() throws Exception {
+        Path src = folder.newFolder("app").toPath();
+        Path file = Files.createDirectories(src.resolve("q")).resolve("Broken.java");
+        List<String> roots = List.of(src.toUri().toString());
+        String paths = "[{\"path\":\"q/Broken.java\",\"checks\":[{\"method\":\"run\",\"line\":5}]}]";
+        String source = "package q;\nclass Broken {\n int clean() { return 42; }\n}";
+        for (String suffix : List.of("", "\n", "\r\n", "\n\n", "\n// note", "\n/* note\n */")) {
+            Files.writeString(file, source + suffix);
+            assertNull(resolveBroken(paths, roots));
+        }
+
+        Files.writeString(file, source.replace("clean", "run"));
+        assertEquals(file.toString(), resolveBroken(paths, roots));
+
+        Files.writeString(file, "package q; class Broken { void clean() {} void run() {} }");
+        assertEquals(file.toString(), resolveBroken(paths, roots));
+
+        Files.writeString(file, "package q; class Broken {}");
+        assertNull(resolveBroken(paths, roots));
+
+        for (String helper : List.of("class Helper {}", "enum Helper { A }")) {
+            Files.writeString(file, source + "\n" + helper + "\n// note");
+            assertEquals(file.toString(), resolveBroken(paths, roots));
+            assertNull(resolveBroken(paths.replace(":5", ":6"), roots));
+        }
+    }
+
+    @Test
     public void rejectsTheSourceOnlyWhenEveryJarLocationConflicts() throws Exception {
         Path src = folder.newFolder("app").toPath();
         Path file = Files.createDirectories(src.resolve("q")).resolve("Broken.java");
@@ -317,7 +345,15 @@ public class ResolveProjectSourcesActionTest {
         }
         String differentBody = "{\"method\":\"second\",\"line\":6}";
         assertNull(resolveBroken(String.format(requestTemplate, first, differentBody), roots));
-        for (String keep : List.of(first.replace("run", "clean"), first.replace(":3", ":9"))) {
+
+        String beyondLastType = first.replace(":3", ":9");
+        assertNull(resolveBroken(String.format(requestTemplate, first, beyondLastType), roots));
+        assertNull(resolveBroken(String.format(requestTemplate, beyondLastType, beyondLastType), roots));
+
+        String matchingMethod = first.replace("run", "clean");
+        String typeDeclaration = first.replace(":3", ":2");
+        for (String keep : List.of(matchingMethod, typeDeclaration)) {
+            assertEquals(file.toString(), resolveBroken(String.format(requestTemplate, beyondLastType, keep), roots));
             assertEquals(file.toString(), resolveBroken(String.format(requestTemplate, first, keep), roots));
             assertEquals(file.toString(), resolveBroken(String.format(requestTemplate, keep, first), roots));
         }
