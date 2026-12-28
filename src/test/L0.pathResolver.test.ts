@@ -430,8 +430,17 @@ describe('pathResolver', () => {
     const { requestProjectSourcePaths } = await import('../lsp/javaLsGateway');
     const relative = 'q/Broken.java';
     const other = 'q/Other.java';
-    const check = { method: 'bugHere', line: 5 };
-    const methodChecks = new Map([[relative, check]]);
+    const checks = [
+      { method: 'bugHere', line: 5 },
+      { method: 'second', line: 9 },
+    ];
+    const single = [{ method: 'keep', line: 11 }];
+    const plain = 'q/Plain.java';
+    const paths = [relative, other, plain];
+    const methodChecks = new Map([
+      [relative, checks],
+      [other, single],
+    ]);
     const folders = ['/top', '/b'];
     vscodeMock.workspace.workspaceFolders = folders.map((name) => ({
       name,
@@ -464,20 +473,16 @@ describe('pathResolver', () => {
         project: { projectRoots: ['/top'], workspaceFolders: folders },
         methodChecks,
       };
-      return resolver.addFullPaths(
-        [relative, other].map(makeFinding),
-        lookup,
-        token as CancellationToken,
-      );
+      return resolver.addFullPaths(paths.map(makeFinding), lookup, token as CancellationToken);
     };
     const { findings } = await resolve('lib.jar');
     assert.strictEqual(findings[0].location.sourceResolution, 'unresolved');
     assert.strictEqual(findings[1].location.fullPath, '/b/' + other);
-    await resolver.addFullPaths([relative, other].map(makeFinding), {
+    await resolver.addFullPaths(paths.map(makeFinding), {
       ...bytecodeLookup('bin'),
       methodChecks,
     });
-    const checked = [{ path: relative, ...check }, other];
+    const checked = [{ path: relative, checks }, { path: other, checks: single }, plain];
     assert.deepStrictEqual(calls, [checked, checked]);
 
     for (const [name, jar, root, directory] of [
@@ -491,7 +496,7 @@ describe('pathResolver', () => {
       realRoot = root;
       output = directory;
       await resolve(jar);
-      assert.deepStrictEqual(calls, [[relative, other]], name);
+      assert.deepStrictEqual(calls, [paths], name);
     }
 
     calls.length = 0;
@@ -509,7 +514,7 @@ describe('pathResolver', () => {
     const paths = [archived, shared, loose, shared];
     const lookup = {
       ...bytecodeLookup('bin/demo'),
-      methodChecks: new Map([[archived, { method: 'run', line: 5 }]]),
+      methodChecks: new Map([[archived, [{ method: 'run', line: 5 }]]]),
       analyzedSources: {
         paths: new Set([...paths, missing]),
         unknownPackages: new Set<string>(),

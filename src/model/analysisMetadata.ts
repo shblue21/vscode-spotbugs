@@ -18,7 +18,7 @@ export interface SourceLookupMetadata {
   methodChecks?: JarMethodChecks;
 }
 
-export type JarMethodChecks = ReadonlyMap<string, MethodCheck>;
+export type JarMethodChecks = ReadonlyMap<string, readonly MethodCheck[]>;
 
 interface MethodCheck {
   method: string;
@@ -56,23 +56,23 @@ function jarMethodCheck(bug: Bug): MethodCheck | undefined {
 }
 
 function collectMethodChecks(bugs: readonly Bug[]): JarMethodChecks {
-  const checks = new Map<string, MethodCheck>();
+  const checksByPath = new Map<string, MethodCheck[]>();
   const excluded = new Set<string>();
-  // One lookup result applies to every finding on a path. A conflict must stay excluded.
+  // One ineligible finding disables checks for the entire path.
   for (const bug of bugs) {
     const path = bug.realSourcePath;
     if (!path || excluded.has(path)) continue;
+
     const check = jarMethodCheck(bug);
-    const previous = checks.get(path);
-    if (
-      !check ||
-      (previous && (previous.method !== check.method || previous.line !== check.line))
-    ) {
-      checks.delete(path);
+    if (!check) {
+      checksByPath.delete(path);
       excluded.add(path);
       continue;
     }
-    checks.set(path, check);
+
+    const checks = checksByPath.get(path);
+    if (checks) checks.push(check);
+    else checksByPath.set(path, [check]);
   }
-  return checks;
+  return checksByPath;
 }

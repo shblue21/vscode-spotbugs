@@ -421,27 +421,42 @@ describe('analysisExecution', () => {
     return { outcome, methodChecks: lookup?.methodChecks };
   }
 
-  it('sends a JAR method check only when every finding on that path agrees', async () => {
+  it('skips checks for the entire path when any finding is ineligible', async () => {
     const bug = jarBug('q.Broken', 'bugHere');
     const other = jarBug('q.Other', 'bugHere');
+    const expected = { method: 'bugHere', line: 5 };
     for (const change of [
       { jarMethodLocation: undefined },
       { jarMethodLocation: 'true' },
-      { methodName: 'other' },
       { className: 'q.Other', methodClassName: 'q.Other' },
-      { startLine: 6 },
     ]) {
-      const conflict = { ...bug, ...change };
-      const results = [conflict, other, bug, conflict, bug, other];
+      const ineligible = { ...bug, ...change };
+      const results = [bug, other, ineligible, bug, other];
       const { outcome, methodChecks } = await runWithMethodChecks(results);
-      assert.deepStrictEqual(
-        methodChecks,
-        new Map([['q/Other.java', { method: 'bugHere', line: 5 }]]),
-      );
+      assert.deepStrictEqual(methodChecks, new Map([['q/Other.java', [expected, expected]]]));
       assert.strictEqual(outcome.findings.length, results.length);
       assert.ok(outcome.findings.every((finding) => !('jarMethodLocation' in finding)));
       assert.ok(!('methodChecks' in outcome));
+
+      const ineligibleFirst = await runWithMethodChecks([ineligible, other, bug]);
+      assert.deepStrictEqual(ineligibleFirst.methodChecks, new Map([['q/Other.java', [expected]]]));
     }
+  });
+
+  it('groups JAR findings on different lines and methods by source path', async () => {
+    const bug = jarBug('q.Broken');
+    const { methodChecks } = await runWithMethodChecks([
+      bug,
+      jarBug('q.Other', 'keep'),
+      { ...bug, startLine: 6 },
+      jarBug('q.Broken', 'second'),
+    ]);
+    assert.deepStrictEqual(methodChecks?.get('q/Broken.java'), [
+      { method: 'run', line: 5 },
+      { method: 'run', line: 6 },
+      { method: 'second', line: 5 },
+    ]);
+    assert.deepStrictEqual(methodChecks?.get('q/Other.java'), [{ method: 'keep', line: 5 }]);
   });
 
   it('checks only eligible top-level JAR methods with positive line numbers on unique paths', async () => {
@@ -453,7 +468,7 @@ describe('analysisExecution', () => {
       { ...jarBug('q.InvalidLine'), startLine: 0 },
       jarBug('q.Valid'),
     ]);
-    assert.deepStrictEqual(methodChecks, new Map([['q/Valid.java', { method: 'run', line: 5 }]]));
+    assert.deepStrictEqual(methodChecks, new Map([['q/Valid.java', [{ method: 'run', line: 5 }]]]));
   });
 
   it('keeps the analysis-start sourcepath snapshot through backend execution', async () => {
