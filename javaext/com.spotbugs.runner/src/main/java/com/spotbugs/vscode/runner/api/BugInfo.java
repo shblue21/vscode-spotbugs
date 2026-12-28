@@ -45,6 +45,7 @@ public class BugInfo {
     private final LocationOrigin locationOrigin;
     // A finding's primary source line may belong to a different class than its primary class.
     private final transient String locationClassName;
+    private Boolean jarMethodLocation;
     private String fullPath;
 
     public BugInfo(BugInstance bugInstance) {
@@ -221,6 +222,20 @@ public class BugInfo {
 
     public String getLocationClassName() {
         return locationClassName;
+    }
+
+    /**
+     * Marks a location in an application JAR when its class matches the primary method owner.
+     * The reported line can fall outside the method's source range.
+     */
+    public void markJarMethodLocation() {
+        if (locationClassName == null || !locationClassName.equals(className)
+                || !locationClassName.equals(methodClassName)) return;
+        if (locationOrigin != LocationOrigin.DIRECT_SOURCE_LINE
+                && locationOrigin != LocationOrigin.PRIMARY_METHOD) return;
+        if (methodName == null || methodName.startsWith("<")) return;
+        if (startLine <= 0 || !realSourcePath.endsWith(".java")) return;
+        jarMethodLocation = true;
     }
 
     public String getFullPath() {

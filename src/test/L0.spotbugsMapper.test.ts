@@ -44,6 +44,21 @@ describe('spotbugsMapper', () => {
     assert.strictEqual(mapBugToFinding({ className: 'demo.Example' }).methodClassName, undefined);
   });
 
+  it('keeps JAR method provenance out of the displayed finding', () => {
+    const bug = {
+      className: 'q.Broken',
+      methodClassName: 'q.Broken',
+      methodName: 'bugHere',
+      realSourcePath: 'q/Broken.java',
+      startLine: 5,
+      locationOrigin: 'directSourceLine',
+    };
+    assert.deepStrictEqual(
+      mapBugToFinding({ ...bug, jarMethodLocation: true }),
+      mapBugToFinding(bug),
+    );
+  });
+
   it('drops unsupported source location origins', () => {
     const finding = mapBugToFinding({ locationOrigin: 'futureOrigin' });
 

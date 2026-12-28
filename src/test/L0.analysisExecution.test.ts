@@ -394,6 +394,68 @@ describe('analysisExecution', () => {
     });
   });
 
+  function jarBug(className: string, methodName = 'run', methodClassName = className) {
+    return {
+      type: 'NP_ALWAYS_NULL',
+      className,
+      methodClassName,
+      methodName,
+      realSourcePath: className.replaceAll('.', '/') + '.java',
+      startLine: 5,
+      jarMethodLocation: true,
+    };
+  }
+
+  async function runWithMethodChecks(results: unknown[]) {
+    const target = makeTarget(installVscodeMock());
+    let lookup: Parameters<AnalysisExecutorDeps['addFullPaths']>[1];
+    const executor = loadAnalysisExecution().createAnalysisExecutor({
+      runSpotBugsAnalysis: async () => JSON.stringify({ results }),
+      addFullPaths: async (findings, context) => {
+        lookup = context;
+        return { findings };
+      },
+      logger: { log: () => undefined, error: () => undefined },
+    });
+    const outcome = await executor.run({ effort: 'default' }, target);
+    return { outcome, methodChecks: lookup?.methodChecks };
+  }
+
+  it('sends a JAR method check only when every finding on that path agrees', async () => {
+    const bug = jarBug('q.Broken', 'bugHere');
+    const other = jarBug('q.Other', 'bugHere');
+    for (const change of [
+      { jarMethodLocation: undefined },
+      { jarMethodLocation: 'true' },
+      { methodName: 'other' },
+      { className: 'q.Other', methodClassName: 'q.Other' },
+      { startLine: 6 },
+    ]) {
+      const conflict = { ...bug, ...change };
+      const results = [conflict, other, bug, conflict, bug, other];
+      const { outcome, methodChecks } = await runWithMethodChecks(results);
+      assert.deepStrictEqual(
+        methodChecks,
+        new Map([['q/Other.java', { method: 'bugHere', line: 5 }]]),
+      );
+      assert.strictEqual(outcome.findings.length, results.length);
+      assert.ok(outcome.findings.every((finding) => !('jarMethodLocation' in finding)));
+      assert.ok(!('methodChecks' in outcome));
+    }
+  });
+
+  it('checks only eligible top-level JAR methods with positive line numbers on unique paths', async () => {
+    const { methodChecks } = await runWithMethodChecks([
+      jarBug('q.Lambda', 'lambda$run$0'),
+      jarBug('q.Outer$Child'),
+      jarBug('q.Owner', 'run', 'q.Other'),
+      jarBug('q.Constructor', '<init>'),
+      { ...jarBug('q.InvalidLine'), startLine: 0 },
+      jarBug('q.Valid'),
+    ]);
+    assert.deepStrictEqual(methodChecks, new Map([['q/Valid.java', { method: 'run', line: 5 }]]));
+  });
+
   it('keeps the analysis-start sourcepath snapshot through backend execution', async () => {
     const { createAnalysisExecutor } = loadAnalysisExecution();
     const target = makeTarget(installVscodeMock());

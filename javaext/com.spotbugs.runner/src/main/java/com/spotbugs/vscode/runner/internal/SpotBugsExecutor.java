@@ -61,6 +61,7 @@ public class SpotBugsExecutor {
         SpotBugsAnalysisResult result;
         List<CommandWarning> warnings;
         Map<String, String> classFilesByResource;
+        boolean captureLayout = selectedPath != null && options.isIncludeAnalyzedSourcePaths();
         synchronized (SpotBugsRuntime.LOCK) {
             checkCanceled(monitor);
             SpotBugsRuntime.LoadedPlugins loadedPlugins = null;
@@ -68,11 +69,17 @@ public class SpotBugsExecutor {
                 // FindBugs2.close owns the attached Project, including exceptional exits.
                 Project project = new Project();
                 findBugs.setProject(project);
-                for (String target : input.getTargets()) project.addFile(target);
+                boolean captureReportedOrigins = false;
+                for (String target : input.getTargets()) {
+                    project.addFile(target);
+                    if (!captureLayout && !captureReportedOrigins && isJar(target)) {
+                        captureReportedOrigins = true;
+                    }
+                }
                 project.addSourceDirs(input.getSourceLookupPaths());
                 for (String path : input.getAuxClasspaths()) project.addAuxClasspathEntry(path);
-                DeferredSarifBugReporter reporter = new DeferredSarifBugReporter(project,
-                        selectedPath != null && options.isIncludeAnalyzedSourcePaths());
+                DeferredSarifBugReporter reporter = new DeferredSarifBugReporter(
+                        project, captureLayout, captureReportedOrigins);
                 reporter.setPriorityThreshold(options.getConfidenceThreshold());
                 reporter.setRankThreshold(options.getRankThreshold());
                 findBugs.setBugReporter(reporter);
@@ -96,7 +103,7 @@ public class SpotBugsExecutor {
 
         // Resolve filesystem aliases only after the engine and plugins release the runtime lock.
         AnalysisReportSummary summary = result.getReportSummary();
-        if (!classFilesByResource.isEmpty()) {
+        if (captureLayout && !classFilesByResource.isEmpty()) {
             VerifiedClassOutput output = verifiedClassOutput(
                     selectedPath, input.getTargets(), classFilesByResource, monitor);
             if (output != null) {
@@ -187,9 +194,7 @@ public class SpotBugsExecutor {
         boolean hasArchiveFindings = false;
         for (BugInfo bug : result.getBugs()) {
             checkCanceled(monitor);
-            String className = bug.getLocationClassName();
-            if (className == null) return summary;
-            String origin = classFilesByResource.get(className.replace('.', '/') + ".class");
+            String origin = locationCodebasePath(bug, classFilesByResource);
             if (origin == null) return summary;
             if (isArchive(origin)) {
                 hasArchiveFindings = true;
@@ -205,6 +210,16 @@ public class SpotBugsExecutor {
         if (looseSourcePaths.isEmpty()) return summary;
 
         return summary.withMixedOutput(depth, looseSourcePaths);
+    }
+
+    private static String locationCodebasePath(BugInfo bug, Map<String, String> classFilesByResource) {
+        if (classFilesByResource.isEmpty()) return null;
+        String className = bug.getLocationClassName();
+        return className == null ? null : classFilesByResource.get(className.replace('.', '/') + ".class");
+    }
+
+    private static boolean isJar(String path) {
+        return path.toLowerCase(Locale.ROOT).endsWith(".jar");
     }
 
     private static boolean isArchive(String path) {
@@ -242,7 +257,7 @@ public class SpotBugsExecutor {
         }
         var collection = (SortedBugCollection) defaultBugReporter.getBugCollection();
         Collection<BugInstance> instances = collection.getCollection();
-        List<BugInfo> bugs = collectBugs(instances);
+        List<BugInfo> bugs = collectBugs(instances, defaultBugReporter.getClassFilesByResource(), monitor);
         boolean includeSourcePaths = options.isIncludeAnalyzedSourcePaths() && !bugs.isEmpty();
         AnalysisReportSummary reportSummary = collectReportSummary(collection.getProjectStats(),
                 options.isIncludeAnalyzedClassNames(), includeSourcePaths, monitor);
@@ -339,10 +354,15 @@ public class SpotBugsExecutor {
         }
     }
 
-    private static List<BugInfo> collectBugs(Collection<BugInstance> instances) {
+    private static List<BugInfo> collectBugs(Collection<BugInstance> instances,
+            Map<String, String> classFilesByResource, IProgressMonitor monitor) {
         List<BugInfo> bugList = new ArrayList<>(instances.size());
         for (BugInstance bug : instances) {
-            bugList.add(new BugInfo(bug));
+            checkCanceled(monitor);
+            BugInfo info = new BugInfo(bug);
+            String origin = locationCodebasePath(info, classFilesByResource);
+            if (origin != null && isJar(origin)) info.markJarMethodLocation();
+            bugList.add(info);
         }
         return bugList;
     }

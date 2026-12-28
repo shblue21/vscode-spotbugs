@@ -6,16 +6,17 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
+import java.util.concurrent.CancellationException;
 
 import org.eclipse.core.resources.IFile;
 import org.eclipse.core.resources.IProject;
 import org.eclipse.core.resources.IWorkspaceRoot;
 import org.eclipse.core.runtime.IPath;
+import org.eclipse.core.runtime.OperationCanceledException;
 import org.eclipse.jdt.core.IClasspathEntry;
 import org.eclipse.jdt.core.IJavaProject;
 import org.eclipse.jdt.ls.core.internal.ProjectUtils;
@@ -45,10 +46,10 @@ public final class ResolveProjectSourcesAction extends AbstractCommandAction {
         Set<String> uris = workspaceLookup
                 ? parseProjectUris((List<?>) target)
                 : Set.of(context.requireStringArg(0, "projectUri"));
-        Set<String> paths = parsePaths(context.requireStringArg(1, "sourcePaths"));
         boolean runtimeOnly = isRuntimeOnly(context);
 
         boolean allowFallback = workspaceLookup && !runtimeOnly;
+        Map<String, JarMethodCheck> paths = parsePaths(context.requireStringArg(1, "sourcePaths"), allowFallback);
         List<Path> fallbackRoots = parseFallbackRoots(context, 3, allowFallback);
         Set<Path> preferredRoots = Set.of();
         if (context.hasArg(4)) {
@@ -63,10 +64,20 @@ public final class ResolveProjectSourcesAction extends AbstractCommandAction {
         // Workspace lookups may include unmanaged folders even when test sources are allowed.
         boolean allowLinkedFolder = workspaceLookup || runtimeOnly;
         List<ProjectSources> projects = loadProjectSources(uris, allowLinkedFolder, !fallbackRoots.isEmpty(), context);
-        for (String path : paths) {
+        for (var request : paths.entrySet()) {
             context.checkCanceled(cancellationErrorCode());
+            String path = request.getKey();
             Path match = findUniqueSource(projects, path, runtimeOnly, context, fallbackRoots, preferredRoots);
-            if (match != null) resolved.put(path, match.toString());
+            if (match == null) continue;
+
+            // A declaration can veto a unique match, never select a different candidate.
+            JarMethodCheck check = request.getValue();
+            try {
+                if (check != null && check.conflictsWith(match, path, context.monitor())) continue;
+            } catch (OperationCanceledException | CancellationException cancelled) {
+                throw new CommandActionException(cancellationErrorCode(), "Analysis cancelled");
+            }
+            resolved.put(path, match.toString());
         }
         return CommandResponse.success(List.of(resolved), null);
     }
@@ -223,18 +234,28 @@ public final class ResolveProjectSourcesAction extends AbstractCommandAction {
         return false;
     }
 
-    private static Set<String> parsePaths(String json) throws CommandActionException {
-        Set<String> paths = new LinkedHashSet<>();
+    private static Map<String, JarMethodCheck> parsePaths(String json, boolean allowChecks)
+            throws CommandActionException {
+        Map<String, JarMethodCheck> paths = new LinkedHashMap<>();
         try {
             for (JsonElement item : JsonParser.parseString(json).getAsJsonArray()) {
-                if (!item.isJsonPrimitive() || !item.getAsJsonPrimitive().isString()) {
+                JsonElement pathValue = item;
+                JarMethodCheck check = null;
+                if (allowChecks && item.isJsonObject()) {
+                    var request = item.getAsJsonObject();
+                    check = JarMethodCheck.parse(request);
+                    pathValue = request.get("path");
+                }
+                if (pathValue == null || !pathValue.isJsonPrimitive()
+                        || !pathValue.getAsJsonPrimitive().isString()) {
                     throw new IllegalArgumentException();
                 }
-                String path = SourcePathPolicy.relativeSourcePath(item.getAsString());
-                if (path != null) paths.add(path);
+                String path = SourcePathPolicy.relativeSourcePath(pathValue.getAsString());
+                // A repeated path must not let one check suppress another finding.
+                if (path != null) paths.put(path, paths.containsKey(path) ? null : check);
             }
         } catch (RuntimeException error) {
-            throw new CommandActionException("INVALID_ARGUMENT", "Expected an array of source paths");
+            throw new CommandActionException("INVALID_ARGUMENT", "Invalid source path request");
         }
         return paths;
     }
