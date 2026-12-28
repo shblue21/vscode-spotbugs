@@ -33,7 +33,7 @@ describe('source lookup policy', () => {
     );
   });
 
-  it('only supplies diagnostic ownership for source selections', () => {
+  it('only supplies diagnostic ownership for unregistered source folders', () => {
     const source = folder('module/src/main/java');
     const output = folder('module/target/classes');
     const plan = planFolderLookup(source, { kind: 'source', outputPath: output.fsPath });
@@ -46,6 +46,144 @@ describe('source lookup policy', () => {
     const bytecode = planFolderLookup(output, { kind: 'bytecode', workspaceFolder });
     assert.strictEqual(bytecode.sourceFolder, undefined);
     assert.strictEqual(bytecode.includeAnalyzedSourcePaths, true);
+  });
+
+  it('checks project sources for conflicts only when a custom folder has a known owner', () => {
+    const selected = folder('module/side/src/main/java');
+    const outputPath = folder('module/bin/main').fsPath;
+    const selection = { kind: 'source' as const, outputPath };
+    const local = { root: selected.fsPath, canLink: true };
+    const standalone = planFolderLookup(selected, selection);
+    assert.deepStrictEqual(standalone.sourceFolder?.roots, [local]);
+
+    const plan = planFolderLookup(selected, { ...selection, managed: true });
+    assert.strictEqual(plan.sourceFolder, undefined);
+    const policy = plan.projectLookup;
+    assert.ok(typeof policy === 'object' && 'fallback' in policy);
+    const lookup = policy.fallback;
+    assert.ok(typeof lookup === 'object' && 'folder' in lookup);
+    assert.deepStrictEqual(
+      lookup.roots.filter((root) => root.canLink),
+      [local],
+    );
+    assert.ok(lookup.roots.some(({ root }) => root === folder('module/src/main/java').fsPath));
+    assert.ok(!lookup.roots.some(({ root }) => root === folder('module/src/test/java').fsPath));
+  });
+
+  it('limits links to the selected owner and checks peers sharing the analyzed output', () => {
+    const main = folder('module/src/main/java').fsPath;
+    const nested = folder('module/src/main/java/nested').fsPath;
+    const custom = folder('module/custom/java').fsPath;
+    const output = folder('module/bin/main').fsPath;
+    const selection = {
+      kind: 'source' as const,
+      managed: true,
+      outputPath: output,
+      folderSources: [
+        { root: main, output },
+        { root: custom, output },
+        { root: nested, output: folder('module/other').fsPath },
+      ],
+    };
+    const selected = folder('module/src/main/java/q');
+    assert.deepStrictEqual(planFolderLookup(selected, selection).projectLookup, {
+      fallback: {
+        folder: selected,
+        managed: true,
+        roots: [
+          { root: main, canLink: true },
+          { root: custom, canLink: false },
+        ],
+      },
+    });
+    for (const name of ['module/src/main/java/nested/q', 'module/side/src/main/java/q']) {
+      assert.deepStrictEqual(planFolderLookup(folder(name), selection).projectLookup, {
+        fallback: 'unavailable',
+      });
+    }
+
+    const external = planFolderLookup(selected, {
+      ...selection,
+      outputPath: folder('module/target/classes').fsPath,
+    }).projectLookup;
+    assert.ok(typeof external === 'object' && 'fallback' in external);
+    const lookup = external.fallback;
+    assert.ok(typeof lookup === 'object' && 'folder' in lookup);
+    assert.deepStrictEqual(
+      lookup.roots.filter((root) => root.canLink),
+      [{ root: main, canLink: true }],
+    );
+    assert.ok(lookup.roots.some((root) => root.root === custom && !root.canLink));
+  });
+
+  it('separates main and test peers only when the external build splits their outputs', () => {
+    const main = folder('module/src/main/java');
+    const test = folder('module/src/test/java');
+    const custom = [folder('module/side/src/test/java'), folder('module/src/test/fixtures')];
+    const output = folder('module/ide-classes').fsPath;
+    const folderSources = [main, test, ...custom].map(({ fsPath }) => ({ root: fsPath, output }));
+
+    for (const [selected, peer, target] of [
+      [main, test, 'bin/main'],
+      [test, main, 'bin/test'],
+      [main, test, 'bin'],
+    ] as const) {
+      const policy = planFolderLookup(selected, {
+        kind: 'source',
+        managed: true,
+        outputPath: folder('module/' + target).fsPath,
+        folderSources,
+      }).projectLookup;
+      assert.ok(typeof policy === 'object' && 'fallback' in policy);
+      const { fallback } = policy;
+      assert.ok(typeof fallback === 'object' && 'folder' in fallback);
+      assert.deepStrictEqual(
+        fallback.roots.filter(({ canLink }) => canLink),
+        [{ root: selected.fsPath, canLink: true }],
+      );
+      assert.strictEqual(
+        fallback.roots.some(({ root }) => root === peer.fsPath),
+        target === 'bin',
+        target,
+      );
+      for (const { fsPath } of custom) {
+        assert.ok(
+          fallback.roots.some(({ root }) => root === fsPath),
+          fsPath,
+        );
+      }
+    }
+  });
+
+  it('distinguishes an empty selection from missing metadata and a source-less project', () => {
+    const source = folder('module/src/main/java/q');
+    const custom = folder('module/custom/java/q');
+    const selection = {
+      kind: 'source' as const,
+      managed: true,
+      outputPath: folder('module/bin/main').fsPath,
+    };
+    const unavailable = { fallback: 'unavailable' };
+    assert.deepStrictEqual(
+      planFolderLookup(source, { ...selection, sourceSelection: 'empty' }).projectLookup,
+      unavailable,
+    );
+    assert.deepStrictEqual(
+      planFolderLookup(custom, { ...selection, metadataStatus: 'mismatch' }).projectLookup,
+      unavailable,
+    );
+    assert.deepStrictEqual(
+      planFolderLookup(custom, { ...selection, metadataStatus: 'failed' }).projectLookup,
+      { fallback: 'metadata-failed' },
+    );
+    assert.deepStrictEqual(
+      planFolderLookup(source, { ...selection, metadataStatus: 'failed' }).projectLookup,
+      planFolderLookup(source, selection).projectLookup,
+    );
+    assert.notDeepStrictEqual(
+      planFolderLookup(custom, { ...selection, sourceSelection: 'source-less' }).projectLookup,
+      unavailable,
+    );
   });
 
   it('requests output depth below the workspace root, including direct children', () => {

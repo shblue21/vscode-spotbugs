@@ -47,7 +47,12 @@ import {
   type ResourceLookupPlan,
 } from './sourceLookupPolicy';
 import { getWorkspaceFolderUris } from './workspaceRoots';
-import type { MappedSourceRoot, ProjectSourceInfo, SourceSelection } from './classpathTypes';
+import type {
+  FolderSources,
+  MappedSourceRoot,
+  ProjectSourceInfo,
+  SourceSelection,
+} from './classpathTypes';
 
 interface AnalysisTarget {
   unit: AnalysisExecutionUnit;
@@ -116,6 +121,7 @@ export function createTargetResolver(overrides: Partial<TargetResolverDeps> = {}
 
   type ClasspathInfo = {
     projectRootPath?: string;
+    folderSources?: FolderSources;
     hasVerifiedProjectLink?: boolean;
     sourceSelection: SourceSelection;
     projectSourceInfo?: ProjectSourceInfo;
@@ -187,6 +193,7 @@ export function createTargetResolver(overrides: Partial<TargetResolverDeps> = {}
     project: Uri,
     options: {
       projectAnalysis?: boolean;
+      includeFolderSources?: boolean;
       logSuccess?: boolean;
       logEmpty?: boolean;
       logFailure?: boolean;
@@ -199,6 +206,7 @@ export function createTargetResolver(overrides: Partial<TargetResolverDeps> = {}
     try {
       const outcome = await deps.getClasspathsOutcome(project, {
         projectAnalysis: options.projectAnalysis,
+        includeFolderSources: options.includeFolderSources,
         logFailures: options.logFailure,
         expectedProjectRoot: options.expectedProjectRoot,
         scope: options.scope,
@@ -211,7 +219,11 @@ export function createTargetResolver(overrides: Partial<TargetResolverDeps> = {}
             'No runtime classpaths returned from Java Language Server; target resolution will use output folder fallbacks, and aux analysis will use only spotbugs.analysis.extraAuxClasspaths.',
           );
         }
-        return { sourceSelection: 'unknown', issues: outcome.issues };
+        return {
+          sourceSelection: 'unknown',
+          issues: outcome.issues,
+          folderSources: outcome.folderSources,
+        };
       }
 
       const cp = outcome.classpath;
@@ -228,6 +240,7 @@ export function createTargetResolver(overrides: Partial<TargetResolverDeps> = {}
       }
       return {
         projectRootPath: Uri.parse(cp.projectRoot).fsPath,
+        folderSources: outcome.folderSources,
         hasVerifiedProjectLink: cp.hasVerifiedProjectLink,
         sourceSelection: cp.sourceSelection,
         projectSourceInfo: cp.projectSourceInfo,
@@ -452,7 +465,17 @@ export function createTargetResolver(overrides: Partial<TargetResolverDeps> = {}
       }
     }
 
-    const classpathInfo = metadataUri
+    const isBytecode = kind === 'artifact' || deps.isBytecodeTarget(targetPath);
+    // Only a source folder can use linked registrations. Other layouts need JDT paths first.
+    const markedSourceFolder =
+      owningProjectRoot &&
+      isDirectoryTarget &&
+      !isBytecode &&
+      matchJavaSourceDirectory(`/${relativePath(owningProjectRoot, targetPath)}`)
+        ? await deps.containsJavaSources(targetPath, token)
+        : undefined;
+
+    const classpathInfo: ClasspathInfo = metadataUri
       ? await readClasspaths(metadataUri, {
           logSuccess: true,
           logEmpty: true,
@@ -462,6 +485,7 @@ export function createTargetResolver(overrides: Partial<TargetResolverDeps> = {}
           ...(owningProjectRoot
             ? {
                 expectedProjectRoot: metadataUri,
+                includeFolderSources: markedSourceFolder === true,
               }
             : {}),
         })
@@ -492,11 +516,11 @@ export function createTargetResolver(overrides: Partial<TargetResolverDeps> = {}
     let resolvedOutputPath: string | undefined;
     let targetRootCandidates = targetResolutionRoots ?? [];
     let inputKind: AnalysisInputKind = kind ?? 'source';
-    const isBytecode = kind === 'artifact' || deps.isBytecodeTarget(targetPath);
     const isJavaSourceDirectoryTarget =
       !isBytecode &&
       isDirectoryTarget &&
-      (await isJavaSourceDirectoryPath(targetPath, sourcepaths, deps.containsJavaSources));
+      (markedSourceFolder ??
+        (await isJavaSourceDirectoryPath(targetPath, sourcepaths, deps.containsJavaSources)));
     // Java can match secondary classes that filename-based preflight would miss.
     const useDeclaredOutputs =
       isJavaSourceDirectoryTarget &&
@@ -575,13 +599,20 @@ export function createTargetResolver(overrides: Partial<TargetResolverDeps> = {}
         resolutionIssues.push(createOutputFallbackIssue());
       }
 
-      if (
-        isJavaSourceDirectoryTarget &&
-        !owningProjectRoot &&
-        !sourcepaths?.length &&
-        resolvedOutputPath
-      ) {
-        folderLookup = planFolderLookup(uri, { kind: 'source', outputPath: resolvedOutputPath });
+      if (isJavaSourceDirectoryTarget && !sourcepaths?.length && resolvedOutputPath) {
+        const metadataMismatch = issues.some(
+          (issue) => issue.code === 'JAVA_PROJECT_METADATA_MISMATCH',
+        );
+        const metadataFailed =
+          !sourcepaths || issues.some((issue) => issue.code === 'JAVA_LS_PROJECT_SETTINGS_FAILED');
+        folderLookup = planFolderLookup(uri, {
+          kind: 'source',
+          outputPath: resolvedOutputPath,
+          managed: !!owningProjectRoot,
+          sourceSelection: classpathInfo.sourceSelection,
+          folderSources: classpathInfo.folderSources,
+          metadataStatus: metadataMismatch ? 'mismatch' : metadataFailed ? 'failed' : undefined,
+        });
       } else if (isBytecodeDirectory && !owningProjectRoot && projectRoots !== undefined) {
         folderLookup = planFolderLookup(uri, {
           kind: 'bytecode',
@@ -1094,8 +1125,11 @@ function isJavaSourceFile(targetPath: string): boolean {
   return path.extname(targetPath).toLowerCase() === '.java';
 }
 
-async function containsJavaSources(targetPath: string): Promise<boolean> {
-  return containsMatchingFile(targetPath, isJavaSourceFile);
+async function containsJavaSources(
+  targetPath: string,
+  token?: CancellationToken,
+): Promise<boolean> {
+  return containsMatchingFile(targetPath, isJavaSourceFile, token);
 }
 
 async function isJavaSourceDirectoryPath(

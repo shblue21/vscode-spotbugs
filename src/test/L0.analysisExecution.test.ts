@@ -364,7 +364,7 @@ describe('analysisExecution', () => {
       },
       addFullPaths: async (findings, context) => {
         lookup = context;
-        return { findings, bytecodeSourceLookupFailed: true };
+        return { findings, folderSourceLookupFailed: true };
       },
     });
 
@@ -379,7 +379,7 @@ describe('analysisExecution', () => {
     });
     assert.strictEqual('analyzedSources' in target.sourceLookup, false);
     assert.strictEqual('analyzedSources' in outcome, false);
-    assert.strictEqual(outcome.bytecodeSourceLookupFailed, true);
+    assert.strictEqual(outcome.folderSourceLookupFailed, true);
     assert.deepStrictEqual(
       outcome.findings.map((finding) => finding.location.realSourcePath),
       ['demo/extra/Shift.java'],

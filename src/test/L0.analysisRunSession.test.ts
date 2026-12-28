@@ -344,7 +344,7 @@ describe('analysisRunSession file analysis', () => {
     }
   });
 
-  it('preserves diagnostics on bytecode source lookup failure but refreshes on a valid miss', async () => {
+  it('preserves diagnostics on folder source lookup failure but refreshes on a valid miss', async () => {
     const uri = mock.Uri.file('/workspace/bin') as unknown as Uri;
     const finding = createFinding();
     finding.location = { realSourcePath: 'Foo.java', sourceResolution: 'unresolved' };
@@ -354,7 +354,7 @@ describe('analysisRunSession file analysis', () => {
       const diagnosticScope = { kind, uri };
       const selection = { kind: 'source' as const, resource: uri };
       const result: AnalysisExecutionResult = {
-        outcome: { findings: [finding], bytecodeSourceLookupFailed: true },
+        outcome: { findings: [finding], folderSourceLookupFailed: true },
         reportRuns: [{ projectUri: uri.toString(), findings: [finding] }],
         context: { resolutionIssues: [], diagnosticScope },
       };

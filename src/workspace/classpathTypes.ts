@@ -5,6 +5,9 @@ export type ProjectRef = string | Uri | undefined;
 
 export type SourceSelection = 'unknown' | 'source-less' | 'empty' | 'selected';
 
+/** JDT registrations for source lookup only, independent of the analysis inputs. */
+export type FolderSources = readonly { root: string; output?: string }[];
+
 export interface MappedSourceRoot {
   path: string;
   output: string;

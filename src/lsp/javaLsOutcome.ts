@@ -1,4 +1,4 @@
-import type { ClasspathResult } from '../workspace/classpathTypes';
+import type { ClasspathResult, FolderSources } from '../workspace/classpathTypes';
 
 type AnalysisResolutionIssueCode =
   | 'JAVA_LS_REQUEST_FAILED'
@@ -19,16 +19,10 @@ export interface AnalysisResolutionIssue {
   cause?: string;
 }
 
-export type ClasspathLookupOutcome =
-  | {
-      status: 'resolved';
-      classpath: ClasspathResult;
-      issues: AnalysisResolutionIssue[];
-    }
-  | {
-      status: 'unavailable';
-      issues: AnalysisResolutionIssue[];
-    };
+export type ClasspathLookupOutcome = {
+  issues: AnalysisResolutionIssue[];
+  folderSources?: FolderSources;
+} & ({ status: 'resolved'; classpath: ClasspathResult } | { status: 'unavailable' });
 
 export type JavaProjectsOutcome =
   | {

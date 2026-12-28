@@ -6,6 +6,7 @@ import type {
   SourceFolderLookup,
   SourceLookupContext,
 } from '../model/analysisExecutionUnit';
+import type { FolderSources, SourceSelection } from './classpathTypes';
 import {
   classifyJavaOutputPath,
   classifyJavaSourcePath,
@@ -16,7 +17,13 @@ import {
   SOURCE_DIRECTORY_MARKERS,
   type JavaSourceSet,
 } from './javaSourcePaths';
-import { isPathInsideOrEqual, relativePath, samePath } from './pathIdentity';
+import {
+  findContainingRoot,
+  isPathInsideOrEqual,
+  relativePath,
+  samePath,
+  uniquePaths,
+} from './pathIdentity';
 
 // For source selections, the project root participates in ambiguity checks only.
 export const SOURCE_LOOKUP_ROOTS = [...SOURCE_DIRECTORY_MARKERS, '/java', ''];
@@ -40,16 +47,28 @@ export interface ResourceLookupPlan {
   includeAnalyzedSourcePaths?: boolean;
 }
 
+interface SourceFolderSelection {
+  kind: 'source';
+  outputPath: string;
+  managed?: boolean;
+  sourceSelection?: SourceSelection;
+  folderSources?: FolderSources;
+  metadataStatus?: 'failed' | 'mismatch';
+}
+
+type SourceFolderFallback = SourceFolderLookup | 'unavailable' | 'metadata-failed';
+
 export function planFolderLookup(
   folder: Uri,
-  selection: { kind: 'source'; outputPath: string } | { kind: 'bytecode'; workspaceFolder?: Uri },
+  selection: SourceFolderSelection | { kind: 'bytecode'; workspaceFolder?: Uri },
 ): ResourceLookupPlan {
   if (selection.kind === 'source') {
-    const fallback = createSourceFolderLookup(folder, selection.outputPath);
-    return {
-      projectLookup: { fallback },
-      sourceFolder: fallback === 'unavailable' ? undefined : fallback,
-    };
+    const fallback = createSourceFolderLookup(folder, selection);
+    if (typeof fallback === 'string') return { projectLookup: { fallback } };
+    if (selection.managed) {
+      return { projectLookup: { fallback: { ...fallback, managed: true } } };
+    }
+    return { projectLookup: { fallback }, sourceFolder: fallback };
   }
 
   const { workspaceFolder } = selection;
@@ -140,7 +159,47 @@ export function externalOutputPeers(
     .map(({ root }) => ({ root, canLink: false }));
 }
 
-function createSourceFolderLookup(folder: Uri, output: string): SourceFolderLookup | 'unavailable' {
+function createSourceFolderLookup(
+  folder: Uri,
+  selection: SourceFolderSelection,
+): SourceFolderFallback {
+  const { managed, folderSources, outputPath, sourceSelection } = selection;
+  if (managed && sourceSelection === 'empty') return 'unavailable';
+  if (!managed || !folderSources) return inferSourceFolderLookup(folder, selection);
+
+  const owner = findContainingRoot(
+    folder.fsPath,
+    folderSources.map(({ root }) => root),
+  );
+  const inSelection = ({ root }: FolderSources[number]) =>
+    owner ? samePath(owner, root) : isPathInsideOrEqual(folder.fsPath, root);
+  const selected = folderSources.filter(inSelection);
+  if (!selected.length) return 'unavailable';
+
+  // Check every source sharing the actual output, but only link the selected roots.
+  const owners = folderSources.filter(({ output }) => output && samePath(output, outputPath));
+  if (owners.length) {
+    if (!owners.some(inSelection)) return 'unavailable';
+    return {
+      folder,
+      roots: owners.map((source) => ({ root: source.root, canLink: inSelection(source) })),
+    };
+  }
+
+  // External builds can split a shared JDT output into separate main and test outputs.
+  const peers = folderSources.filter((source) => {
+    const { output } = source;
+    if (!output || inSelection(source)) return false;
+    return selected.some((other) => other.output && samePath(output, other.output));
+  });
+  return inferSourceFolderLookup(folder, selection, peers);
+}
+
+function inferSourceFolderLookup(
+  folder: Uri,
+  { outputPath: output, managed, metadataStatus, folderSources }: SourceFolderSelection,
+  peers: FolderSources = [],
+): SourceFolderFallback {
   // Classify paths relative to the selected output's project, ignoring parent directory names.
   const projectRoot = inferProjectRootFromOutputPath(output);
   if (!projectRoot || !isPathInsideOrEqual(projectRoot, folder.fsPath)) return 'unavailable';
@@ -152,9 +211,14 @@ function createSourceFolderLookup(folder: Uri, output: string): SourceFolderLook
   // An output directory alone cannot identify the source set.
   const canNarrowBySourceSet = selectedSet !== 'unknown' && selectedSet === outputSet;
   const selectsWholeSrc = selected.root === '/src' && !selected.relative;
-  const markers = SOURCE_LOOKUP_ROOTS.includes(selected.root)
-    ? SOURCE_LOOKUP_ROOTS
-    : [selected.root];
+  let markers = SOURCE_LOOKUP_ROOTS;
+  if (!markers.includes(selected.root)) {
+    if (managed && metadataStatus && !folderSources) {
+      return metadataStatus === 'failed' ? 'metadata-failed' : 'unavailable';
+    }
+    // A nested selection may use its parent project's output. Other roots can veto a match.
+    markers = managed ? [selected.root, ...SOURCE_LOOKUP_ROOTS] : [selected.root];
+  }
   const roots = [];
   for (const marker of markers) {
     const outputCompatible = isOutputCompatible(marker, outputSet);
@@ -162,6 +226,11 @@ function createSourceFolderLookup(folder: Uri, output: string): SourceFolderLook
 
     const inSelection = marker === selected.root || (selectsWholeSrc && marker.startsWith('/src/'));
     roots.push({ root: path.join(projectRoot, marker), canLink: outputCompatible && inSelection });
+  }
+  // Keep the decisions above for standard roots. Custom JDT roots can still veto a match.
+  for (const root of uniquePaths(peers.map((source) => source.root))) {
+    if (markers.some((marker) => samePath(path.join(projectRoot, marker), root))) continue;
+    roots.push({ root, canLink: false });
   }
   return { folder, roots };
 }
