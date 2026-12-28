@@ -970,6 +970,65 @@ describe('analysisTargetResolver', () => {
     await assertLocalSource(unit.sourceLookup, folder.fsPath);
   });
 
+  it('distinguishes missing metadata from a rejected custom source folder', async () => {
+    const vscode = installVscodeMock();
+    const { createTargetResolver } = await import('../workspace/analysisTargetResolver');
+    const project = '/workspace/project';
+    const output = project + '/bin/main';
+    const folder = vscode.Uri.file(project + '/side/src/main/java/demo') as unknown as Uri;
+    const deps = createResolverDeps(vscode, {
+      isDirectoryTarget: true,
+      projectRootPaths: [project],
+      containsJavaSources: async () => true,
+      findOutputFolderFromProject: async () => output,
+    });
+    const resolved = await deps.getClasspathsOutcome();
+    const lookup = async (outcome: ClasspathLookupOutcome) => {
+      const resolver = createTargetResolver({
+        ...deps,
+        getClasspathsOutcome: async (_, options) => ({
+          ...outcome,
+          folderSources: options?.includeFolderSources ? outcome.folderSources : undefined,
+        }),
+      });
+      const { resolution } = await resolver.resolveFileAnalysisTargetDetailed(folder);
+      assert.strictEqual(resolution.status, 'ok');
+      return resolution.target.unit.sourceLookup.project;
+    };
+
+    const unavailable = { fallback: 'unavailable' };
+    assert.deepStrictEqual(
+      await lookup({ ...resolved, folderSources: [{ root: project + '/src/main/java', output }] }),
+      unavailable,
+    );
+    assert.deepStrictEqual(
+      await lookup({ ...resolved, classpath: { ...resolved.classpath, sourceSelection: 'empty' } }),
+      unavailable,
+    );
+    assert.deepStrictEqual(
+      await lookup(unavailableClasspath('JAVA_PROJECT_METADATA_MISMATCH')),
+      unavailable,
+    );
+
+    const failed = { fallback: 'metadata-failed' };
+    assert.deepStrictEqual(await lookup(unavailableClasspath('JAVA_LS_REQUEST_FAILED')), failed);
+    assert.deepStrictEqual(
+      await lookup({
+        ...resolved,
+        issues: [
+          {
+            code: 'JAVA_LS_PROJECT_SETTINGS_FAILED',
+            level: 'warn',
+            source: 'java-ls',
+            phase: 'get-classpaths',
+            message: 'Settings unavailable',
+          },
+        ],
+      }),
+      failed,
+    );
+  });
+
   it('falls back from archive-only output for Java source folder analysis', async () => {
     const vscode = installVscodeMock();
     const archiveOutput = '/workspace/project/build/classes/java/main';

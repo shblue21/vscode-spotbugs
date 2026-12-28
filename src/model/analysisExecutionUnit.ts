@@ -40,6 +40,7 @@ export type ProjectLookupPolicy =
   | {
       fallback:
         | ProjectSourceLookup
+        | 'metadata-failed'
         | (SourceFolderLookup & { managed?: true })
         | BytecodeFolderLookup;
     }

@@ -492,6 +492,7 @@ export function createPathResolver(overrides: Partial<PathResolverDeps> = {}) {
     },
     paths: readonly string[],
     token?: CancellationToken,
+    onFileError?: () => void,
   ): Promise<ReadonlyMap<string, string> | undefined> {
     if (!roots.some(({ canLink }) => canLink)) return new Map();
 
@@ -516,7 +517,13 @@ export function createPathResolver(overrides: Partial<PathResolverDeps> = {}) {
       const owner = roots.find(({ root }) => samePath(path.join(root, relative), file));
       if (!owner) continue;
 
-      const realFile = await deps.realpath(file).catch(() => undefined);
+      let realFile: string | undefined;
+      try {
+        realFile = await deps.realpath(file).catch(ignoreMissingPath);
+      } catch {
+        onFileError?.();
+        continue;
+      }
       if (!realFile) continue;
       const isLocal = isPathInsideOrEqual(realFolder, realFile);
       if (isLocal) {
@@ -575,19 +582,24 @@ export function createPathResolver(overrides: Partial<PathResolverDeps> = {}) {
 
     const paths = new Set<string>();
     const bytecode = typeof target === 'object' && 'selected' in target;
+    const skipUnknownPaths = bytecode || target === 'metadata-failed';
     for (const finding of findings) {
       if (shouldKeepFullPath(finding)) continue;
       const { realSourcePath } = finding.location;
-      if (bytecode && realSourcePath && path.basename(realSourcePath) === '<Unknown>') continue;
+      if (skipUnknownPaths && realSourcePath && path.basename(realSourcePath) === '<Unknown>')
+        continue;
       if (realSourcePath) paths.add(realSourcePath);
     }
     let resolved: ReadonlyMap<string, string> | undefined = new Map();
-    if (target !== 'unavailable' && paths.size > 0 && !token?.isCancellationRequested) {
+    let fileVerificationFailed = false;
+    if (typeof target === 'object' && paths.size > 0 && !token?.isCancellationRequested) {
       try {
         if (bytecode) {
           resolved = await resolveBytecodeSources(target, sources, [...paths], token);
         } else if ('folder' in target) {
-          resolved = await resolveFolderSources(target, [...paths], token);
+          resolved = await resolveFolderSources(target, [...paths], token, () => {
+            fileVerificationFailed = true;
+          });
         } else {
           const workspaceLookup = 'projectRoots' in target;
           resolved = await deps.requestProjectSourcePaths(
@@ -625,7 +637,11 @@ export function createPathResolver(overrides: Partial<PathResolverDeps> = {}) {
       };
     });
     const managedSource = typeof target === 'object' && 'folder' in target && target.managed;
-    return (bytecode || managedSource) && resolved === undefined
+    const failed =
+      (target === 'metadata-failed' && paths.size > 0) ||
+      ((bytecode || managedSource) && resolved === undefined) ||
+      (managedSource && fileVerificationFailed);
+    return failed && !token?.isCancellationRequested
       ? { findings: mapped, folderSourceLookupFailed: true }
       : { findings: mapped };
   }

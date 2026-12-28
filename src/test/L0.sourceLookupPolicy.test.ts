@@ -116,6 +116,45 @@ describe('source lookup policy', () => {
     assert.ok(lookup.roots.some((root) => root.root === custom && !root.canLink));
   });
 
+  it('separates main and test peers only when the external build splits their outputs', () => {
+    const main = folder('module/src/main/java');
+    const test = folder('module/src/test/java');
+    const custom = [folder('module/side/src/test/java'), folder('module/src/test/fixtures')];
+    const output = folder('module/ide-classes').fsPath;
+    const folderSources = [main, test, ...custom].map(({ fsPath }) => ({ root: fsPath, output }));
+
+    for (const [selected, peer, target] of [
+      [main, test, 'bin/main'],
+      [test, main, 'bin/test'],
+      [main, test, 'bin'],
+    ] as const) {
+      const policy = planFolderLookup(selected, {
+        kind: 'source',
+        managed: true,
+        outputPath: folder('module/' + target).fsPath,
+        folderSources,
+      }).projectLookup;
+      assert.ok(typeof policy === 'object' && 'fallback' in policy);
+      const { fallback } = policy;
+      assert.ok(typeof fallback === 'object' && 'folder' in fallback);
+      assert.deepStrictEqual(
+        fallback.roots.filter(({ canLink }) => canLink),
+        [{ root: selected.fsPath, canLink: true }],
+      );
+      assert.strictEqual(
+        fallback.roots.some(({ root }) => root === peer.fsPath),
+        target === 'bin',
+        target,
+      );
+      for (const { fsPath } of custom) {
+        assert.ok(
+          fallback.roots.some(({ root }) => root === fsPath),
+          fsPath,
+        );
+      }
+    }
+  });
+
   it('distinguishes an empty selection from missing metadata and a source-less project', () => {
     const source = folder('module/src/main/java/q');
     const custom = folder('module/custom/java/q');
@@ -130,12 +169,16 @@ describe('source lookup policy', () => {
       unavailable,
     );
     assert.deepStrictEqual(
-      planFolderLookup(custom, { ...selection, metadataUnavailable: true }).projectLookup,
+      planFolderLookup(custom, { ...selection, metadataStatus: 'mismatch' }).projectLookup,
       unavailable,
     );
-    assert.notDeepStrictEqual(
-      planFolderLookup(source, { ...selection, metadataUnavailable: true }).projectLookup,
-      unavailable,
+    assert.deepStrictEqual(
+      planFolderLookup(custom, { ...selection, metadataStatus: 'failed' }).projectLookup,
+      { fallback: 'metadata-failed' },
+    );
+    assert.deepStrictEqual(
+      planFolderLookup(source, { ...selection, metadataStatus: 'failed' }).projectLookup,
+      planFolderLookup(source, selection).projectLookup,
     );
     assert.notDeepStrictEqual(
       planFolderLookup(custom, { ...selection, sourceSelection: 'source-less' }).projectLookup,

@@ -1,6 +1,7 @@
 import * as assert from 'assert';
 import * as path from 'path';
 import type { CancellationToken, Uri } from 'vscode';
+import type { SourceLookupContext } from '../model/analysisExecutionUnit';
 import type { Finding } from '../model/finding';
 import type { PathResolverDeps } from '../workspace/pathResolver';
 import { installVscodeMock, resetVscodeMock } from './helpers/mockVscode';
@@ -654,6 +655,81 @@ describe('pathResolver', () => {
         assert.ok(token.isCancellationRequested);
       }
     }
+  });
+
+  it('protects diagnostics only when a missing folder mapping prevents a needed lookup', async () => {
+    const { createPathResolver } = await import('../workspace/pathResolver');
+    const resolver = createPathResolver(makeDeps());
+    const lookup = { project: { fallback: 'metadata-failed' as const } };
+    const finding = makeFinding('demo/Broken.java');
+    const known = makeFinding('demo/Known.java');
+    known.location.fullPath = '/b/custom/java/demo/Known.java';
+
+    const failed = await resolver.addFullPaths([known, finding], lookup);
+    assert.strictEqual(failed.folderSourceLookupFailed, true);
+    assert.strictEqual(failed.findings[0], known);
+    assert.strictEqual(failed.findings[1].location.sourceResolution, 'unresolved');
+    const rejected = await resolver.addFullPaths([known, finding], {
+      project: { fallback: 'unavailable' },
+    });
+    assert.deepStrictEqual(rejected, { findings: failed.findings });
+    assert.deepStrictEqual(await resolver.addFullPaths([known], lookup), { findings: [known] });
+    assert.deepStrictEqual(await resolver.addFullPaths([], lookup), { findings: [] });
+
+    const unknown = makeFinding('demo/<Unknown>');
+    const onlyUnknown = await resolver.addFullPaths([unknown], lookup);
+    assert.strictEqual(onlyUnknown.folderSourceLookupFailed, undefined);
+    assert.strictEqual(onlyUnknown.findings[0].location.sourceResolution, 'unresolved');
+    const mixed = await resolver.addFullPaths([unknown, finding], lookup);
+    assert.strictEqual(mixed.folderSourceLookupFailed, true);
+  });
+
+  it('keeps verified links and protects only managed source folders on file errors', async () => {
+    const { createPathResolver } = await import('../workspace/pathResolver');
+    const { planFolderLookup } = await import('../workspace/sourceLookupPolicy');
+    const folder = vscodeMock.Uri.file('/b/src/demo') as unknown as Uri;
+    const source = (managed: boolean) => ({
+      project: planFolderLookup(folder, { kind: 'source', outputPath: '/b/bin', managed })
+        .projectLookup,
+    });
+    const broken = 'demo/Broken.java';
+    const good = 'demo/Good.java';
+    const token = { isCancellationRequested: false };
+    let code = 'EACCES';
+    let cancel = false;
+    const resolver = createPathResolver(
+      makeDeps({
+        getClasspathsOutcome: async () => ({ status: 'unavailable', issues: [] }),
+        requestProjectSourcePaths: async (_, paths) =>
+          new Map(paths.map((relative) => [relative, '/b/src/' + relative])),
+        realpath: async (file) => {
+          if (file.endsWith(broken)) throw Object.assign(new Error(code), { code });
+          if (cancel && file.endsWith(good)) token.isCancellationRequested = true;
+          return file;
+        },
+      }),
+    );
+    const resolve = (lookup: SourceLookupContext) =>
+      resolver.addFullPaths([broken, good].map(makeFinding), lookup, token as CancellationToken);
+    const managed = source(true);
+    const failed = await resolve(managed);
+    assert.strictEqual(failed.folderSourceLookupFailed, true);
+    assert.strictEqual(failed.findings[0].location.sourceResolution, 'unresolved');
+    assert.strictEqual(failed.findings[1].location.fullPath, '/b/src/' + good);
+    const partial = { findings: failed.findings };
+    assert.deepStrictEqual(await resolve(source(false)), partial);
+    assert.deepStrictEqual(await resolve(bytecodeLookup('bin')), partial);
+    for (const missing of ['ENOENT', 'ENOTDIR']) {
+      code = missing;
+      assert.deepStrictEqual(await resolve(managed), partial, code);
+    }
+
+    code = 'EIO';
+    cancel = true;
+    const cancelled = await resolve(managed);
+    assert.ok(token.isCancellationRequested);
+    assert.strictEqual(cancelled.folderSourceLookupFailed, undefined);
+    assert.ok(cancelled.findings.every((f) => f.location.sourceResolution === 'unresolved'));
   });
 
   it('limits bytecode fallback to local roots and stops on path errors, mismatch or cancellation', async () => {

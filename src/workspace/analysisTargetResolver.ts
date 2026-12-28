@@ -590,15 +590,18 @@ export function createTargetResolver(overrides: Partial<TargetResolverDeps> = {}
       }
 
       if (isJavaSourceDirectoryTarget && !sourcepaths?.length && resolvedOutputPath) {
+        const metadataMismatch = issues.some(
+          (issue) => issue.code === 'JAVA_PROJECT_METADATA_MISMATCH',
+        );
+        const metadataFailed =
+          !sourcepaths || issues.some((issue) => issue.code === 'JAVA_LS_PROJECT_SETTINGS_FAILED');
         folderLookup = planFolderLookup(uri, {
           kind: 'source',
           outputPath: resolvedOutputPath,
           managed: !!owningProjectRoot,
           sourceSelection: classpathInfo.sourceSelection,
           folderSources: classpathInfo.folderSources,
-          metadataUnavailable:
-            !sourcepaths ||
-            issues.some((issue) => issue.code === 'JAVA_LS_PROJECT_SETTINGS_FAILED'),
+          metadataStatus: metadataMismatch ? 'mismatch' : metadataFailed ? 'failed' : undefined,
         });
       } else if (isBytecodeDirectory && !owningProjectRoot && projectRoots !== undefined) {
         folderLookup = planFolderLookup(uri, {
