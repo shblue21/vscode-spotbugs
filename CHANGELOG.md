@@ -1,4 +1,32 @@
 # Changelog
+## [0.17.0](https://github.com/shblue21/vscode-spotbugs/compare/v0.16.0...v0.17.0) (2026-12-29)
+
+
+### Features
+
+* import SpotBugs settings from Eclipse projects ([#304](https://github.com/shblue21/vscode-spotbugs/issues/304)) ([c0fb607](https://github.com/shblue21/vscode-spotbugs/commit/c0fb607a794639bc6b6250f2ae39f20c823f8b92))
+* **runner:** report analyzed source metadata and verified bytecode output depth ([#286](https://github.com/shblue21/vscode-spotbugs/issues/286)) ([962497f](https://github.com/shblue21/vscode-spotbugs/commit/962497f2f40b805113241cabeff2833ad160bda0))
+* support project-scoped baselines in multi-root workspaces ([#294](https://github.com/shblue21/vscode-spotbugs/issues/294)) ([9adb761](https://github.com/shblue21/vscode-spotbugs/commit/9adb761807fc9a3ea115da485729c725cdb96bb1))
+
+
+### Bug Fixes
+
+* avoid linking JAR findings to conflicting local method declarations ([#298](https://github.com/shblue21/vscode-spotbugs/issues/298)) ([938b619](https://github.com/shblue21/vscode-spotbugs/commit/938b6190b9fa108dc1838aee259d24513c936123))
+* check for conflicting sources beside linked external outputs ([#289](https://github.com/shblue21/vscode-spotbugs/issues/289)) ([6af58c6](https://github.com/shblue21/vscode-spotbugs/commit/6af58c644e54f7c82fef181fd97591b9bbb1c5f6))
+* check for source conflicts in linked outputs containing archives ([#290](https://github.com/shblue21/vscode-spotbugs/issues/290)) ([2e69271](https://github.com/shblue21/vscode-spotbugs/commit/2e69271a024d07ea732d2f78015be96c45a63b5a))
+* check multiple JAR findings before rejecting a source match ([#299](https://github.com/shblue21/vscode-spotbugs/issues/299)) ([23b21b3](https://github.com/shblue21/vscode-spotbugs/commit/23b21b37188f5a7e59dcd439a4ec060059419ac4))
+* limit Java source lookup to the roots selected for analysis ([#279](https://github.com/shblue21/vscode-spotbugs/issues/279)) ([0140f50](https://github.com/shblue21/vscode-spotbugs/commit/0140f5089d40259b23109c38fe8ae450615a622a))
+* preserve diagnostics for projects omitted from workspace analysis ([#297](https://github.com/shblue21/vscode-spotbugs/issues/297)) ([2200c8b](https://github.com/shblue21/vscode-spotbugs/commit/2200c8b6e08ccd7b84fe45059905eae1b74ae6b4))
+* preserve diagnostics when source folder verification fails ([#291](https://github.com/shblue21/vscode-spotbugs/issues/291)) ([e5033fe](https://github.com/shblue21/vscode-spotbugs/commit/e5033fee14de369ed0abcf25fe9598857ae723fe))
+* preserve the source URI for Lombok configuration in JAR method checks ([#301](https://github.com/shblue21/vscode-spotbugs/issues/301)) ([8d6460d](https://github.com/shblue21/vscode-spotbugs/commit/8d6460d48727e0421d2b5255289f24e1fdbcb5a1))
+* reconcile source folder diagnostics across directory aliases ([#284](https://github.com/shblue21/vscode-spotbugs/issues/284)) ([b4f45e6](https://github.com/shblue21/vscode-spotbugs/commit/b4f45e69e2901668ab89ec8dfcafef0a44bd4cb8))
+* reject JAR source matches beyond the last declared member ([#302](https://github.com/shblue21/vscode-spotbugs/issues/302)) ([f235343](https://github.com/shblue21/vscode-spotbugs/commit/f235343d1d818d29348e7019cbc7110c46300b90))
+* reject JAR source matches beyond the last top-level type ([#300](https://github.com/shblue21/vscode-spotbugs/issues/300)) ([cd6dd17](https://github.com/shblue21/vscode-spotbugs/commit/cd6dd1753d5a3c062e77ab6585e4fe0fe68d8763))
+* scope source conflict checks to loose class findings in mixed outputs ([#292](https://github.com/shblue21/vscode-spotbugs/issues/292)) ([2d3610e](https://github.com/shblue21/vscode-spotbugs/commit/2d3610e9095b9861baa17ddeb7866dae19f44eaf))
+* scope source folder lookup to the owning Java project ([#295](https://github.com/shblue21/vscode-spotbugs/issues/295)) ([42a6414](https://github.com/shblue21/vscode-spotbugs/commit/42a641495dc70f78fcfc5f9dcca6b3dadfd50059))
+* scope source lookup for unregistered bytecode folders ([#288](https://github.com/shblue21/vscode-spotbugs/issues/288)) ([bcf00c6](https://github.com/shblue21/vscode-spotbugs/commit/bcf00c6b3dc3156a689b16bde930753b72e59212))
+* scope source lookup for unregistered Java folders ([#282](https://github.com/shblue21/vscode-spotbugs/issues/282)) ([7147c56](https://github.com/shblue21/vscode-spotbugs/commit/7147c5648fcf35ec5e980870bcd5bbbf467f6030)), refs [#202](https://github.com/shblue21/vscode-spotbugs/issues/202)
+
 ## [0.16.0](https://github.com/shblue21/vscode-spotbugs/compare/v0.15.2...v0.16.0) (2026-12-23)
 
 
