@@ -3,7 +3,7 @@ import { commands, type CancellationToken, type Uri } from 'vscode';
 import { JavaLanguageServerCommands, SpotBugsLSCommands } from '../constants/commands';
 import type { ProjectSourceScope } from '../model/analysisExecutionUnit';
 import type { JarMethodChecks } from '../model/analysisMetadata';
-import { decodeCommandResponseEnvelope } from './commandResponseEnvelope';
+import { decodeCommandResponseEnvelope, isRecord } from './commandResponseEnvelope';
 
 export interface JavaLsClasspathResponse {
   projectRoot: string;
@@ -41,10 +41,6 @@ export async function requestJavaClasspaths(
   );
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return !!value && typeof value === 'object' && !Array.isArray(value);
-}
-
 function decodeSingleResult(
   response: unknown,
   invalidResponse: string,
@@ -61,6 +57,68 @@ function decodeSingleResult(
     throw new Error(invalidResult);
   }
   return decoded.results[0];
+}
+
+export type EclipseSettings = {
+  sourcePath: string;
+  effort?: 'min' | 'default' | 'max';
+  minimumConfidence?: 'high' | 'medium' | 'low';
+  priorityThreshold?: number;
+  includeFilterPaths?: string[];
+  excludeFilterPaths?: string[];
+  excludeBaselineBugsPaths?: string[];
+  skipped: { key: string; reason: string }[];
+};
+
+function isXmlPath(value: unknown): value is string {
+  return typeof value === 'string' && path.isAbsolute(value) && /\.xml$/i.test(value);
+}
+
+function isEclipseSettings(value: Record<string, unknown>): value is EclipseSettings {
+  const { sourcePath, effort, minimumConfidence, priorityThreshold, skipped } = value;
+  const filters = [
+    value.includeFilterPaths,
+    value.excludeFilterPaths,
+    value.excludeBaselineBugsPaths,
+  ];
+  return (
+    typeof sourcePath === 'string' &&
+    path.isAbsolute(sourcePath) &&
+    (effort === undefined || effort === 'min' || effort === 'default' || effort === 'max') &&
+    (minimumConfidence === undefined ||
+      minimumConfidence === 'high' ||
+      minimumConfidence === 'medium' ||
+      minimumConfidence === 'low') &&
+    (priorityThreshold === undefined ||
+      (typeof priorityThreshold === 'number' &&
+        Number.isInteger(priorityThreshold) &&
+        priorityThreshold >= 1 &&
+        priorityThreshold <= 20)) &&
+    filters.every(
+      (paths) => paths === undefined || (Array.isArray(paths) && paths.every(isXmlPath)),
+    ) &&
+    Array.isArray(skipped) &&
+    skipped.every(
+      (entry) =>
+        isRecord(entry) && typeof entry.key === 'string' && typeof entry.reason === 'string',
+    )
+  );
+}
+
+export async function readEclipseSettings(
+  projectRoot: string,
+  token: CancellationToken,
+): Promise<EclipseSettings | undefined> {
+  const response = await executeWorkspaceCommand<unknown>(
+    SpotBugsLSCommands.READ_ECLIPSE_SETTINGS,
+    projectRoot,
+    token,
+  );
+  if (token.isCancellationRequested) return undefined;
+  const invalid = 'Invalid Eclipse settings response.';
+  const settings = decodeSingleResult(response, invalid);
+  if (!isEclipseSettings(settings)) throw new Error(invalid);
+  return settings;
 }
 
 function isProjectSettingsResponse(

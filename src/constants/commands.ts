@@ -38,6 +38,7 @@ export namespace SpotBugsCommands {
   export const GROUP_RESULTS_BY: string = 'spotbugs.groupResultsBy';
   export const SORT_RESULTS_BY: string = 'spotbugs.sortResultsBy';
   export const OPEN_SETTINGS: string = 'spotbugs.openSettings';
+  export const IMPORT_ECLIPSE_SETTINGS: string = 'spotbugs.importEclipseSettings';
   export const REFRESH_PLUGIN_INVENTORY: string = 'spotbugs.refreshPluginInventory';
   export const ADD_PLUGIN_JARS: string = 'spotbugs.addPluginJars';
   export const REMOVE_PLUGIN_JAR: string = 'spotbugs.removePluginJar';
@@ -52,6 +53,7 @@ export namespace SpotBugsCommands {
 export namespace SpotBugsLSCommands {
   export const PREPARE_SUPPRESSION: string = 'java.spotbugs.prepareSuppression';
   export const IMPORT_XML_REPORT: string = 'java.spotbugs.importXmlReport';
+  export const READ_ECLIPSE_SETTINGS: string = 'java.spotbugs.readEclipseSettings';
   export const PROJECT_SETTINGS: string = 'java.spotbugs.project.settings';
   export const RESOLVE_PROJECT_SOURCES: string = 'java.spotbugs.resolveProjectSources';
   export const ANALYZE_SOURCES: string = 'java.spotbugs.analyzeSources';

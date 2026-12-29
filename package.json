@@ -407,6 +407,10 @@
         "icon": "$(gear)"
       },
       {
+        "command": "spotbugs.importEclipseSettings",
+        "title": "%contributes.commands.spotbugs.importEclipseSettings.title%"
+      },
+      {
         "command": "spotbugs.refreshPluginInventory",
         "title": "%contributes.commands.spotbugs.refreshPluginInventory.title%",
         "icon": "$(refresh)"

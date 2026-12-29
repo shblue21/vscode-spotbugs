@@ -95,6 +95,7 @@ describe('package contributions', () => {
       'spotbugs.groupResultsBy',
       'spotbugs.sortResultsBy',
       'spotbugs.openSettings',
+      'spotbugs.importEclipseSettings',
       'spotbugs.refreshPluginInventory',
       'spotbugs.addPluginJars',
       'spotbugs.removePluginJar',

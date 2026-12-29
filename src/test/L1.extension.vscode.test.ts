@@ -45,6 +45,7 @@ describe('Extension activation', () => {
       SpotBugsCommands.GROUP_RESULTS_BY,
       SpotBugsCommands.SORT_RESULTS_BY,
       SpotBugsCommands.OPEN_SETTINGS,
+      SpotBugsCommands.IMPORT_ECLIPSE_SETTINGS,
       SpotBugsCommands.REFRESH_PLUGIN_INVENTORY,
       SpotBugsCommands.ADD_PLUGIN_JARS,
       SpotBugsCommands.REMOVE_PLUGIN_JAR,
