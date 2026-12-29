@@ -52,6 +52,7 @@
   "contributes.commands.spotbugs.groupResultsBy.title": "SpotBugs: Group Results By...",
   "contributes.commands.spotbugs.sortResultsBy.title": "SpotBugs: Sort Results By...",
   "contributes.commands.spotbugs.openSettings.title": "SpotBugs: Open Settings",
+  "contributes.commands.spotbugs.importEclipseSettings.title": "SpotBugs: Import Eclipse Settings...",
   "contributes.commands.spotbugs.refreshPluginInventory.title": "SpotBugs: Refresh Plugins",
   "contributes.commands.spotbugs.addPluginJars.title": "SpotBugs: Add Plugin JARs...",
   "contributes.commands.spotbugs.removePluginJar.title": "SpotBugs: Remove Plugin JAR",

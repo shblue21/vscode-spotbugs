@@ -83,6 +83,16 @@ In a single-folder workspace, baseline files are saved in the workspace root and
 
 Open **SpotBugs: Open Settings** for all options. Analysis settings take effect on the next run.
 
+### Import Eclipse settings
+
+Run **SpotBugs: Import Eclipse Settings...** from the Command Palette. Select a project if VS Code finds more than one. SpotBugs reads `.settings/edu.umd.cs.findbugs.core.prefs` or, if absent, `.fbprefs`.
+
+Review the changes and select which ones to apply to the entire workspace. Existing effort, confidence, and rank settings are unchecked by default. Include, exclude, and baseline XML files are added to the current lists without removing existing entries. In multi-root workspaces, new paths are absolute.
+
+Filter lists inherited from User settings are unchecked by default. Selecting one copies the listed user paths into Workspace settings along with the new paths. User settings stay unchanged, but later edits to that user list no longer apply to this workspace.
+
+Check **Output → SpotBugs** for skipped entries, including unsupported plugins and detectors. If an active include filter cannot be imported, the whole include group is skipped to avoid broadening the selection.
+
 ### Analysis
 
 | Setting | Default | Purpose |

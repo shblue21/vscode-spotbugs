@@ -52,6 +52,7 @@
   "contributes.commands.spotbugs.groupResultsBy.title": "SpotBugs: 결과 그룹화 기준...",
   "contributes.commands.spotbugs.sortResultsBy.title": "SpotBugs: 결과 정렬 기준...",
   "contributes.commands.spotbugs.openSettings.title": "SpotBugs: 설정 열기",
+  "contributes.commands.spotbugs.importEclipseSettings.title": "SpotBugs: Eclipse 설정 가져오기...",
   "contributes.commands.spotbugs.refreshPluginInventory.title": "SpotBugs: 플러그인 새로 고침",
   "contributes.commands.spotbugs.addPluginJars.title": "SpotBugs: 플러그인 JAR 추가...",
   "contributes.commands.spotbugs.removePluginJar.title": "SpotBugs: 플러그인 JAR 제거",

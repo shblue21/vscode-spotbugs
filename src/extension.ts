@@ -26,6 +26,7 @@ import { selectFindingFilter } from './commands/filter';
 import { exportHtmlReport, exportSarifReport } from './commands/export';
 import { resetResults } from './commands/reset';
 import { openSettings } from './commands/settings';
+import { importEclipseSettings } from './commands/importEclipseSettings';
 import {
   addPluginJars,
   configureDetectors,
@@ -270,6 +271,10 @@ async function doActivate(_operationId: string, context: ExtensionContext): Prom
       ),
 
       instrumentOperationAsVsCodeCommand(SpotBugsCommands.OPEN_SETTINGS, openSettings),
+      instrumentOperationAsVsCodeCommand(
+        SpotBugsCommands.IMPORT_ECLIPSE_SETTINGS,
+        importEclipseSettings,
+      ),
 
       instrumentOperationAsVsCodeCommand(
         SpotBugsCommands.REFRESH_PLUGIN_INVENTORY,
