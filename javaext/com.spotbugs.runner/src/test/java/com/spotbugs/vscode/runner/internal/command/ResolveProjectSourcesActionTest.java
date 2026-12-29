@@ -306,27 +306,58 @@ public class ResolveProjectSourcesActionTest {
         Path src = folder.newFolder("app").toPath();
         Path file = Files.createDirectories(src.resolve("q")).resolve("Broken.java");
         List<String> roots = List.of(src.toUri().toString());
-        String paths = "[{\"path\":\"q/Broken.java\",\"checks\":[{\"method\":\"run\",\"line\":5}]}]";
         String source = "package q;\nclass Broken {\n int clean() { return 42; }\n}";
         for (String suffix : List.of("", "\n", "\r\n", "\n\n", "\n// note", "\n/* note\n */")) {
             Files.writeString(file, source + suffix);
-            assertNull(resolveBroken(paths, roots));
+            assertNull(resolveBrokenAt(5, roots));
         }
 
         Files.writeString(file, source.replace("clean", "run"));
-        assertEquals(file.toString(), resolveBroken(paths, roots));
+        assertEquals(file.toString(), resolveBrokenAt(5, roots));
 
         Files.writeString(file, "package q; class Broken { void clean() {} void run() {} }");
-        assertEquals(file.toString(), resolveBroken(paths, roots));
+        assertEquals(file.toString(), resolveBrokenAt(5, roots));
 
         Files.writeString(file, "package q; class Broken {}");
-        assertNull(resolveBroken(paths, roots));
+        assertNull(resolveBrokenAt(5, roots));
 
         for (String helper : List.of("class Helper {}", "enum Helper { A }")) {
             Files.writeString(file, source + "\n" + helper + "\n// note");
-            assertEquals(file.toString(), resolveBroken(paths, roots));
-            assertNull(resolveBroken(paths.replace(":5", ":6"), roots));
+            assertEquals(file.toString(), resolveBrokenAt(5, roots));
+            assertNull(resolveBrokenAt(6, roots));
         }
+    }
+
+    @Test
+    public void rejectsLocationsAfterTheLastMemberOfTheLastTopLevelType() throws Exception {
+        Path src = folder.newFolder("app").toPath();
+        Path file = Files.createDirectories(src.resolve("q")).resolve("Broken.java");
+        List<String> roots = List.of(src.toUri().toString());
+        String source = "package q;\n\npublic class Broken {\n    public int clean() { return 42; }\n";
+        for (String tail : List.of("}", "\n}", "// note\n}")) {
+            Files.writeString(file, source + tail);
+            assertNull(resolveBrokenAt(5, roots));
+        }
+
+        Files.writeString(file, source.replace("package q;\n\n", "package q;\nclass Before {}\n") + "}");
+        assertNull(resolveBrokenAt(5, roots));
+
+        Files.writeString(file, source.replace("clean", "run") + "}");
+        assertEquals(file.toString(), resolveBrokenAt(5, roots));
+
+        for (String member : List.of("int field;", "static {}", "Broken() {}", "class Nested {}")) {
+            Files.writeString(file, source + member + "\n}");
+            assertEquals(member, file.toString(), resolveBrokenAt(5, roots));
+            assertNull(member, resolveBrokenAt(6, roots));
+        }
+
+        // The field ends after the annotation range used by Lombok's generated getter.
+        Files.writeString(file, "package q;\nclass Broken {\n @lombok.Getter\n private byte[]\n bytes;\n}");
+        assertEquals(file.toString(), resolveBrokenAt(5, roots));
+        assertNull(resolveBrokenAt(6, roots));
+
+        Files.writeString(file, "package q;\nclass Broken {\n\n\n}");
+        assertEquals(file.toString(), resolveBrokenAt(5, roots));
     }
 
     @Test
@@ -350,13 +381,21 @@ public class ResolveProjectSourcesActionTest {
         assertNull(resolveBroken(String.format(requestTemplate, first, beyondLastType), roots));
         assertNull(resolveBroken(String.format(requestTemplate, beyondLastType, beyondLastType), roots));
 
+        String closingBrace = first.replace(":3", ":7");
+        assertNull(resolveBroken(String.format(requestTemplate, first, closingBrace), roots));
         String matchingMethod = first.replace("run", "clean");
         String typeDeclaration = first.replace(":3", ":2");
         for (String keep : List.of(matchingMethod, typeDeclaration)) {
+            assertEquals(file.toString(), resolveBroken(String.format(requestTemplate, closingBrace, keep), roots));
             assertEquals(file.toString(), resolveBroken(String.format(requestTemplate, beyondLastType, keep), roots));
             assertEquals(file.toString(), resolveBroken(String.format(requestTemplate, first, keep), roots));
             assertEquals(file.toString(), resolveBroken(String.format(requestTemplate, keep, first), roots));
         }
+    }
+
+    private String resolveBrokenAt(int line, List<String> roots) {
+        String paths = "[{\"path\":\"q/Broken.java\",\"checks\":[{\"method\":\"run\",\"line\":" + line + "}]}]";
+        return resolveBroken(paths, roots);
     }
 
     private String resolveBroken(String paths, List<String> roots) {
