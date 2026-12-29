@@ -54,7 +54,7 @@ final class JarMethodCheck {
             return false;
         }
         if (text.startsWith("\uFEFF")) text = text.substring(1);
-        CompilationUnit unit = parseSource(text, monitor);
+        CompilationUnit unit = parseSource(text, candidate, monitor);
         for (var problem : unit.getProblems()) {
             if (problem.isError()) return false;
         }
@@ -79,12 +79,14 @@ final class JarMethodCheck {
         return false;
     }
 
-    private static CompilationUnit parseSource(String text, IProgressMonitor monitor) {
+    private static CompilationUnit parseSource(String text, Path candidate, IProgressMonitor monitor) {
         ASTParser parser = ASTParser.newParser(AST.getJLSLatest());
         var options = new HashMap<String, String>();
         JavaCore.setComplianceOptions(JavaCore.latestSupportedJavaVersion(), options);
         parser.setCompilerOptions(options);
         parser.setSource(text.toCharArray());
+        // Preserve the selected path so Lombok can resolve directory-specific lombok.config files.
+        parser.setUnitName(candidate.toUri().toString());
         IProgressMonitor child = IProgressMonitor.nullSafe(monitor).slice(0);
         try {
             return (CompilationUnit) parser.createAST(child);
