@@ -60,19 +60,16 @@ final class JarMethodCheck {
         }
         String prefix = unit.getPackage() == null ? ""
                 : unit.getPackage().getName().getFullyQualifiedName().replace('.', '/') + "/";
-        var types = unit.types();
-        for (Object node : types) {
+        for (Object node : unit.types()) {
             if (!(node instanceof TypeDeclaration)) continue;
             TypeDeclaration type = (TypeDeclaration) node;
             if (!relativePath.equals(prefix + type.getName().getIdentifier() + ".java")) continue;
 
-            // Include later top-level types, but ignore trailing comments and whitespace.
-            var lastType = (ASTNode) types.get(types.size() - 1);
-            int lastTypeEndLine = endLine(unit, lastType);
+            int boundaryLine = sourceBoundaryLine(unit, type);
             var methods = type.getMethods();
             for (var location : locations) {
                 if (monitor != null && monitor.isCanceled()) throw new OperationCanceledException();
-                if (!location.conflictsWith(unit, methods, lastTypeEndLine)) return false;
+                if (!location.conflictsWith(unit, methods, boundaryLine)) return false;
             }
             return true;
         }
@@ -95,7 +92,27 @@ final class JarMethodCheck {
         }
     }
 
+    private static int sourceBoundaryLine(CompilationUnit unit, TypeDeclaration type) {
+        var types = unit.types();
+        var lastType = (ASTNode) types.get(types.size() - 1);
+        int lastTypeEndLine = endLine(unit, lastType);
+        // Keep later top-level declarations within the lookup boundary.
+        if (type != lastType || lastTypeEndLine <= 0) return lastTypeEndLine;
+
+        // Lombok can append generated members whose ranges point back to earlier annotations.
+        int maxMemberEndLine = 0;
+        for (Object member : type.bodyDeclarations()) {
+            int memberEndLine = endLine(unit, (ASTNode) member);
+            if (memberEndLine <= 0 || memberEndLine > lastTypeEndLine) {
+                return lastTypeEndLine;
+            }
+            maxMemberEndLine = Math.max(maxMemberEndLine, memberEndLine);
+        }
+        return maxMemberEndLine > 0 ? maxMemberEndLine : lastTypeEndLine;
+    }
+
     private static int endLine(CompilationUnit unit, ASTNode node) {
+        if (node.getStartPosition() < 0 || node.getLength() == 0) return -1;
         return unit.getLineNumber(node.getStartPosition() + node.getLength() - 1);
     }
 
@@ -108,7 +125,7 @@ final class JarMethodCheck {
             this.line = line;
         }
 
-        private boolean conflictsWith(CompilationUnit unit, MethodDeclaration[] methods, int lastTypeEndLine) {
+        private boolean conflictsWith(CompilationUnit unit, MethodDeclaration[] methods, int boundaryLine) {
             boolean inOtherMethod = false;
             for (var declaration : methods) {
                 if (declaration.isConstructor()) continue;
@@ -120,7 +137,7 @@ final class JarMethodCheck {
                 int end = endLine(unit, body);
                 if (start > 0 && start <= line && line <= end) inOtherMethod = true;
             }
-            return inOtherMethod || (lastTypeEndLine > 0 && line > lastTypeEndLine);
+            return inOtherMethod || (boundaryLine > 0 && line > boundaryLine);
         }
     }
 }
