@@ -160,6 +160,24 @@ describe('analysisTargetResolver', () => {
     );
   });
 
+  it('propagates cancellation when output fallback returns no folder', async () => {
+    const vscode = installVscodeMock();
+    const project = vscode.Uri.file('/workspace/project') as unknown as Uri;
+    const token = { isCancellationRequested: false };
+    const resolver = createResolver(vscode, {
+      findOutputFolderFromProject: async (_projectRoot, _hasTargets, options) => {
+        assert.strictEqual(options?.token, token);
+        token.isCancellationRequested = true;
+        return undefined;
+      },
+    });
+
+    await assert.rejects(
+      resolver.resolveProjectAnalysisTargetDetailed(project, project, token as CancellationToken),
+      /cancelled/i,
+    );
+  });
+
   it('does not emit OUTPUT_FALLBACK_USED when fallback cannot resolve a usable output folder', async () => {
     const vscode = installVscodeMock();
     const resolverModule =
@@ -441,9 +459,13 @@ describe('analysisTargetResolver', () => {
     assert.strictEqual(preferred.kind, 'source');
     assert.strictEqual(preferred.path, project.fsPath);
 
-    const { input: alternate } = await resolve([empty, jdt], jdt);
+    const { input: alternate, issues: alternateIssues } = await resolve([empty, jdt], jdt);
     assert.strictEqual(alternate.kind, 'source');
     assert.deepStrictEqual(alternate.sourceOutputs, { [src]: jdt });
+    assert.deepStrictEqual(
+      alternateIssues.map((issue) => issue.code),
+      ['OUTPUT_FALLBACK_USED'],
+    );
 
     for (const selection of ['selected', 'unknown'] as const) {
       const { input: fallback, issues } = await resolve([empty], empty, selection);
@@ -580,6 +602,50 @@ describe('analysisTargetResolver', () => {
     assert.strictEqual(input.path, preferred);
     assert.deepStrictEqual(input.resolutionRoots, [preferred, alternate]);
     assert.deepStrictEqual(issues, []);
+  });
+
+  it('keeps shared sources limited to initially usable outputs when the preferred output recovers', async () => {
+    const vscode = installVscodeMock();
+    const { createTargetResolver } = await import('../workspace/analysisTargetResolver');
+    const project = vscode.Uri.file('/workspace/project') as unknown as Uri;
+    const preferred = '/workspace/project/target/classes';
+    const alternate = '/external/classes';
+    const src = '/workspace/project/src';
+    const generated = '/workspace/project/generated';
+    let preferredReady = false;
+    const resolver = createTargetResolver({
+      getClasspathsOutcome: async () => ({
+        status: 'resolved',
+        issues: [],
+        classpath: {
+          projectRoot: project.toString(),
+          sourceSelection: 'selected',
+          runtimeClasspaths: [preferred, alternate],
+          targetResolutionRoots: [preferred, alternate],
+          sourcepaths: [src, generated],
+          sourceOutputs: { [src]: preferred, [generated]: alternate },
+          sharedSources: [
+            { path: '/shared/A', output: preferred, nestedSourceRoots: [] },
+            { path: '/shared/B', output: alternate, nestedSourceRoots: [] },
+          ],
+        },
+      }),
+      hasClassTargets: async (candidate) => {
+        if (candidate === alternate) preferredReady = true;
+        return preferredReady;
+      },
+      hasLooseClassTargets: async () => true,
+    });
+
+    const { resolution } = await resolver.resolveProjectAnalysisTargetDetailed(project, project);
+    assert.strictEqual(resolution.status, 'ok');
+    const { inputs, sourceLookup } = resolution.target.unit;
+    assert.deepStrictEqual(inputs[0].resolutionRoots, [preferred, alternate]);
+    assert.deepStrictEqual(
+      inputs.map((input) => input.path),
+      [project.fsPath, '/shared/B'],
+    );
+    assert.deepStrictEqual(sourceLookup.roots, [src, generated, '/shared/B']);
   });
 
   it('returns accepted output path as the Java source target-resolution root', async () => {
@@ -1275,6 +1341,22 @@ describe('analysisTargetResolver', () => {
       result.resolution.status === 'ok' ? result.resolution.target.unit.inputs[0].path : undefined,
       selectedFolder,
     );
+  });
+
+  it('analyzes a bytecode folder without reporting a fallback when no output is found', async () => {
+    const vscode = installVscodeMock();
+    const folder = vscode.Uri.file('/workspace/project/dist') as unknown as Uri;
+    const resolver = createResolver(vscode, {
+      isDirectoryTarget: true,
+      projectRootPaths: ['/workspace/project'],
+      hasClassTargets: async (candidate) => candidate === folder.fsPath,
+      findOutputFolderFromProject: async () => undefined,
+    });
+
+    const { resolution, issues } = await resolver.resolveFileAnalysisTargetDetailed(folder);
+    assert.strictEqual(resolution.status, 'ok');
+    assert.strictEqual(resolution.target.unit.inputs[0].path, folder.fsPath);
+    assert.deepStrictEqual(issues, []);
   });
 
   it('does not treat bytecode-only folders under sourcepaths as source folders', async () => {

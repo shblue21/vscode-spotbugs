@@ -153,9 +153,9 @@ export function createTargetResolver(overrides: Partial<TargetResolverDeps> = {}
   };
 
   type OutputResolution = {
-    outputPath?: string;
-    usedFallback: boolean;
-    targetResolutionRoots: string[];
+    outputPath: string;
+    fallback?: 'declared' | 'project';
+    usableDeclaredRoots: string[];
   };
 
   type ResolveOutputPathOptions = OutputFolderSelectionOptions & {
@@ -293,9 +293,9 @@ export function createTargetResolver(overrides: Partial<TargetResolverDeps> = {}
     projectRoot: string,
     hasTargets: (targetPath: string) => Promise<boolean>,
     options: ResolveOutputPathOptions = {},
-  ): Promise<OutputResolution> {
+  ): Promise<OutputResolution | undefined> {
     const declaredRoots = uniquePaths(targetResolutionRoots ?? []);
-    const usableTargetResolutionRoots = await filterTargetResolutionRootsWithTargets(
+    const usableDeclaredRoots = await filterTargetResolutionRootsWithTargets(
       declaredRoots,
       hasTargets,
     );
@@ -304,45 +304,27 @@ export function createTargetResolver(overrides: Partial<TargetResolverDeps> = {}
       preferredOutput &&
       (!options.allowFallbackFromUnusableOutput || (await hasTargets(preferredOutput)))
     ) {
-      return {
-        outputPath: preferredOutput,
-        usedFallback: false,
-        targetResolutionRoots: usableTargetResolutionRoots,
-      };
+      return { outputPath: preferredOutput, usableDeclaredRoots };
     }
 
     const declaredOutput = orderOutputFolderCandidates(
-      usableTargetResolutionRoots.map((targetPath, index) => ({
+      usableDeclaredRoots.map((targetPath, index) => ({
         targetPath,
         index,
       })),
       options,
     )[0]?.targetPath;
     if (declaredOutput) {
-      return {
-        outputPath: declaredOutput,
-        usedFallback: true,
-        targetResolutionRoots: usableTargetResolutionRoots,
-      };
+      return { outputPath: declaredOutput, fallback: 'declared', usableDeclaredRoots };
     }
 
     const fallbackOutput = options.findFallbackOutput
       ? await options.findFallbackOutput()
       : await deps.findOutputFolderFromProject(projectRoot, hasTargets, options);
     throwIfCancelled(options.token);
-    if (fallbackOutput) {
-      return {
-        outputPath: fallbackOutput,
-        usedFallback: true,
-        targetResolutionRoots: [],
-      };
-    }
-
-    return {
-      outputPath: undefined,
-      usedFallback: false,
-      targetResolutionRoots: usableTargetResolutionRoots,
-    };
+    return fallbackOutput
+      ? { outputPath: fallbackOutput, fallback: 'project', usableDeclaredRoots }
+      : undefined;
   }
 
   async function filterTargetResolutionRootsWithTargets(
@@ -609,8 +591,8 @@ export function createTargetResolver(overrides: Partial<TargetResolverDeps> = {}
             requiresMappedLooseOutput || !directTargetHasClassTargets,
         },
       );
-      resolvedOutputPath = outputResolution.outputPath;
-      targetRootCandidates = outputResolution.targetResolutionRoots;
+      resolvedOutputPath = outputResolution?.outputPath;
+      targetRootCandidates = outputResolution?.usableDeclaredRoots ?? [];
       const hasUsableTarget =
         directTargetHasClassTargets ||
         (!!resolvedOutputPath && (await outputHasTargets(resolvedOutputPath)));
@@ -631,7 +613,7 @@ export function createTargetResolver(overrides: Partial<TargetResolverDeps> = {}
         resolvedOutputPath = mappedOutput;
         targetRootCandidates = [];
         inputKind = 'compilation-unit';
-      } else if (outputResolution.usedFallback) {
+      } else if (outputResolution?.fallback) {
         resolutionIssues.push(createOutputFallbackIssue());
       }
 
@@ -824,8 +806,8 @@ export function createTargetResolver(overrides: Partial<TargetResolverDeps> = {}
           : undefined,
       },
     );
-    if (!outputResolution.outputPath || !(await hasTargets(outputResolution.outputPath))) {
-      const logReason = outputResolution.outputPath
+    if (!outputResolution || !(await hasTargets(outputResolution.outputPath))) {
+      const logReason = outputResolution
         ? `no compiled classes in ${outputResolution.outputPath}`
         : 'no output folder.';
       return {
@@ -838,18 +820,16 @@ export function createTargetResolver(overrides: Partial<TargetResolverDeps> = {}
       };
     }
 
-    if (outputResolution.usedFallback) {
+    if (outputResolution.fallback) {
       resolutionIssues.push(createOutputFallbackIssue());
     }
     const classTargetRoots = uniquePaths([
       outputResolution.outputPath,
-      ...outputResolution.targetResolutionRoots,
+      ...outputResolution.usableDeclaredRoots,
     ]);
     // A filesystem fallback has no usable JDT mapping. Analyze the selected output directly.
     const useLinkedArtifactFallback =
-      hasVerifiedProjectLink &&
-      outputResolution.usedFallback &&
-      outputResolution.targetResolutionRoots.length === 0;
+      hasVerifiedProjectLink && outputResolution.fallback === 'project';
     const outputPath = outputResolution.outputPath;
     const useSources =
       !useLinkedArtifactFallback &&
@@ -879,9 +859,7 @@ export function createTargetResolver(overrides: Partial<TargetResolverDeps> = {}
       }
     }
     if (kind === 'source' && sharedSources) {
-      const usableOutputKeys = new Set(
-        outputResolution.targetResolutionRoots.map(pathComparisonKey),
-      );
+      const usableOutputKeys = new Set(outputResolution.usableDeclaredRoots.map(pathComparisonKey));
       const usableSharedSources = sharedSources.filter(({ output }) =>
         usableOutputKeys.has(pathComparisonKey(output)),
       );
