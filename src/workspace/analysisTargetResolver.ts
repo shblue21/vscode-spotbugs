@@ -611,9 +611,10 @@ export function createTargetResolver(overrides: Partial<TargetResolverDeps> = {}
       );
       resolvedOutputPath = outputResolution.outputPath;
       targetRootCandidates = outputResolution.targetResolutionRoots;
-      const outputResolutionHasTargets =
-        !!outputResolution.outputPath && (await outputHasTargets(outputResolution.outputPath));
-      if (!directTargetHasClassTargets && !outputResolutionHasTargets) {
+      const hasUsableTarget =
+        directTargetHasClassTargets ||
+        (!!resolvedOutputPath && (await outputHasTargets(resolvedOutputPath)));
+      if (!hasUsableTarget) {
         // Without a filename match, let JDT verify the generated classes.
         const mappedOutput =
           isJavaSourceTarget && !isDirectoryTarget
@@ -761,13 +762,23 @@ export function createTargetResolver(overrides: Partial<TargetResolverDeps> = {}
     return usable.length === 1 ? usable[0] : undefined;
   }
 
+  async function hasLooseOutput(
+    roots: readonly string[],
+    token?: CancellationToken,
+  ): Promise<boolean> {
+    const hasLooseTargets = withCancellation(deps.hasLooseClassTargets, token);
+    for (const root of roots) {
+      if (await hasLooseTargets(root)) return true;
+    }
+    return false;
+  }
+
   async function resolveProjectAnalysisTargetDetailed(
     projectUri: Uri,
     workspaceFolder: Uri,
     token?: CancellationToken,
   ): Promise<TargetResolutionResult> {
     const hasTargets = withCancellation(deps.hasClassTargets, token);
-    const hasLooseTargets = withCancellation(deps.hasLooseClassTargets, token);
     const projectUriString = projectUri.toString();
     const {
       hasVerifiedProjectLink,
@@ -834,19 +845,17 @@ export function createTargetResolver(overrides: Partial<TargetResolverDeps> = {}
       outputResolution.outputPath,
       ...outputResolution.targetResolutionRoots,
     ]);
-    const hasLooseOutput =
-      (await filterTargetResolutionRootsWithTargets(classTargetRoots, hasLooseTargets)).length > 0;
     // A filesystem fallback has no usable JDT mapping. Analyze the selected output directly.
     const useLinkedArtifactFallback =
       hasVerifiedProjectLink &&
       outputResolution.usedFallback &&
       outputResolution.targetResolutionRoots.length === 0;
     const outputPath = outputResolution.outputPath;
-    const hasMappedSources = !!sourcepaths?.length && hasLooseOutput;
     const useSources =
       !useLinkedArtifactFallback &&
       sourceSelection !== 'source-less' &&
-      (outputPath === projectRoot || hasMappedSources);
+      (outputPath === projectRoot ||
+        (!!sourcepaths?.length && (await hasLooseOutput(classTargetRoots, token))));
     const kind = useSources ? 'source' : 'artifact';
     const target = createAnalysisTarget({
       kind,
