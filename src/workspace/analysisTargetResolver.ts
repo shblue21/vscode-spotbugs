@@ -20,6 +20,7 @@ import {
   isBytecodeTarget,
   orderOutputFolderCandidates,
   type OutputFolderSelectionOptions,
+  type OutputTargetPredicate,
 } from './outputResolver';
 import { containsMatchingFile } from './fileTraversal';
 import {
@@ -116,6 +117,24 @@ const defaultDeps: TargetResolverDeps = {
   logger: Logger,
 };
 
+function throwIfCancelled(token?: CancellationToken): void {
+  if (token?.isCancellationRequested) throw new Error('Operation cancelled');
+}
+
+// Traversal returns false on cancellation. Stop before treating that as a missing output.
+function withCancellation(
+  check: OutputTargetPredicate,
+  token?: CancellationToken,
+): (targetPath: string) => Promise<boolean> {
+  if (!token) return check;
+  return async (targetPath) => {
+    throwIfCancelled(token);
+    const result = await check(targetPath, token);
+    throwIfCancelled(token);
+    return result;
+  };
+}
+
 export function createTargetResolver(overrides: Partial<TargetResolverDeps> = {}) {
   const deps: TargetResolverDeps = { ...defaultDeps, ...overrides };
 
@@ -204,6 +223,7 @@ export function createTargetResolver(overrides: Partial<TargetResolverDeps> = {}
     },
   ): Promise<ClasspathInfo> {
     try {
+      throwIfCancelled(options.token);
       const outcome = await deps.getClasspathsOutcome(project, {
         projectAnalysis: options.projectAnalysis,
         includeFolderSources: options.includeFolderSources,
@@ -213,6 +233,7 @@ export function createTargetResolver(overrides: Partial<TargetResolverDeps> = {}
         analysisResource: options.analysisResource,
         token: options.token,
       });
+      throwIfCancelled(options.token);
       if (outcome.status === 'unavailable') {
         if (options.logEmpty) {
           deps.logger.log(
@@ -270,7 +291,7 @@ export function createTargetResolver(overrides: Partial<TargetResolverDeps> = {}
   async function resolveOutputPath(
     targetResolutionRoots: string[] | undefined,
     projectRoot: string,
-    hasTargets: (targetPath: string) => Promise<boolean> = deps.hasClassTargets,
+    hasTargets: (targetPath: string) => Promise<boolean>,
     options: ResolveOutputPathOptions = {},
   ): Promise<OutputResolution> {
     const declaredRoots = uniquePaths(targetResolutionRoots ?? []);
@@ -308,6 +329,7 @@ export function createTargetResolver(overrides: Partial<TargetResolverDeps> = {}
     const fallbackOutput = options.findFallbackOutput
       ? await options.findFallbackOutput()
       : await deps.findOutputFolderFromProject(projectRoot, hasTargets, options);
+    throwIfCancelled(options.token);
     if (fallbackOutput) {
       return {
         outputPath: fallbackOutput,
@@ -342,29 +364,31 @@ export function createTargetResolver(overrides: Partial<TargetResolverDeps> = {}
     requiresMappedLooseOutput: boolean,
     isJavaSourceTarget: boolean,
     directTargetHasClassTargets: boolean,
-  ): (targetPath: string) => Promise<boolean> {
+  ): OutputTargetPredicate {
     if (!requiresMappedLooseOutput) {
       if (directTargetHasClassTargets) {
         return deps.hasClassTargets;
       }
-      return (outputRoot: string) =>
+      return (outputRoot, token) =>
         hasMappedJavaSourceTreeClassTarget(
           targetPath,
           outputRoot,
           sourcepaths,
           deps.hasClassTargets,
+          token,
         );
     }
     if (isJavaSourceTarget) {
-      return (outputRoot: string) =>
-        hasJavaSourceClassTarget(targetPath, outputRoot, sourcepaths, deps.hasClassTargets);
+      return (outputRoot, token) =>
+        hasJavaSourceClassTarget(targetPath, outputRoot, sourcepaths, deps.hasClassTargets, token);
     }
-    return (outputRoot: string) =>
+    return (outputRoot, token) =>
       hasJavaSourceDirectoryClassTarget(
         targetPath,
         outputRoot,
         sourcepaths,
         deps.hasLooseClassTargets,
+        token,
       );
   }
 
@@ -382,10 +406,16 @@ export function createTargetResolver(overrides: Partial<TargetResolverDeps> = {}
   async function findMappedOutputWithClasses(
     sourcePath: string,
     classpath: ClasspathInfo,
+    token?: CancellationToken,
   ): Promise<string | undefined> {
     const output = getMappedOutput(sourcePath, classpath);
-    if (!output || !(await deps.isDirectory(output))) return undefined;
-    return (await deps.hasLooseClassTargets(output)) ? output : undefined;
+    if (!output) return undefined;
+
+    const isDirectory = withCancellation(deps.isDirectory, token);
+    if (!(await isDirectory(output))) return undefined;
+
+    const hasLooseTargets = withCancellation(deps.hasLooseClassTargets, token);
+    return (await hasLooseTargets(output)) ? output : undefined;
   }
 
   async function bytecodeSourceFallback(
@@ -423,7 +453,10 @@ export function createTargetResolver(overrides: Partial<TargetResolverDeps> = {}
     kind?: 'artifact',
   ): Promise<TargetResolutionResult> {
     const targetPath = uri.fsPath;
-    const isDirectoryTarget = await deps.isDirectory(targetPath);
+    const hasTargets = withCancellation(deps.hasClassTargets, token);
+    const hasSources = withCancellation(deps.containsJavaSources, token);
+    const isDirectory = withCancellation(deps.isDirectory, token);
+    const isDirectoryTarget = await isDirectory(targetPath);
     const isArchive = !isDirectoryTarget && isArchivePath(targetPath);
     const isClassFile = !isDirectoryTarget && path.extname(targetPath).toLowerCase() === '.class';
     let metadataUri: Uri | undefined = uri;
@@ -472,7 +505,7 @@ export function createTargetResolver(overrides: Partial<TargetResolverDeps> = {}
       isDirectoryTarget &&
       !isBytecode &&
       matchJavaSourceDirectory(`/${relativePath(owningProjectRoot, targetPath)}`)
-        ? await deps.containsJavaSources(targetPath, token)
+        ? await hasSources(targetPath)
         : undefined;
 
     const classpathInfo: ClasspathInfo = metadataUri
@@ -520,7 +553,7 @@ export function createTargetResolver(overrides: Partial<TargetResolverDeps> = {}
       !isBytecode &&
       isDirectoryTarget &&
       (markedSourceFolder ??
-        (await isJavaSourceDirectoryPath(targetPath, sourcepaths, deps.containsJavaSources)));
+        (await isJavaSourceDirectoryPath(targetPath, sourcepaths, hasSources)));
     // Java can match secondary classes that filename-based preflight would miss.
     const useDeclaredOutputs =
       isJavaSourceDirectoryTarget &&
@@ -529,7 +562,7 @@ export function createTargetResolver(overrides: Partial<TargetResolverDeps> = {}
 
     let isBytecodeDirectory = isDirectoryTarget && isBytecode;
     if (isBytecode) {
-      if (!(await deps.hasClassTargets(targetPath))) {
+      if (!(await hasTargets(targetPath))) {
         const message =
           kind === 'artifact'
             ? undefined
@@ -540,15 +573,16 @@ export function createTargetResolver(overrides: Partial<TargetResolverDeps> = {}
       const isJavaSourceTarget = isJavaSourceFile(targetPath);
       const requiresMappedLooseOutput = isJavaSourceTarget || isJavaSourceDirectoryTarget;
       const directTargetHasClassTargets =
-        !requiresMappedLooseOutput && (await deps.hasClassTargets(targetPath));
+        !requiresMappedLooseOutput && (await hasTargets(targetPath));
       isBytecodeDirectory = isDirectoryTarget && directTargetHasClassTargets;
-      const outputHasTargets = createOutputTargetPredicate(
+      const outputPredicate = createOutputTargetPredicate(
         targetPath,
         sourcepaths,
         requiresMappedLooseOutput,
         isJavaSourceTarget,
         directTargetHasClassTargets,
       );
+      const outputHasTargets = withCancellation(outputPredicate, token);
       const outputSelectionOptions = requiresMappedLooseOutput
         ? createJavaSourceOutputSelectionOptions(targetPath, sourcepaths)
         : undefined;
@@ -570,6 +604,7 @@ export function createTargetResolver(overrides: Partial<TargetResolverDeps> = {}
         outputHasTargets,
         {
           ...outputSelectionOptions,
+          token,
           allowFallbackFromUnusableOutput:
             requiresMappedLooseOutput || !directTargetHasClassTargets,
         },
@@ -582,7 +617,7 @@ export function createTargetResolver(overrides: Partial<TargetResolverDeps> = {}
         // Without a filename match, let JDT verify the generated classes.
         const mappedOutput =
           isJavaSourceTarget && !isDirectoryTarget
-            ? await findMappedOutputWithClasses(targetPath, classpathInfo)
+            ? await findMappedOutputWithClasses(targetPath, classpathInfo, token)
             : undefined;
         if (!mappedOutput) {
           return {
@@ -700,26 +735,29 @@ export function createTargetResolver(overrides: Partial<TargetResolverDeps> = {}
     projectRoot: string,
     info: ProjectSourceInfo,
     selection: SourceSelection,
+    token?: CancellationToken,
   ): Promise<string | undefined> {
+    const hasTargets = withCancellation(deps.hasClassTargets, token);
     const blockedParents: string[] = [];
-    const fallback = await deps.findOutputFolderFromProject(projectRoot, async (candidate) => {
+    const checkCandidate = async (candidate: string) => {
       for (const output of info.testOnlyOutputs) {
         if (isPathInsideOrEqual(output, candidate)) return false;
         // Scanning the parent would pick up test bytecode again.
-        if (isPathInsideOrEqual(candidate, output) && (await deps.hasClassTargets(output))) {
+        if (isPathInsideOrEqual(candidate, output) && (await hasTargets(output))) {
           blockedParents.push(candidate);
           return false;
         }
       }
-      return deps.hasClassTargets(candidate);
-    });
+      return hasTargets(candidate);
+    };
+    const fallback = await deps.findOutputFolderFromProject(projectRoot, checkCandidate, { token });
     if (fallback || selection !== 'empty' || !blockedParents.length) return fallback;
 
     // With no selected source roots, only a single artifact directory can be analyzed.
     const candidates = info.runtimeOnlyOutputs.filter((output) =>
       blockedParents.some((parent) => isPathInsideOrEqual(parent, output)),
     );
-    const usable = await filterTargetResolutionRootsWithTargets(candidates, deps.hasClassTargets);
+    const usable = await filterTargetResolutionRootsWithTargets(candidates, hasTargets);
     return usable.length === 1 ? usable[0] : undefined;
   }
 
@@ -728,6 +766,8 @@ export function createTargetResolver(overrides: Partial<TargetResolverDeps> = {}
     workspaceFolder: Uri,
     token?: CancellationToken,
   ): Promise<TargetResolutionResult> {
+    const hasTargets = withCancellation(deps.hasClassTargets, token);
+    const hasLooseTargets = withCancellation(deps.hasLooseClassTargets, token);
     const projectUriString = projectUri.toString();
     const {
       hasVerifiedProjectLink,
@@ -764,18 +804,16 @@ export function createTargetResolver(overrides: Partial<TargetResolverDeps> = {}
     const outputResolution = await resolveOutputPath(
       targetResolutionRoots,
       projectRoot,
-      deps.hasClassTargets,
+      hasTargets,
       {
+        token,
         allowFallbackFromUnusableOutput: true,
         findFallbackOutput: projectSourceInfo?.testOnlyOutputs.length
-          ? () => findProjectFallbackOutput(projectRoot, projectSourceInfo, sourceSelection)
+          ? () => findProjectFallbackOutput(projectRoot, projectSourceInfo, sourceSelection, token)
           : undefined,
       },
     );
-    if (
-      !outputResolution.outputPath ||
-      !(await deps.hasClassTargets(outputResolution.outputPath))
-    ) {
+    if (!outputResolution.outputPath || !(await hasTargets(outputResolution.outputPath))) {
       const logReason = outputResolution.outputPath
         ? `no compiled classes in ${outputResolution.outputPath}`
         : 'no output folder.';
@@ -797,8 +835,7 @@ export function createTargetResolver(overrides: Partial<TargetResolverDeps> = {}
       ...outputResolution.targetResolutionRoots,
     ]);
     const hasLooseOutput =
-      (await filterTargetResolutionRootsWithTargets(classTargetRoots, deps.hasLooseClassTargets))
-        .length > 0;
+      (await filterTargetResolutionRootsWithTargets(classTargetRoots, hasLooseTargets)).length > 0;
     // A filesystem fallback has no usable JDT mapping. Analyze the selected output directly.
     const useLinkedArtifactFallback =
       hasVerifiedProjectLink &&
@@ -1065,10 +1102,11 @@ async function hasJavaSourceClassTarget(
   sourcePath: string,
   outputRoot: string,
   sourcepaths: readonly string[] | undefined,
-  hasClassTarget: (targetPath: string) => Promise<boolean>,
+  hasClassTarget: OutputTargetPredicate,
+  token?: CancellationToken,
 ): Promise<boolean> {
   for (const classPath of resolveJavaSourceClassPaths(sourcePath, outputRoot, sourcepaths)) {
-    if (await hasClassTarget(classPath)) {
+    if (await hasClassTarget(classPath, token)) {
       return true;
     }
   }
@@ -1079,7 +1117,8 @@ async function hasJavaSourceDirectoryClassTarget(
   sourceDir: string,
   outputRoot: string,
   sourcepaths: readonly string[] | undefined,
-  hasLooseClassTarget: (targetPath: string) => Promise<boolean>,
+  hasLooseClassTarget: OutputTargetPredicate,
+  token?: CancellationToken,
 ): Promise<boolean> {
   for (const relativeDir of deriveRelativeJavaSourceDirectoryPaths(sourceDir, sourcepaths)) {
     if (!relativeDir) {
@@ -1089,6 +1128,7 @@ async function hasJavaSourceDirectoryClassTarget(
           outputRoot,
           sourcepaths,
           hasLooseClassTarget,
+          token,
         )
       ) {
         return true;
@@ -1096,7 +1136,7 @@ async function hasJavaSourceDirectoryClassTarget(
       continue;
     }
     const outputDir = path.join(outputRoot, ...relativeDir.split(/[\\/]+/).filter(Boolean));
-    if (await hasLooseClassTarget(outputDir)) {
+    if (await hasLooseClassTarget(outputDir, token)) {
       return true;
     }
   }
@@ -1107,13 +1147,15 @@ async function hasMappedJavaSourceTreeClassTarget(
   sourceDir: string,
   outputRoot: string,
   sourcepaths: readonly string[] | undefined,
-  hasLooseClassTarget: (targetPath: string) => Promise<boolean>,
+  hasLooseClassTarget: OutputTargetPredicate,
+  token?: CancellationToken,
 ): Promise<boolean> {
   return containsMatchingFile(
     sourceDir,
     (sourcePath) =>
       isJavaSourceFile(sourcePath) &&
-      hasJavaSourceClassTarget(sourcePath, outputRoot, sourcepaths, hasLooseClassTarget),
+      hasJavaSourceClassTarget(sourcePath, outputRoot, sourcepaths, hasLooseClassTarget, token),
+    token,
   );
 }
 
