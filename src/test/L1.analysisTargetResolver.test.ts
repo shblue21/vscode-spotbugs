@@ -339,6 +339,52 @@ describe('analysisTargetResolver', () => {
     }
   });
 
+  it('stops at the first loose class match without dropping other project outputs', async () => {
+    const vscode = installVscodeMock();
+    const project = vscode.Uri.file('/workspace/project') as unknown as Uri;
+    const roots = ['/workspace/project/bin', '/workspace/project/generated'];
+    for (const [index, match] of roots.entries()) {
+      const checked: string[] = [];
+      const resolver = createResolver(vscode, {
+        targetResolutionRoots: roots,
+        sourcepaths: ['/workspace/project/src'],
+        hasLooseClassTargets: async (candidate) => {
+          checked.push(candidate);
+          return candidate === match;
+        },
+      });
+
+      const { resolution } = await resolver.resolveProjectAnalysisTargetDetailed(project, project);
+      assert.strictEqual(resolution.status, 'ok');
+      const [input] = resolution.target.unit.inputs;
+      assert.strictEqual(input.kind, 'source');
+      assert.deepStrictEqual(input.resolutionRoots, roots);
+      assert.deepStrictEqual(checked, roots.slice(0, index + 1));
+    }
+  });
+
+  it('stops before the next project output when a loose class check is cancelled', async () => {
+    const vscode = installVscodeMock();
+    const project = vscode.Uri.file('/workspace/project') as unknown as Uri;
+    const token = { isCancellationRequested: false };
+    const checked: string[] = [];
+    const resolver = createResolver(vscode, {
+      targetResolutionRoots: ['/workspace/project/bin', '/workspace/project/generated'],
+      sourcepaths: ['/workspace/project/src'],
+      hasLooseClassTargets: async (candidate) => {
+        checked.push(candidate);
+        token.isCancellationRequested = true;
+        return false;
+      },
+    });
+
+    await assert.rejects(
+      resolver.resolveProjectAnalysisTargetDetailed(project, project, token as CancellationToken),
+      /cancelled/i,
+    );
+    assert.deepStrictEqual(checked, ['/workspace/project/bin']);
+  });
+
   it('verifies linked project sources and uses artifacts only for a filesystem fallback', async () => {
     const vscode = installVscodeMock();
     const { createTargetResolver } =
@@ -369,8 +415,9 @@ describe('analysisTargetResolver', () => {
           issues: [],
         }),
         hasClassTargets: async (candidate) => candidate === bin || candidate === jdt,
-        hasLooseClassTargets: async (_, scanToken) => {
+        hasLooseClassTargets: async (candidate, scanToken) => {
           assert.strictEqual(scanToken, token);
+          assert.strictEqual(candidate, jdt);
           return true;
         },
         findOutputFolderFromProject: async (_projectRoot, _hasTargets, options) => {
@@ -495,6 +542,7 @@ describe('analysisTargetResolver', () => {
       targetResolutionRoots: [workspaceOutput],
       findOutputFolderFromProject: async () => undefined,
       hasClassTargets: async (targetPath: string) => targetPath === workspaceOutput,
+      hasLooseClassTargets: async () => assert.fail('No source paths to map'),
     });
 
     const result = await resolver.resolveProjectAnalysisTargetDetailed(
@@ -507,6 +555,31 @@ describe('analysisTargetResolver', () => {
       result.resolution.status === 'ok' ? result.resolution.target.unit.inputs[0].path : undefined,
       workspaceOutput,
     );
+  });
+
+  it('prefers the declared output when an external build populates it during discovery', async () => {
+    const vscode = installVscodeMock();
+    const project = vscode.Uri.file('/workspace/project') as unknown as Uri;
+    const preferred = '/workspace/project/target/classes';
+    const alternate = '/external/classes';
+    let preferredReady = false;
+    const resolver = createResolver(vscode, {
+      targetResolutionRoots: [preferred, alternate],
+      hasClassTargets: async (candidate) => {
+        if (candidate === alternate) preferredReady = true;
+        return preferredReady;
+      },
+    });
+
+    const { resolution, issues } = await resolver.resolveProjectAnalysisTargetDetailed(
+      project,
+      project,
+    );
+    assert.strictEqual(resolution.status, 'ok');
+    const [input] = resolution.target.unit.inputs;
+    assert.strictEqual(input.path, preferred);
+    assert.deepStrictEqual(input.resolutionRoots, [preferred, alternate]);
+    assert.deepStrictEqual(issues, []);
   });
 
   it('returns accepted output path as the Java source target-resolution root', async () => {
@@ -829,6 +902,28 @@ describe('analysisTargetResolver', () => {
         : undefined,
       ['/workspace/project/target/classes'],
     );
+  });
+
+  it('rejects a fallback output when the matching class disappears after selection', async () => {
+    const vscode = installVscodeMock();
+    const file = vscode.Uri.file(
+      '/workspace/project/src/main/java/demo/Repro.java',
+    ) as unknown as Uri;
+    const output = '/workspace/project/bin';
+    let classExists = true;
+    const resolver = createResolver(vscode, {
+      findOutputFolderFromProject: async (_projectRoot, hasTargets) => {
+        assert.ok(await hasTargets?.(output));
+        classExists = false;
+        return output;
+      },
+      hasClassTargets: async (candidate) =>
+        classExists && candidate === `${output}/demo/Repro.class`,
+    });
+
+    const { resolution, issues } = await resolver.resolveFileAnalysisTargetDetailed(file);
+    assert.strictEqual(resolution.status, 'no-class-targets');
+    assert.deepStrictEqual(issues, []);
   });
 
   it('scopes unregistered source folders without changing analysis roots', async () => {
@@ -1187,32 +1282,42 @@ describe('analysisTargetResolver', () => {
     const token = { isCancellationRequested: false } as CancellationToken;
     const selectedFolder = '/workspace/project/src/main/java/lib';
     const outputRoot = '/workspace/project/target/classes';
-    const scans: string[] = [];
-    const folderLookups: boolean[] = [];
-    const resolver = createResolver(vscode, {
-      isDirectoryTarget: true,
-      projectRootPaths: ['/workspace/project'],
-      outputPath: outputRoot,
-      sourcepaths: ['/workspace/project/src/main/java'],
-      hasClassTargets: async (targetPath: string) => targetPath === selectedFolder,
-      containsJavaSources: async (selected, scanToken) => {
-        assert.strictEqual(scanToken, token);
-        scans.push(selected);
-        return false;
-      },
-      onClasspathProject: (_, options) => folderLookups.push(!!options?.includeFolderSources),
-    });
+    for (const outputHasClasses of [false, true]) {
+      const scans: string[] = [];
+      let outputChecks = 0;
+      const folderLookups: boolean[] = [];
+      const resolver = createResolver(vscode, {
+        isDirectoryTarget: true,
+        projectRootPaths: ['/workspace/project'],
+        outputPath: outputRoot,
+        sourcepaths: ['/workspace/project/src/main/java'],
+        hasClassTargets: async (targetPath) => {
+          if (targetPath === outputRoot) {
+            outputChecks++;
+            return outputHasClasses;
+          }
+          return targetPath === selectedFolder;
+        },
+        containsJavaSources: async (selected, scanToken) => {
+          assert.strictEqual(scanToken, token);
+          scans.push(selected);
+          return false;
+        },
+        onClasspathProject: (_, options) => folderLookups.push(!!options?.includeFolderSources),
+      });
 
-    const result = await resolver.resolveFileAnalysisTargetDetailed(
-      vscode.Uri.file(selectedFolder) as any,
-      token,
-    );
+      const result = await resolver.resolveFileAnalysisTargetDetailed(
+        vscode.Uri.file(selectedFolder) as any,
+        token,
+      );
 
-    assert.strictEqual(result.resolution.status, 'ok');
-    assert.strictEqual(result.resolution.target.isJavaSourceDirectory, undefined);
-    assert.strictEqual(result.resolution.target.unit.inputs[0].path, selectedFolder);
-    assert.deepStrictEqual(scans, [selectedFolder]);
-    assert.deepStrictEqual(folderLookups, [false]);
+      assert.strictEqual(result.resolution.status, 'ok');
+      assert.strictEqual(result.resolution.target.isJavaSourceDirectory, undefined);
+      assert.strictEqual(result.resolution.target.unit.inputs[0].path, selectedFolder);
+      assert.deepStrictEqual(scans, [selectedFolder]);
+      assert.strictEqual(outputChecks, 1);
+      assert.deepStrictEqual(folderLookups, [false]);
+    }
   });
 
   it('rejects non-source folders without direct or mapped analysis targets', async () => {
