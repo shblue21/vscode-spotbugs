@@ -6,6 +6,12 @@ import type { CancellationToken, Uri } from 'vscode';
 import type { ClasspathLookupOutcome } from '../lsp/javaLsOutcome';
 import type { SourceLookupContext } from '../model/analysisExecutionUnit';
 import type { AnalyzedSources } from '../model/analysisMetadata';
+import {
+  hasLooseClassTargets,
+  type findOutputFolderFromProject,
+  type OutputFolderSelectionOptions,
+  type OutputTargetPredicate,
+} from '../workspace/outputResolver';
 import { relativePath } from '../workspace/pathIdentity';
 import { installVscodeMock, resetVscodeMock } from './helpers/mockVscode';
 
@@ -112,6 +118,46 @@ describe('analysisTargetResolver', () => {
 
     assert.strictEqual(result.resolution.status, 'ok');
     assert.deepStrictEqual(result.issues, []);
+  });
+
+  it('stops before checking another output when a successful project check is cancelled', async () => {
+    const vscode = installVscodeMock();
+    const project = vscode.Uri.file('/workspace/project') as unknown as Uri;
+    const token = { isCancellationRequested: false };
+    const checked: string[] = [];
+    const resolver = createResolver(vscode, {
+      targetResolutionRoots: ['/workspace/project/bin', '/workspace/project/out'],
+      hasClassTargets: async (candidate, scanToken) => {
+        assert.strictEqual(scanToken, token);
+        checked.push(candidate);
+        token.isCancellationRequested = true;
+        return true;
+      },
+    });
+
+    await assert.rejects(
+      resolver.resolveProjectAnalysisTargetDetailed(project, project, token as CancellationToken),
+      /cancelled/i,
+    );
+    assert.deepStrictEqual(checked, ['/workspace/project/bin']);
+  });
+
+  it('discards a direct artifact match cancelled during the last check', async () => {
+    const vscode = installVscodeMock();
+    const archive = vscode.Uri.file('/workspace/app.jar') as unknown as Uri;
+    const token = { isCancellationRequested: false };
+    const resolver = createResolver(vscode, {
+      hasClassTargets: async (_, scanToken) => {
+        assert.strictEqual(scanToken, token);
+        token.isCancellationRequested = true;
+        return true;
+      },
+    });
+
+    await assert.rejects(
+      resolver.resolveFileAnalysisTargetDetailed(archive, token as CancellationToken, 'artifact'),
+      /cancelled/i,
+    );
   });
 
   it('does not emit OUTPUT_FALLBACK_USED when fallback cannot resolve a usable output folder', async () => {
@@ -302,6 +348,7 @@ describe('analysisTargetResolver', () => {
     const bin = '/workspace/app/bin';
     const jdt = '/jdt/app/bin';
     const empty = '/jdt/empty';
+    const token = { isCancellationRequested: false } as CancellationToken;
     const resolve = async (
       outputs: string[],
       mappedOutput: string,
@@ -322,12 +369,19 @@ describe('analysisTargetResolver', () => {
           issues: [],
         }),
         hasClassTargets: async (candidate) => candidate === bin || candidate === jdt,
-        hasLooseClassTargets: async () => true,
-        findOutputFolderFromProject: async () => bin,
+        hasLooseClassTargets: async (_, scanToken) => {
+          assert.strictEqual(scanToken, token);
+          return true;
+        },
+        findOutputFolderFromProject: async (_projectRoot, _hasTargets, options) => {
+          assert.strictEqual(options?.token, token);
+          return bin;
+        },
       });
       const { resolution, issues } = await resolver.resolveProjectAnalysisTargetDetailed(
         project,
         project,
+        token,
       );
       assert.strictEqual(resolution.status, 'ok');
       const unit = resolution.target.unit;
@@ -657,7 +711,12 @@ describe('analysisTargetResolver', () => {
     const other = path.join(root, 'other');
     const file = vscode.Uri.file(path.join(nested, 'demo', 'Definitions.java')) as unknown as Uri;
     const mappings: Record<string, string> = { [src]: other };
+    const token = { isCancellationRequested: false } as CancellationToken;
     const resolver = createTargetResolver({
+      hasLooseClassTargets: async (candidate, scanToken) => {
+        assert.strictEqual(scanToken, token);
+        return hasLooseClassTargets(candidate, scanToken);
+      },
       getClasspathsOutcome: async () => ({
         status: 'resolved',
         issues: [],
@@ -673,7 +732,8 @@ describe('analysisTargetResolver', () => {
       findOutputFolderFromProject: async () => undefined,
       getWorkspaceFolder: () => undefined,
     });
-    const resolve = async () => (await resolver.resolveFileAnalysisTargetDetailed(file)).resolution;
+    const resolve = async () =>
+      (await resolver.resolveFileAnalysisTargetDetailed(file, token)).resolution;
     try {
       fs.mkdirSync(path.dirname(file.fsPath), { recursive: true });
       fs.writeFileSync(file.fsPath, 'package demo; class Broken {}');
@@ -687,8 +747,10 @@ describe('analysisTargetResolver', () => {
       assert.strictEqual((await resolve()).status, 'no-class-targets');
 
       mappings[nested] = output;
-      const { resolution: resolved, issues } =
-        await resolver.resolveFileAnalysisTargetDetailed(file);
+      const { resolution: resolved, issues } = await resolver.resolveFileAnalysisTargetDetailed(
+        file,
+        token,
+      );
       assert.strictEqual(resolved.status, 'ok');
       assert.deepStrictEqual(issues, []);
       assert.strictEqual(resolved.target.isJavaSourceDirectory, undefined);
@@ -741,10 +803,7 @@ describe('analysisTargetResolver', () => {
     const vscode = installVscodeMock();
     const resolver = createResolver(vscode, {
       targetResolutionRoots: [],
-      findOutputFolderFromProject: async (
-        _projectRoot: string,
-        hasTargets?: (targetPath: string) => Promise<boolean>,
-      ) => {
+      findOutputFolderFromProject: async (_projectRoot, hasTargets) => {
         for (const candidate of [
           '/workspace/project/build/classes/java/main',
           '/workspace/project/target/classes',
@@ -1070,10 +1129,7 @@ describe('analysisTargetResolver', () => {
         projectRootPaths: ['/workspace/project'],
         outputPath: archiveOutput,
         targetResolutionRoots: [],
-        findOutputFolderFromProject: async (
-          _projectRoot: string,
-          hasTargets?: (targetPath: string) => Promise<boolean>,
-        ) => {
+        findOutputFolderFromProject: async (_projectRoot, hasTargets) => {
           for (const candidate of [archiveOutput, looseOutput]) {
             if (!hasTargets || (await hasTargets(candidate))) {
               return candidate;
@@ -1332,6 +1388,46 @@ describe('analysisTargetResolver', () => {
     }
   });
 
+  it('stops walking an unmapped source tree when a class check is cancelled', async () => {
+    const vscode = installVscodeMock();
+    const root = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'spotbugs-source-cancel-'));
+    const src = path.join(root, 'custom');
+    const token = { isCancellationRequested: false };
+    let checks = 0;
+    try {
+      await fs.promises.mkdir(src);
+      await fs.promises.writeFile(path.join(src, 'A.java'), '');
+      await fs.promises.writeFile(path.join(src, 'B.java'), '');
+      const resolver = createResolver(vscode, {
+        outputPath: path.join(root, 'bin'),
+        sourcepaths: [src],
+        projectRootPaths: [root],
+        isDirectoryTarget: true,
+        containsJavaSources: async (_, scanToken) => {
+          assert.strictEqual(scanToken, token);
+          return true;
+        },
+        hasLooseClassTargets: async (_, scanToken) => {
+          assert.strictEqual(scanToken, token);
+          checks++;
+          token.isCancellationRequested = true;
+          return false;
+        },
+      });
+
+      await assert.rejects(
+        resolver.resolveFileAnalysisTargetDetailed(
+          vscode.Uri.file(src) as unknown as Uri,
+          token as CancellationToken,
+        ),
+        /cancelled/i,
+      );
+      assert.strictEqual(checks, 1);
+    } finally {
+      await fs.promises.rm(root, { recursive: true, force: true });
+    }
+  });
+
   it('requires matching classes for an exact source root without an output mapping', async () => {
     const vscode = installVscodeMock();
     const tempRoot = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'spotbugs-source-root-'));
@@ -1417,15 +1513,13 @@ describe('analysisTargetResolver', () => {
 
   it('applies Java source-set ranking to project output folder fallback', async () => {
     const vscode = installVscodeMock();
+    const token = { isCancellationRequested: false } as CancellationToken;
     const mainOutput = '/workspace/project/target/classes';
     const testOutput = '/workspace/project/target/test-classes';
     const resolver = createResolver(vscode, {
       targetResolutionRoots: [],
-      findOutputFolderFromProject: async (
-        _projectRoot: string,
-        hasTargets?: (targetPath: string) => Promise<boolean>,
-        options?: OutputFolderSelectionOptions,
-      ) => {
+      findOutputFolderFromProject: async (_projectRoot, hasTargets, options) => {
+        assert.strictEqual(options?.token, token);
         for (const candidate of rankRoots([mainOutput, testOutput], options)) {
           if (!hasTargets || (await hasTargets(candidate))) {
             return candidate;
@@ -1440,6 +1534,7 @@ describe('analysisTargetResolver', () => {
 
     const result = await resolver.resolveFileAnalysisTargetDetailed(
       vscode.Uri.file('/workspace/project/src/test/java/demo/Foo.java') as any,
+      token,
     );
 
     assert.deepStrictEqual(
@@ -2266,13 +2361,9 @@ function createResolverDeps(
     outputPath?: string;
     runtimeClasspaths?: string[];
     targetResolutionRoots?: string[];
-    findOutputFolderFromProject?: (
-      projectRoot: string,
-      hasTargets?: (targetPath: string) => Promise<boolean>,
-      options?: OutputFolderSelectionOptions,
-    ) => Promise<string | undefined>;
-    hasClassTargets?: (targetPath: string) => Promise<boolean>;
-    hasLooseClassTargets?: (targetPath: string) => Promise<boolean>;
+    findOutputFolderFromProject?: typeof findOutputFolderFromProject;
+    hasClassTargets?: OutputTargetPredicate;
+    hasLooseClassTargets?: OutputTargetPredicate;
     containsJavaSources?: (targetPath: string, token?: CancellationToken) => Promise<boolean>;
     sourcepaths?: string[];
     sourceOutputs?: Record<string, string>;
@@ -2336,10 +2427,6 @@ function createResolverDeps(
     logger: { log: () => undefined } as any,
   };
 }
-
-type OutputFolderSelectionOptions = {
-  rankCandidate?: (candidate: { targetPath: string; index: number }) => number;
-};
 
 function rankRoots(
   roots: readonly string[],

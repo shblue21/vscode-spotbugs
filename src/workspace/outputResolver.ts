@@ -25,7 +25,10 @@ const DEFAULT_OUTPUT_DIRS = [
   'classes',
 ];
 
-type OutputTargetPredicate = (targetPath: string) => Promise<boolean>;
+export type OutputTargetPredicate = (
+  targetPath: string,
+  token?: CancellationToken,
+) => Promise<boolean>;
 
 interface OutputFolderCandidate {
   targetPath: string;
@@ -33,6 +36,7 @@ interface OutputFolderCandidate {
 }
 
 export interface OutputFolderSelectionOptions {
+  token?: CancellationToken;
   rankCandidate?: (candidate: OutputFolderCandidate) => number;
 }
 
@@ -85,6 +89,7 @@ export async function findOutputFolderFromProject(
   hasTargets: OutputTargetPredicate = hasClassTargets,
   options: OutputFolderSelectionOptions = {},
 ): Promise<string | undefined> {
+  const { token } = options;
   const candidates = orderOutputFolderCandidates(
     DEFAULT_OUTPUT_DIRS.map((relativePath, index) => ({
       targetPath: path.join(projectRoot, relativePath),
@@ -93,10 +98,14 @@ export async function findOutputFolderFromProject(
     options,
   );
   for (const candidate of candidates) {
+    if (token?.isCancellationRequested) return undefined;
     if (!(await isDirectory(candidate.targetPath))) {
       continue;
     }
-    if (await hasTargets(candidate.targetPath)) {
+
+    if (token?.isCancellationRequested) return undefined;
+    const found = await hasTargets(candidate.targetPath, token);
+    if (found && !token?.isCancellationRequested) {
       return candidate.targetPath;
     }
   }

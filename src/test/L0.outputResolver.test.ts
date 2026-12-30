@@ -146,6 +146,36 @@ describe('outputResolver', () => {
     });
   });
 
+  it('stops before checking targets or later candidates when a directory check is cancelled', async () => {
+    for (const exists of [false, true]) {
+      await withTempDir(async (dir) => {
+        const token = { isCancellationRequested: false };
+        const first = path.join(dir, 'build', 'classes', 'java', 'main');
+        if (exists) await fs.promises.mkdir(first, { recursive: true });
+        const checked: string[] = [];
+        const originalStat = fs.promises.stat;
+        try {
+          fs.promises.stat = new Proxy(originalStat, {
+            apply(target, receiver, args) {
+              checked.push(args[0]);
+              token.isCancellationRequested = true;
+              return Reflect.apply(target, receiver, args);
+            },
+          });
+          const found = await findOutputFolderFromProject(
+            dir,
+            async () => assert.fail('Unexpected target check after cancellation'),
+            { token: token as CancellationToken },
+          );
+          assert.strictEqual(found, undefined);
+          assert.deepStrictEqual(checked, [first]);
+        } finally {
+          fs.promises.stat = originalStat;
+        }
+      });
+    }
+  });
+
   it('finds default output folders with archive bytecode targets', async () => {
     await withTempDir(async (dir) => {
       const outputDir = path.join(dir, 'build', 'classes', 'java', 'main');
