@@ -230,6 +230,8 @@
   "SpotBugs could not verify the compiled classes for this file. Save the file and rebuild the project with the Java extension.": "SpotBugs가 이 파일에서 생성된 클래스를 확인할 수 없습니다. 파일을 저장하고 Java 확장에서 프로젝트를 다시 빌드하세요.",
   "SpotBugs could not find compiled classes to analyze. Run a manual build, then try again.": "SpotBugs가 분석할 컴파일된 클래스를 찾을 수 없습니다. 직접 빌드한 뒤 다시 시도하세요.",
   "Skipped {0} of {1} projects because no compiled classes were found.": "컴파일된 클래스가 없어 전체 {1}개 프로젝트 중 {0}개를 건너뛰었습니다.",
+  "Skipped {0} of {1} projects because only test sources are registered.": "전체 {1}개 프로젝트 중 테스트 소스만 등록된 {0}개를 건너뛰었습니다.",
+  "Skipped {0} of {1} projects. Test sources only: {2}. No classes to analyze: {3}.": "전체 {1}개 프로젝트 중 {0}개를 건너뛰었습니다. 테스트 전용 {2}개, 분석 대상 클래스 없음 {3}개.",
   "SpotBugs: Workspace analysis failed. Failed projects: {0}.": "SpotBugs: 워크스페이스 분석 실패 - 프로젝트 {0}개가 실패했습니다.",
   "See the SpotBugs view for project errors.": "프로젝트 오류는 SpotBugs 보기에서 확인하세요.",
   "Successful projects produced no findings.": "분석에 성공한 프로젝트에서는 Finding이 발견되지 않았습니다.",

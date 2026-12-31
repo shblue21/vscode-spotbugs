@@ -13,11 +13,14 @@ export interface AnalysisNotice {
 
 type AnalysisFailureKind = 'target' | 'invalid-json' | 'analysis-error';
 
+export type ProjectSkipReason = 'test-only' | 'no-usable-output';
+
 interface AnalysisFailure {
   kind: AnalysisFailureKind;
   level: AnalysisNoticeLevel;
   message: string;
   code?: string;
+  skipReason?: ProjectSkipReason;
 }
 
 export interface ResolvedFindings {

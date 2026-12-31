@@ -59,9 +59,11 @@ describe('analysisService', () => {
     spotbugsClient = require('../lsp/spotbugsClient');
     const originalResolver = { ...resolverModule };
     const originalClient = { ...spotbugsClient };
+    const originalTranslate = vscode.l10n.t;
     restoreMocks = () => {
       Object.assign(resolverModule, originalResolver);
       Object.assign(spotbugsClient, originalClient);
+      vscode.l10n.t = originalTranslate;
     };
     service = require('../services/analysisService');
     planAnalysis = require('../services/analysisPlanner').planAnalysis;
@@ -339,27 +341,31 @@ describe('analysisService', () => {
   });
 
   it('reports projects without class targets as skipped and preserves their resolution issues', async () => {
-    resolverModule.resolveProjectAnalysisTargetDetailed = (async (projectUri) => ({
-      resolution: {
-        status: 'no-class-targets',
-        errorCode: NO_CLASS_TARGETS_CODE,
-        message: `No classes for ${projectUri.toString()}`,
-      },
-      issues: [
-        {
-          code: projectUri.toString().includes('project-a')
-            ? 'JAVA_LS_REQUEST_FAILED'
-            : 'JAVA_LS_EMPTY_RUNTIME_CLASSPATH',
-          level: 'warn',
-          source: 'java-ls',
-          phase: 'get-classpaths',
-          message: 'Resolution issue',
+    const config = { getAnalysisSettings: () => ({ effort: 'default' }) } as any;
+    vscode.l10n.t = (message) => `translated: ${message}`;
+    resolverModule.resolveProjectAnalysisTargetDetailed = async (projectUri) => {
+      const isProjectA = projectUri.toString().includes('project-a');
+      return {
+        resolution: {
+          status: 'no-class-targets',
+          errorCode: NO_CLASS_TARGETS_CODE,
+          reason: isProjectA ? 'test-only' : 'no-usable-output',
+          message: `No classes for ${projectUri.toString()}`,
         },
-      ],
-    })) as typeof resolverModule.resolveProjectAnalysisTargetDetailed;
+        issues: [
+          {
+            code: isProjectA ? 'JAVA_LS_REQUEST_FAILED' : 'JAVA_LS_EMPTY_RUNTIME_CLASSPATH',
+            level: 'warn',
+            source: 'java-ls',
+            phase: 'get-classpaths',
+            message: 'Resolution issue',
+          },
+        ],
+      };
+    };
 
     const detailed = await service.analyzeWorkspaceFromProjectsDetailed(
-      { getAnalysisSettings: () => ({ effort: 'default' }) } as any,
+      config,
       vscode.Uri.file('/workspace') as any,
       ['file:///workspace/project-a', 'file:///workspace/project-b'],
     );
@@ -371,6 +377,20 @@ describe('analysisService', () => {
       detailed.results.map((project) => projectReportRun(project).analysisStatus),
       ['skipped', 'skipped'],
     );
+    const [testOnly, missing] = detailed.results;
+    assert.strictEqual(testOnly.skipReason, 'test-only');
+    assert.strictEqual(
+      testOnly.error,
+      'translated: Only test sources are registered. Project analysis skips test sources.',
+    );
+    assert.strictEqual(missing.skipReason, 'no-usable-output');
+    assert.strictEqual(missing.error, `translated: No classes for ${missing.projectUri}`);
+
+    const single = await service.analyzeFileDetailed(config, {
+      kind: 'project',
+      resource: vscode.Uri.parse(testOnly.projectUri) as unknown as Uri,
+    });
+    assert.strictEqual(single.outcome.failure?.message, testOnly.error);
   });
 
   it('keeps class coverage after a source lookup failure in a complete run', async () => {
@@ -526,6 +546,7 @@ describe('analysisService', () => {
       project.toString(),
     ]);
     assert.strictEqual(skipped.results[0].analysisIncomplete, true);
+    assert.strictEqual(skipped.results[0].skipReason, undefined);
     const report = projectReportRun(skipped.results[0]);
     assert.strictEqual(report.analysisStatus, 'skipped');
     assert.strictEqual(report.analysisIncomplete, undefined);

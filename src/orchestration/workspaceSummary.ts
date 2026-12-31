@@ -19,39 +19,24 @@ export function buildWorkspaceCompletionNotices(
   options: WorkspaceNoticeOptions = {},
 ): AnalysisNotice[] {
   const { resolutionIssues = [], projectWarnings = [], retainedDiagnostics } = options;
-  const skippedCount = projectResults.filter(
-    (result) => projectFailureStatus(result) === 'skipped',
-  ).length;
+  const skipped = projectResults.filter((result) => projectFailureStatus(result) === 'skipped');
+  const skippedCount = skipped.length;
   const failedCount = projectResults.filter(
     (result) => projectFailureStatus(result) === 'failed',
   ).length;
   const succeededCount = projectResults.length - skippedCount - failedCount;
-  const hasTerminalFailure =
-    (projectResults.length > 0 && skippedCount === projectResults.length) ||
-    (failedCount > 0 && succeededCount === 0);
+  const hasTerminalFailure = projectResults.length > 0 && succeededCount === 0;
   const projectWarningSentence = buildProjectWarningSentence(projectWarnings);
   const retainedDiagnosticsSentence = buildRetainedDiagnosticsSentence(retainedDiagnostics);
   const hasIncompleteAnalysis = projectResults.some((result) => result.analysisIncomplete);
   const notices: AnalysisNotice[] = [];
 
-  const skippedMessage =
-    skippedCount > 0 && skippedCount < projectResults.length
-      ? l10n.t(
-          'Skipped {0} of {1} projects because no compiled classes were found.',
-          skippedCount,
-          projectResults.length,
-        )
-      : '';
+  const skippedMessage = buildSkippedMessage(skipped, projectResults.length, failedCount === 0);
+  if (failedCount === 0 && skippedCount > 0) {
+    notices.push({ level: 'warn', message: skippedMessage + projectWarningSentence });
+  }
 
-  if (projectResults.length > 0 && skippedCount === projectResults.length) {
-    notices.push({
-      level: 'warn',
-      message:
-        l10n.t(
-          'SpotBugs could not find compiled classes to analyze. Run a manual build, then try again.',
-        ) + projectWarningSentence,
-    });
-  } else if (failedCount > 0) {
+  if (failedCount > 0) {
     const skippedSentence = skippedMessage ? ` ${skippedMessage}` : '';
     if (succeededCount === 0) {
       notices.push({
@@ -76,18 +61,7 @@ export function buildWorkspaceCompletionNotices(
           retainedDiagnosticsSentence,
       });
     }
-  } else {
-    if (skippedCount > 0) {
-      notices.push({
-        level: 'warn',
-        message:
-          skippedMessage +
-          ' ' +
-          l10n.t('Run a manual build, then try again.') +
-          projectWarningSentence,
-      });
-    }
-
+  } else if (!hasTerminalFailure) {
     notices.push({
       level: projectWarningSentence.length > 0 && skippedCount === 0 ? 'warn' : 'info',
       message:
@@ -111,6 +85,45 @@ export function buildWorkspaceCompletionNotices(
     }),
   );
   return dedupeNotices(notices);
+}
+
+function buildSkippedMessage(
+  skipped: readonly ProjectResult[],
+  total: number,
+  includeBuildHint: boolean,
+): string {
+  const count = skipped.length;
+  if (count === 0) return '';
+
+  const testOnlyCount = skipped.filter((project) => project.skipReason === 'test-only').length;
+  if (count === testOnlyCount) {
+    return l10n.t(
+      'Skipped {0} of {1} projects because only test sources are registered.',
+      count,
+      total,
+    );
+  }
+  if (testOnlyCount > 0) {
+    return l10n.t(
+      'Skipped {0} of {1} projects. Test sources only: {2}. No classes to analyze: {3}.',
+      count,
+      total,
+      testOnlyCount,
+      count - testOnlyCount,
+    );
+  }
+  if (count === total) {
+    return l10n.t(
+      'SpotBugs could not find compiled classes to analyze. Run a manual build, then try again.',
+    );
+  }
+
+  const message = l10n.t(
+    'Skipped {0} of {1} projects because no compiled classes were found.',
+    count,
+    total,
+  );
+  return includeBuildHint ? message + ' ' + l10n.t('Run a manual build, then try again.') : message;
 }
 
 function buildProjectWarningSentence(projectWarnings: ProjectAnalysisWarning[]): string {

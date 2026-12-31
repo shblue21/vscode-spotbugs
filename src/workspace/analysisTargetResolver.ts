@@ -8,6 +8,7 @@ import type {
   ProjectLookupPolicy,
   ProjectSourceLookup,
 } from '../model/analysisExecutionUnit';
+import type { ProjectSkipReason } from '../model/analysisOutcome';
 import type { DiagnosticUpdateScope } from '../model/diagnosticScope';
 import { requestJavaProjectSettings } from '../lsp/javaLsGateway';
 import type { AnalysisResolutionIssue } from '../lsp/javaLsOutcome';
@@ -70,7 +71,7 @@ interface TargetResolutionFailure {
   status: 'no-class-targets';
   errorCode: string;
   message: string;
-  reason?: 'test-only' | 'no-usable-output';
+  reason?: ProjectSkipReason;
   declaredOutputPaths?: readonly string[];
 }
 
