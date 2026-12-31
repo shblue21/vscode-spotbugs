@@ -16,51 +16,30 @@ import { relativePath } from '../workspace/pathIdentity';
 import { installVscodeMock, resetVscodeMock } from './helpers/mockVscode';
 
 describe('analysisTargetResolver', () => {
+  const vscode = installVscodeMock();
+
   beforeEach(() => {
-    installVscodeMock();
     resetVscodeMock();
   });
 
   it('propagates classpath issues and emits OUTPUT_FALLBACK_USED when output fallback succeeds', async () => {
-    const vscode = installVscodeMock();
-    const resolverModule =
-      require('../workspace/analysisTargetResolver') as typeof import('../workspace/analysisTargetResolver');
-    const resolver = resolverModule.createTargetResolver({
-      getClasspathsOutcome: async () => ({
-        status: 'resolved',
-        classpath: {
-          sourceSelection: 'unknown' as const,
-          projectRoot: 'file:///workspace/project',
-          runtimeClasspaths: ['/deps/classes'],
-          targetResolutionRoots: [],
-          sourcepaths: [],
+    const resolver = createResolver(vscode, {
+      runtimeClasspaths: ['/deps/classes'],
+      issues: [
+        {
+          code: 'JAVA_LS_NO_RESULT',
+          level: 'warn',
+          source: 'java-ls',
+          phase: 'get-classpaths',
+          message: 'Java LS classpath lookup returned no usable result.',
         },
-        issues: [
-          {
-            code: 'JAVA_LS_NO_RESULT',
-            level: 'warn',
-            source: 'java-ls',
-            phase: 'get-classpaths',
-            message: 'Java LS classpath lookup returned no usable result.',
-          },
-        ],
-      }),
+      ],
       findOutputFolderFromProject: async () => '/workspace/project/target/classes',
-      hasClassTargets: async () => true,
-      isBytecodeTarget: () => false,
-      getWorkspaceFolder: () =>
-        ({
-          name: 'workspace',
-          index: 0,
-          uri: vscode.Uri.file('/workspace') as any,
-        }) as any,
-      dirname: path.dirname,
-      logger: { log: () => undefined } as any,
     });
 
     const result = await resolver.resolveProjectAnalysisTargetDetailed(
-      vscode.Uri.file('/workspace/project') as any,
-      vscode.Uri.file('/workspace') as any,
+      vscode.Uri.file('/workspace/project') as unknown as Uri,
+      vscode.Uri.file('/workspace') as unknown as Uri,
     );
 
     assert.strictEqual(result.resolution.status, 'ok');
@@ -78,42 +57,21 @@ describe('analysisTargetResolver', () => {
       result.issues.map((issue) => issue.code),
       ['JAVA_LS_NO_RESULT', 'OUTPUT_FALLBACK_USED'],
     );
+    assert.deepStrictEqual(result.resolution.target.unit.environment.runtimeClasspaths, [
+      '/deps/classes',
+    ]);
   });
 
   it('does not emit OUTPUT_FALLBACK_USED when Java LS output metadata is already present', async () => {
-    const vscode = installVscodeMock();
-    const resolverModule =
-      require('../workspace/analysisTargetResolver') as typeof import('../workspace/analysisTargetResolver');
-    const resolver = resolverModule.createTargetResolver({
-      getClasspathsOutcome: async () => ({
-        status: 'resolved',
-        classpath: {
-          sourceSelection: 'unknown' as const,
-          projectRoot: 'file:///workspace/project',
-          runtimeClasspaths: ['/deps/classes'],
-          targetResolutionRoots: ['/workspace/project/build/classes'],
-          sourcepaths: [],
-        },
-        issues: [],
-      }),
-      findOutputFolderFromProject: async () => {
-        throw new Error('findOutputFolderFromProject should not be called');
-      },
-      hasClassTargets: async () => true,
-      isBytecodeTarget: () => false,
-      getWorkspaceFolder: () =>
-        ({
-          name: 'workspace',
-          index: 0,
-          uri: vscode.Uri.file('/workspace') as any,
-        }) as any,
-      dirname: path.dirname,
-      logger: { log: () => undefined } as any,
+    const resolver = createResolver(vscode, {
+      runtimeClasspaths: ['/deps/classes'],
+      targetResolutionRoots: ['/workspace/project/build/classes'],
+      findOutputFolderFromProject: async () => assert.fail('Unexpected output fallback'),
     });
 
     const result = await resolver.resolveProjectAnalysisTargetDetailed(
-      vscode.Uri.file('/workspace/project') as any,
-      vscode.Uri.file('/workspace') as any,
+      vscode.Uri.file('/workspace/project') as unknown as Uri,
+      vscode.Uri.file('/workspace') as unknown as Uri,
     );
 
     assert.strictEqual(result.resolution.status, 'ok');
@@ -121,7 +79,6 @@ describe('analysisTargetResolver', () => {
   });
 
   it('stops before checking another output when a successful project check is cancelled', async () => {
-    const vscode = installVscodeMock();
     const project = vscode.Uri.file('/workspace/project') as unknown as Uri;
     const token = { isCancellationRequested: false };
     const checked: string[] = [];
@@ -143,7 +100,6 @@ describe('analysisTargetResolver', () => {
   });
 
   it('discards a direct artifact match cancelled during the last check', async () => {
-    const vscode = installVscodeMock();
     const archive = vscode.Uri.file('/workspace/app.jar') as unknown as Uri;
     const token = { isCancellationRequested: false };
     const resolver = createResolver(vscode, {
@@ -161,7 +117,6 @@ describe('analysisTargetResolver', () => {
   });
 
   it('propagates cancellation when output fallback returns no folder', async () => {
-    const vscode = installVscodeMock();
     const project = vscode.Uri.file('/workspace/project') as unknown as Uri;
     const token = { isCancellationRequested: false };
     const resolver = createResolver(vscode, {
@@ -179,37 +134,15 @@ describe('analysisTargetResolver', () => {
   });
 
   it('does not emit OUTPUT_FALLBACK_USED when fallback cannot resolve a usable output folder', async () => {
-    const vscode = installVscodeMock();
-    const resolverModule =
-      require('../workspace/analysisTargetResolver') as typeof import('../workspace/analysisTargetResolver');
-    const resolver = resolverModule.createTargetResolver({
-      getClasspathsOutcome: async () => ({
-        status: 'resolved',
-        classpath: {
-          sourceSelection: 'unknown' as const,
-          projectRoot: 'file:///workspace/project',
-          runtimeClasspaths: ['/deps/classes'],
-          targetResolutionRoots: ['/workspace/project/target/classes'],
-          sourcepaths: [],
-        },
-        issues: [],
-      }),
-      findOutputFolderFromProject: async () => undefined,
+    const resolver = createResolver(vscode, {
+      runtimeClasspaths: ['/deps/classes'],
+      targetResolutionRoots: ['/workspace/project/target/classes'],
       hasClassTargets: async () => false,
-      isBytecodeTarget: () => false,
-      getWorkspaceFolder: () =>
-        ({
-          name: 'workspace',
-          index: 0,
-          uri: vscode.Uri.file('/workspace') as any,
-        }) as any,
-      dirname: path.dirname,
-      logger: { log: () => undefined } as any,
     });
 
     const result = await resolver.resolveProjectAnalysisTargetDetailed(
-      vscode.Uri.file('/workspace/project') as any,
-      vscode.Uri.file('/workspace') as any,
+      vscode.Uri.file('/workspace/project') as unknown as Uri,
+      vscode.Uri.file('/workspace') as unknown as Uri,
     );
 
     assert.strictEqual(result.resolution.status, 'no-class-targets');
@@ -253,7 +186,6 @@ describe('analysisTargetResolver', () => {
     },
   ]) {
     it(`classifies ${name} as ${expectedKind} diagnostic scope`, async () => {
-      const vscode = installVscodeMock();
       const resolver = createResolver(vscode, {
         outputPath: '/workspace/project/target/classes',
       });
@@ -263,7 +195,6 @@ describe('analysisTargetResolver', () => {
   }
 
   it('classifies alternate output root subfolders as returned-files diagnostic scope', async () => {
-    const vscode = installVscodeMock();
     const resolver = createResolver(vscode, {
       outputPath: '/workspace/project/target/classes',
       runtimeClasspaths: ['/workspace/project/deps/library.jar'],
@@ -282,7 +213,6 @@ describe('analysisTargetResolver', () => {
   });
 
   it('classifies derived output subfolders as returned-files when classpath output is absent', async () => {
-    const vscode = installVscodeMock();
     const derivedOutputPath = '/workspace/project/build/classes/java/main';
     const resolver = createResolver(vscode, {
       runtimeClasspaths: ['/workspace/project/deps/library.jar'],
@@ -299,7 +229,6 @@ describe('analysisTargetResolver', () => {
   });
 
   it('classifies bytecode and archive analysis as returned-files diagnostic scope', async () => {
-    const vscode = installVscodeMock();
     const resolver = createResolver(vscode, {});
 
     for (const targetPath of [
@@ -312,7 +241,6 @@ describe('analysisTargetResolver', () => {
   });
 
   it('rejects Java source analysis when archive-only output has no mapped class fallback', async () => {
-    const vscode = installVscodeMock();
     const resolver = createResolver(vscode, {
       outputPath: '/workspace/project/target/classes',
       targetResolutionRoots: [],
@@ -328,7 +256,6 @@ describe('analysisTargetResolver', () => {
   });
 
   it('preserves runner paths for project sources and rechecks artifacts with JDT', async () => {
-    const vscode = installVscodeMock();
     const project = vscode.Uri.file('/workspace/project') as unknown as Uri;
     const workspace = vscode.Uri.file('/workspace') as unknown as Uri;
     const outputPath = '/workspace/project/target/classes';
@@ -358,7 +285,6 @@ describe('analysisTargetResolver', () => {
   });
 
   it('stops at the first loose class match without dropping other project outputs', async () => {
-    const vscode = installVscodeMock();
     const project = vscode.Uri.file('/workspace/project') as unknown as Uri;
     const roots = ['/workspace/project/bin', '/workspace/project/generated'];
     for (const [index, match] of roots.entries()) {
@@ -382,7 +308,6 @@ describe('analysisTargetResolver', () => {
   });
 
   it('stops before the next project output when a loose class check is cancelled', async () => {
-    const vscode = installVscodeMock();
     const project = vscode.Uri.file('/workspace/project') as unknown as Uri;
     const token = { isCancellationRequested: false };
     const checked: string[] = [];
@@ -404,7 +329,6 @@ describe('analysisTargetResolver', () => {
   });
 
   it('verifies linked project sources and uses artifacts only for a filesystem fallback', async () => {
-    const vscode = installVscodeMock();
     const { createTargetResolver } =
       require('../workspace/analysisTargetResolver') as typeof import('../workspace/analysisTargetResolver');
     const project = vscode.Uri.file('/workspace/app') as unknown as Uri;
@@ -481,7 +405,6 @@ describe('analysisTargetResolver', () => {
   });
 
   it('keeps test bytecode out of project fallbacks without blocking an empty test subtree', async () => {
-    const vscode = installVscodeMock();
     const { createTargetResolver } =
       require('../workspace/analysisTargetResolver') as typeof import('../workspace/analysisTargetResolver');
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'spotbugs-runtime-'));
@@ -557,7 +480,6 @@ describe('analysisTargetResolver', () => {
   });
 
   it('uses a Java LS-declared external output when the default is empty', async () => {
-    const vscode = installVscodeMock();
     const workspaceOutput = '/external/custom-main-output';
     const resolver = createResolver(vscode, {
       outputPath: '/workspace/project/empty-default-output',
@@ -580,7 +502,6 @@ describe('analysisTargetResolver', () => {
   });
 
   it('prefers the declared output when an external build populates it during discovery', async () => {
-    const vscode = installVscodeMock();
     const project = vscode.Uri.file('/workspace/project') as unknown as Uri;
     const preferred = '/workspace/project/target/classes';
     const alternate = '/external/classes';
@@ -605,7 +526,6 @@ describe('analysisTargetResolver', () => {
   });
 
   it('keeps shared sources limited to initially usable outputs when the preferred output recovers', async () => {
-    const vscode = installVscodeMock();
     const { createTargetResolver } = await import('../workspace/analysisTargetResolver');
     const project = vscode.Uri.file('/workspace/project') as unknown as Uri;
     const preferred = '/workspace/project/target/classes';
@@ -649,7 +569,6 @@ describe('analysisTargetResolver', () => {
   });
 
   it('returns accepted output path as the Java source target-resolution root', async () => {
-    const vscode = installVscodeMock();
     const resolver = createResolver(vscode, {
       outputPath: '/workspace/project/build/classes/java/main',
       targetResolutionRoots: ['/workspace/project/target/classes'],
@@ -671,7 +590,6 @@ describe('analysisTargetResolver', () => {
   });
 
   it('accepts workspace-level Java LS output paths for selected project sources', async () => {
-    const vscode = installVscodeMock();
     const resolver = createResolver(vscode, {
       outputPath: '/workspace/build/classes/java/main',
       targetResolutionRoots: [],
@@ -694,7 +612,6 @@ describe('analysisTargetResolver', () => {
   });
 
   it('falls back to target-resolution roots when Java source outputPath lacks the mapped class', async () => {
-    const vscode = installVscodeMock();
     const archiveOutput = '/workspace/project/build/classes/java/main';
     const looseOutput = '/workspace/project/target/classes';
     const resolver = createResolver(vscode, {
@@ -725,7 +642,6 @@ describe('analysisTargetResolver', () => {
   });
 
   it('ranks fallback output roots by Java source set', async () => {
-    const vscode = installVscodeMock();
     const mainOutput = '/workspace/project/target/classes';
     const testOutput = '/workspace/project/target/test-classes';
 
@@ -767,7 +683,6 @@ describe('analysisTargetResolver', () => {
   });
 
   it('resolves Java source analysis through Java LS sourcepaths before source markers', async () => {
-    const vscode = installVscodeMock();
     const outputRoot = '/workspace/project/target/classes';
     const resolver = createResolver(vscode, {
       outputPath: outputRoot,
@@ -784,7 +699,6 @@ describe('analysisTargetResolver', () => {
   });
 
   it('prefers the longest matching Java LS sourcepath for Java source analysis', async () => {
-    const vscode = installVscodeMock();
     const outputRoot = '/workspace/project/target/classes';
     const resolver = createResolver(vscode, {
       outputPath: outputRoot,
@@ -803,7 +717,6 @@ describe('analysisTargetResolver', () => {
   });
 
   it('does not fall back to a broader Java LS sourcepath when the longest candidate has no class', async () => {
-    const vscode = installVscodeMock();
     const outputRoot = '/workspace/project/target/classes';
     const resolver = createResolver(vscode, {
       outputPath: outputRoot,
@@ -823,7 +736,6 @@ describe('analysisTargetResolver', () => {
   });
 
   it('does not match Java LS sourcepaths by string prefix alone', async () => {
-    const vscode = installVscodeMock();
     const outputRoot = '/workspace/project/target/classes';
     const resolver = createResolver(vscode, {
       outputPath: outputRoot,
@@ -840,7 +752,6 @@ describe('analysisTargetResolver', () => {
   });
 
   it('lets Java identify classes without a filename match only in the owning source output', async () => {
-    const vscode = installVscodeMock();
     const { createTargetResolver } =
       require('../workspace/analysisTargetResolver') as typeof import('../workspace/analysisTargetResolver');
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'spotbugs-source-file-'));
@@ -921,7 +832,6 @@ describe('analysisTargetResolver', () => {
   });
 
   it('rejects Java source output roots with only same-basename unmapped class', async () => {
-    const vscode = installVscodeMock();
     const outputRoot = '/workspace/project/target/classes';
     const resolver = createResolver(vscode, {
       targetResolutionRoots: [outputRoot],
@@ -939,7 +849,6 @@ describe('analysisTargetResolver', () => {
   });
 
   it('skips archive-only fallback output candidates for Java source analysis', async () => {
-    const vscode = installVscodeMock();
     const resolver = createResolver(vscode, {
       targetResolutionRoots: [],
       findOutputFolderFromProject: async (_projectRoot, hasTargets) => {
@@ -971,7 +880,6 @@ describe('analysisTargetResolver', () => {
   });
 
   it('rejects a fallback output when the matching class disappears after selection', async () => {
-    const vscode = installVscodeMock();
     const file = vscode.Uri.file(
       '/workspace/project/src/main/java/demo/Repro.java',
     ) as unknown as Uri;
@@ -993,7 +901,6 @@ describe('analysisTargetResolver', () => {
   });
 
   it('scopes unregistered source folders without changing analysis roots', async () => {
-    const vscode = installVscodeMock();
     const { createTargetResolver } = await import('../workspace/analysisTargetResolver');
     const project = '/workspace/src/test/loose';
     const main = `${project}/src/main/java`;
@@ -1047,7 +954,6 @@ describe('analysisTargetResolver', () => {
   });
 
   it('captures real paths and outputs only for unregistered source folders', async () => {
-    const vscode = installVscodeMock();
     const project = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'spotbugs-folder-alias-'));
     try {
       const main = path.join(project, 'src', 'main', 'java');
@@ -1132,7 +1038,6 @@ describe('analysisTargetResolver', () => {
   }
 
   it('preserves source lookup when a plain Java folder falls back to bin', async () => {
-    const vscode = installVscodeMock();
     const { createTargetResolver } = await import('../workspace/analysisTargetResolver');
     const project = '/workspace/project';
     const bin = `${project}/bin`;
@@ -1159,7 +1064,6 @@ describe('analysisTargetResolver', () => {
   });
 
   it('recovers only registered folder sources without changing analysis inputs or diagnostic ownership', async () => {
-    const vscode = installVscodeMock();
     const { createTargetResolver } = await import('../workspace/analysisTargetResolver');
     const { buildAnalysisRequestPayload } = await import('../lsp/analysisRequestBuilder');
     const project = '/workspace/project';
@@ -1218,7 +1122,6 @@ describe('analysisTargetResolver', () => {
   });
 
   it('distinguishes missing metadata from a rejected custom source folder', async () => {
-    const vscode = installVscodeMock();
     const { createTargetResolver } = await import('../workspace/analysisTargetResolver');
     const project = '/workspace/project';
     const output = project + '/bin/main';
@@ -1277,7 +1180,6 @@ describe('analysisTargetResolver', () => {
   });
 
   it('falls back from archive-only output for Java source folder analysis', async () => {
-    const vscode = installVscodeMock();
     const archiveOutput = '/workspace/project/build/classes/java/main';
     const looseOutput = '/workspace/project/target/classes';
 
@@ -1324,7 +1226,6 @@ describe('analysisTargetResolver', () => {
   });
 
   it('does not treat marker-like archive folders without Java sources as source folders', async () => {
-    const vscode = installVscodeMock();
     const selectedFolder = '/workspace/project/src/lib';
     const outputRoot = '/workspace/project/target/classes';
     const resolver = createResolver(vscode, {
@@ -1344,7 +1245,6 @@ describe('analysisTargetResolver', () => {
   });
 
   it('analyzes a bytecode folder without reporting a fallback when no output is found', async () => {
-    const vscode = installVscodeMock();
     const folder = vscode.Uri.file('/workspace/project/dist') as unknown as Uri;
     const resolver = createResolver(vscode, {
       isDirectoryTarget: true,
@@ -1360,7 +1260,6 @@ describe('analysisTargetResolver', () => {
   });
 
   it('does not treat bytecode-only folders under sourcepaths as source folders', async () => {
-    const vscode = installVscodeMock();
     const token = { isCancellationRequested: false } as CancellationToken;
     const selectedFolder = '/workspace/project/src/main/java/lib';
     const outputRoot = '/workspace/project/target/classes';
@@ -1403,7 +1302,6 @@ describe('analysisTargetResolver', () => {
   });
 
   it('rejects non-source folders without direct or mapped analysis targets', async () => {
-    const vscode = installVscodeMock();
     const selectedFolder = '/workspace/project/src/lib';
     const outputRoot = '/workspace/project/target/classes';
     const resolver = createResolver(vscode, {
@@ -1420,7 +1318,6 @@ describe('analysisTargetResolver', () => {
   });
 
   it('falls back from unusable output for non-source folders with mapped Java sources', async () => {
-    const vscode = installVscodeMock();
     const tempRoot = await fs.promises.mkdtemp(
       path.join(os.tmpdir(), 'spotbugs-folder-source-fallback-'),
     );
@@ -1464,7 +1361,6 @@ describe('analysisTargetResolver', () => {
   });
 
   it('leaves class selection to Java for mapped source roots and packages', async () => {
-    const vscode = installVscodeMock();
     const src = '/workspace/project/src/main/java';
     const generated = `${src}/demo/generated`;
     const output = '/workspace/project/custom';
@@ -1511,7 +1407,6 @@ describe('analysisTargetResolver', () => {
   });
 
   it('keeps output discovery without a usable mapping for the owning source root', async () => {
-    const vscode = installVscodeMock();
     const project = '/workspace/project';
     const src = `${project}/src/main/java`;
     const tests = `${project}/src/test/java`;
@@ -1547,7 +1442,6 @@ describe('analysisTargetResolver', () => {
   });
 
   it('keeps output discovery when a source folder overlaps a declared output', async () => {
-    const vscode = installVscodeMock();
     const src = '/workspace/project/src';
     const folder = `${src}/demo`;
     const bin = '/workspace/project/bin';
@@ -1576,7 +1470,6 @@ describe('analysisTargetResolver', () => {
   });
 
   it('stops walking an unmapped source tree when a class check is cancelled', async () => {
-    const vscode = installVscodeMock();
     const root = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'spotbugs-source-cancel-'));
     const src = path.join(root, 'custom');
     const token = { isCancellationRequested: false };
@@ -1616,7 +1509,6 @@ describe('analysisTargetResolver', () => {
   });
 
   it('requires matching classes for an exact source root without an output mapping', async () => {
-    const vscode = installVscodeMock();
     const tempRoot = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'spotbugs-source-root-'));
     try {
       const projectRoot = path.join(tempRoot, 'project');
@@ -1659,7 +1551,6 @@ describe('analysisTargetResolver', () => {
   });
 
   it('keeps generated java sourcepath fallback scoped to the project root', async () => {
-    const vscode = installVscodeMock();
     const outputRoot = '/workspace/project/target/classes';
 
     for (const testCase of [
@@ -1699,7 +1590,6 @@ describe('analysisTargetResolver', () => {
   });
 
   it('applies Java source-set ranking to project output folder fallback', async () => {
-    const vscode = installVscodeMock();
     const token = { isCancellationRequested: false } as CancellationToken;
     const mainOutput = '/workspace/project/target/classes';
     const testOutput = '/workspace/project/target/test-classes';
@@ -1732,7 +1622,6 @@ describe('analysisTargetResolver', () => {
     );
   });
   it('queries the deepest owning project and delegates folder scope inference', async () => {
-    const vscode = installVscodeMock();
     const requested: string[] = [];
     const requestedScopes: Array<string | undefined> = [];
     const analysisResources: string[] = [];
@@ -1760,7 +1649,6 @@ describe('analysisTargetResolver', () => {
   });
 
   it('selects source lookup policies for archives, bytecode and Java sources', async () => {
-    const vscode = installVscodeMock();
     const { createTargetResolver } = await import('../workspace/analysisTargetResolver');
     const requested: string[] = [];
     const extraLookups: string[] = [];
@@ -1837,7 +1725,6 @@ describe('analysisTargetResolver', () => {
   });
 
   it('requires a verified link before using a plain Java folder for bytecode lookup', async () => {
-    const vscode = installVscodeMock();
     const { createTargetResolver } = await import('../workspace/analysisTargetResolver');
     const project = vscode.Uri.file('/workspace/b');
     const internal = 'file:///jdt/b';
@@ -1895,7 +1782,6 @@ describe('analysisTargetResolver', () => {
   });
 
   it('forwards standalone archive lookup roots only after successful project discovery', async () => {
-    const vscode = installVscodeMock();
     const { createTargetResolver } = await import('../workspace/analysisTargetResolver');
     const { addFullPaths } = await import('../workspace/pathResolver');
     const resolver = createTargetResolver({
@@ -1965,7 +1851,6 @@ describe('analysisTargetResolver', () => {
   const bytecodeCandidates = ['src/main/java', 'src/test/java', 'src/java', 'src', 'java', ''];
 
   it('scopes bytecode lookups without changing analysis inputs or diagnostics', async () => {
-    const vscode = installVscodeMock();
     const workspace = '/workspace/src/test/loose';
     const output = `${workspace}/bin`;
     const resolver = createResolver(vscode, {
@@ -1994,7 +1879,6 @@ describe('analysisTargetResolver', () => {
   });
 
   it('keeps a stable source boundary across packages, extra build files and finding batches', async () => {
-    const vscode = installVscodeMock();
     const { createPathResolver } = await import('../workspace/pathResolver');
     const { createAnalysisExecutor } = await import('../services/analysisExecution');
     const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'spotbugs-bytecode-'));
@@ -2217,7 +2101,6 @@ describe('analysisTargetResolver', () => {
   });
 
   it('checks a linked output through its workspace root but excludes the shared parent', async () => {
-    const vscode = installVscodeMock();
     const { createPathResolver } = await import('../workspace/pathResolver');
     const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'spotbugs-output-link-'));
     try {
@@ -2375,7 +2258,6 @@ describe('analysisTargetResolver', () => {
   });
 
   it('recovers a module registered after planning with a source-specific Eclipse output', async () => {
-    const vscode = installVscodeMock();
     const { createPathResolver } = await import('../workspace/pathResolver');
     const project = '/workspace/project';
     const generated = `${project}/generated/java`;
@@ -2425,7 +2307,6 @@ describe('analysisTargetResolver', () => {
   });
 
   it('keeps standalone bytecode fallback only when project discovery succeeds', async () => {
-    const vscode = installVscodeMock();
     const { createTargetResolver } = await import('../workspace/analysisTargetResolver');
     let roots: string[] | undefined;
     const resolver = createTargetResolver({
@@ -2474,7 +2355,6 @@ describe('analysisTargetResolver', () => {
   });
 
   it('rejects a folder spanning multiple projects before metadata lookup', async () => {
-    const vscode = installVscodeMock();
     const resolverModule =
       require('../workspace/analysisTargetResolver') as typeof import('../workspace/analysisTargetResolver');
     const deps = createResolverDeps(vscode, {
@@ -2546,6 +2426,7 @@ function createResolverDeps(
   vscode: ReturnType<typeof installVscodeMock>,
   options: {
     outputPath?: string;
+    issues?: ClasspathLookupOutcome['issues'];
     runtimeClasspaths?: string[];
     targetResolutionRoots?: string[];
     findOutputFolderFromProject?: typeof findOutputFolderFromProject;
@@ -2593,7 +2474,7 @@ function createResolverDeps(
           sourcepaths: options.sourcepaths ?? [],
           sourceOutputs: options.sourceOutputs,
         },
-        issues: [],
+        issues: options.issues ?? [],
       };
     },
     findOutputFolderFromProject: options.findOutputFolderFromProject ?? (async () => undefined),
