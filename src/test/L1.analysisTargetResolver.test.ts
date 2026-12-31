@@ -23,6 +23,7 @@ describe('analysisTargetResolver', () => {
   });
 
   it('propagates classpath issues and emits OUTPUT_FALLBACK_USED when output fallback succeeds', async () => {
+    const output = '/workspace/project/target/classes';
     const resolver = createResolver(vscode, {
       runtimeClasspaths: ['/deps/classes'],
       issues: [
@@ -34,32 +35,23 @@ describe('analysisTargetResolver', () => {
           message: 'Java LS classpath lookup returned no usable result.',
         },
       ],
-      findOutputFolderFromProject: async () => '/workspace/project/target/classes',
+      findOutputFolderFromProject: async () => output,
     });
 
-    const result = await resolver.resolveProjectAnalysisTargetDetailed(
+    const { resolution, issues } = await resolver.resolveProjectAnalysisTargetDetailed(
       vscode.Uri.file('/workspace/project') as unknown as Uri,
       vscode.Uri.file('/workspace') as unknown as Uri,
     );
 
-    assert.strictEqual(result.resolution.status, 'ok');
-    assert.strictEqual(
-      result.resolution.status === 'ok' ? result.resolution.target.unit.inputs[0].path : '',
-      '/workspace/project/target/classes',
-    );
+    assert.strictEqual(resolution.status, 'ok');
+    const { inputs, environment } = resolution.target.unit;
+    assert.strictEqual(inputs[0].path, output);
+    assert.deepStrictEqual(inputs[0].resolutionRoots, [output]);
+    assert.deepStrictEqual(environment.runtimeClasspaths, ['/deps/classes']);
     assert.deepStrictEqual(
-      result.resolution.status === 'ok'
-        ? result.resolution.target.unit.inputs[0].resolutionRoots
-        : undefined,
-      ['/workspace/project/target/classes'],
-    );
-    assert.deepStrictEqual(
-      result.issues.map((issue) => issue.code),
+      issues.map((issue) => issue.code),
       ['JAVA_LS_NO_RESULT', 'OUTPUT_FALLBACK_USED'],
     );
-    assert.deepStrictEqual(result.resolution.target.unit.environment.runtimeClasspaths, [
-      '/deps/classes',
-    ]);
   });
 
   it('does not emit OUTPUT_FALLBACK_USED when Java LS output metadata is already present', async () => {
@@ -495,10 +487,7 @@ describe('analysisTargetResolver', () => {
     );
 
     assert.strictEqual(result.resolution.status, 'ok');
-    assert.strictEqual(
-      result.resolution.status === 'ok' ? result.resolution.target.unit.inputs[0].path : undefined,
-      workspaceOutput,
-    );
+    assert.strictEqual(result.resolution.target.unit.inputs[0].path, workspaceOutput);
   });
 
   it('prefers the declared output when an external build populates it during discovery', async () => {
@@ -581,12 +570,9 @@ describe('analysisTargetResolver', () => {
     );
 
     assert.strictEqual(result.resolution.status, 'ok');
-    assert.deepStrictEqual(
-      result.resolution.status === 'ok'
-        ? result.resolution.target.unit.inputs[0].resolutionRoots
-        : undefined,
-      ['/workspace/project/build/classes/java/main'],
-    );
+    assert.deepStrictEqual(result.resolution.target.unit.inputs[0].resolutionRoots, [
+      '/workspace/project/build/classes/java/main',
+    ]);
   });
 
   it('accepts workspace-level Java LS output paths for selected project sources', async () => {
@@ -603,12 +589,9 @@ describe('analysisTargetResolver', () => {
     );
 
     assert.strictEqual(result.resolution.status, 'ok');
-    assert.deepStrictEqual(
-      result.resolution.status === 'ok'
-        ? result.resolution.target.unit.inputs[0].resolutionRoots
-        : undefined,
-      ['/workspace/build/classes/java/main'],
-    );
+    assert.deepStrictEqual(result.resolution.target.unit.inputs[0].resolutionRoots, [
+      '/workspace/build/classes/java/main',
+    ]);
   });
 
   it('falls back to target-resolution roots when Java source outputPath lacks the mapped class', async () => {
@@ -629,12 +612,7 @@ describe('analysisTargetResolver', () => {
     );
 
     assert.strictEqual(result.resolution.status, 'ok');
-    assert.deepStrictEqual(
-      result.resolution.status === 'ok'
-        ? result.resolution.target.unit.inputs[0].resolutionRoots
-        : undefined,
-      [looseOutput],
-    );
+    assert.deepStrictEqual(result.resolution.target.unit.inputs[0].resolutionRoots, [looseOutput]);
     assert.deepStrictEqual(
       result.issues.map((issue) => issue.code),
       ['OUTPUT_FALLBACK_USED'],
@@ -673,9 +651,7 @@ describe('analysisTargetResolver', () => {
 
       assert.strictEqual(result.resolution.status, 'ok', testCase.sourcePath);
       assert.deepStrictEqual(
-        result.resolution.status === 'ok'
-          ? result.resolution.target.unit.inputs[0].resolutionRoots
-          : undefined,
+        result.resolution.target.unit.inputs[0].resolutionRoots,
         testCase.expectedRoots,
         testCase.sourcePath,
       );
@@ -871,12 +847,9 @@ describe('analysisTargetResolver', () => {
     );
 
     assert.strictEqual(result.resolution.status, 'ok');
-    assert.deepStrictEqual(
-      result.resolution.status === 'ok'
-        ? result.resolution.target.unit.inputs[0].resolutionRoots
-        : undefined,
-      ['/workspace/project/target/classes'],
-    );
+    assert.deepStrictEqual(result.resolution.target.unit.inputs[0].resolutionRoots, [
+      '/workspace/project/target/classes',
+    ]);
   });
 
   it('rejects a fallback output when the matching class disappears after selection', async () => {
@@ -1238,10 +1211,7 @@ describe('analysisTargetResolver', () => {
     );
 
     assert.strictEqual(result.resolution.status, 'ok');
-    assert.strictEqual(
-      result.resolution.status === 'ok' ? result.resolution.target.unit.inputs[0].path : undefined,
-      selectedFolder,
-    );
+    assert.strictEqual(result.resolution.target.unit.inputs[0].path, selectedFolder);
   });
 
   it('analyzes a bytecode folder without reporting a fallback when no output is found', async () => {
@@ -1349,12 +1319,9 @@ describe('analysisTargetResolver', () => {
       );
 
       assert.strictEqual(result.resolution.status, 'ok');
-      assert.deepStrictEqual(
-        result.resolution.status === 'ok'
-          ? result.resolution.target.unit.inputs[0].resolutionRoots
-          : undefined,
-        [looseOutput],
-      );
+      assert.deepStrictEqual(result.resolution.target.unit.inputs[0].resolutionRoots, [
+        looseOutput,
+      ]);
     } finally {
       await fs.promises.rm(tempRoot, { recursive: true, force: true });
     }
@@ -2374,10 +2341,7 @@ describe('analysisTargetResolver', () => {
 
     assert.strictEqual(result.resolution.status, 'no-class-targets');
     assert.strictEqual(lookupCount, 0);
-    assert.strictEqual(
-      result.resolution.status === 'no-class-targets' ? result.resolution.errorCode : undefined,
-      'PROJECT_AGGREGATE_FOLDER_UNSUPPORTED',
-    );
+    assert.strictEqual(result.resolution.errorCode, 'PROJECT_AGGREGATE_FOLDER_UNSUPPORTED');
   });
 });
 
@@ -2401,25 +2365,17 @@ function createResolver(
 
 async function assertResolvedDiagnosticScope(
   vscode: ReturnType<typeof installVscodeMock>,
-  resolver: {
-    resolveFileAnalysisTargetDetailed(uri: unknown): Promise<any>;
-  },
+  resolver: ReturnType<typeof createResolver>,
   targetPath: string,
   expectedKind: 'file' | 'folder' | 'returned-files',
 ): Promise<void> {
-  const uri = vscode.Uri.file(targetPath) as any;
+  const uri = vscode.Uri.file(targetPath) as unknown as Uri;
   const result = await resolver.resolveFileAnalysisTargetDetailed(uri);
 
   assert.strictEqual(result.resolution.status, 'ok');
-  assert.deepStrictEqual(
-    result.resolution.status === 'ok'
-      ? {
-          kind: result.resolution.target.diagnosticScope?.kind,
-          uri: result.resolution.target.diagnosticScope?.uri.fsPath,
-        }
-      : undefined,
-    { kind: expectedKind, uri: uri.fsPath },
-  );
+  const scope = result.resolution.target.diagnosticScope;
+  assert.strictEqual(scope?.kind, expectedKind);
+  assert.strictEqual(scope.uri.fsPath, uri.fsPath);
 }
 
 function createResolverDeps(
