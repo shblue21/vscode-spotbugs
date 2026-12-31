@@ -161,6 +161,7 @@ describe('XML report import', () => {
   it('does not call Java or report an error when the file picker is cancelled', async () => {
     const coordinator = new AnalysisRunCoordinator();
     const previous = coordinator.begin();
+    const selection = coordinator.prepareProjectSelection();
     const calls: unknown[] = [];
     vscode.window.showOpenDialog = async () => undefined;
     vscode.commands.executeCommand = async (command) => {
@@ -172,6 +173,38 @@ describe('XML report import', () => {
     assert.deepStrictEqual(calls, []);
     assert.deepStrictEqual(errors, []);
     assert.ok(previous.isCurrent());
+    assert.ok(selection.canStart());
+    selection.dispose();
+  });
+
+  it('does not replace a newer project picker or publish a late report after dismissal', async () => {
+    for (const stage of ['discovery', 'read']) {
+      const coordinator = new AnalysisRunCoordinator();
+      const active = coordinator.begin();
+      const tree = new treeModule.SpotBugsTreeDataProvider();
+      let picks = 0;
+      vscode.window.showQuickPick = async () => {
+        picks++;
+        return undefined;
+      };
+      vscode.commands.executeCommand = async (_, id) => {
+        if (id === SpotBugsLSCommands.IMPORT_XML_REPORT) {
+          if (stage === 'discovery') return response;
+          coordinator.prepareProjectSelection().dispose();
+          return JSON.stringify({ results: [] });
+        }
+        if (id === JavaLanguageServerCommands.GET_ALL_JAVA_PROJECTS) {
+          coordinator.prepareProjectSelection();
+          return [clientProject.toString()];
+        }
+      };
+
+      await importXmlReport(tree, coordinator);
+      assert.strictEqual(picks, 0, stage);
+      assert.strictEqual(tree.getResultScope(), undefined, stage);
+      assert.ok(active.isCurrent(), stage);
+      coordinator.dispose();
+    }
   });
 
   it('does not open the project picker after reset during project discovery', async () => {

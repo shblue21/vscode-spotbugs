@@ -60,6 +60,39 @@ describe('AnalysisRunCoordinator', () => {
     coordinator.dispose();
   });
 
+  it('supersedes only older reports when project selection starts', () => {
+    const coordinator = new AnalysisRunCoordinator();
+    const active = coordinator.begin();
+    const input = coordinator.prepare();
+    const older = coordinator.prepareReportImport();
+    const selection = coordinator.prepareProjectSelection();
+    assert.strictEqual(older.canStart(), false);
+    const newer = coordinator.prepareReportImport();
+    selection.dispose();
+
+    assert.strictEqual(older.begin(), undefined);
+    assert.ok(active.isCurrent());
+    assert.ok(input.begin()?.isCurrent());
+    coordinator.prepare();
+    coordinator.prepareReportImport();
+    assert.ok(newer.begin()?.isCurrent());
+  });
+
+  it('keeps a report requested while replacing a project picker', () => {
+    const { create, sources } = createCancellationFactory();
+    const coordinator = new AnalysisRunCoordinator(create);
+    coordinator.prepareProjectSelection();
+    let report: ReturnType<typeof coordinator.prepareReportImport> | undefined;
+    sources[0].cancel = () => {
+      report = coordinator.prepareReportImport();
+    };
+
+    const selection = coordinator.prepareProjectSelection();
+    assert.ok(report?.begin()?.isCurrent());
+    assert.ok(selection.token?.isCancellationRequested);
+    coordinator.dispose();
+  });
+
   it('transfers the project lookup token only when the selection starts a run', () => {
     const { create, sources } = createCancellationFactory();
     const coordinator = new AnalysisRunCoordinator(create);

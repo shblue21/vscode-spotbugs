@@ -19,7 +19,7 @@ export async function importXmlReport(
   tree: SpotBugsTreeDataProvider,
   coordinator: AnalysisRunCoordinator,
 ): Promise<void> {
-  const pending = coordinator.prepare();
+  const pending = coordinator.prepareReportImport();
   const [reportUri] =
     (await window.showOpenDialog({
       title: l10n.t('Open SpotBugs XML Report'),

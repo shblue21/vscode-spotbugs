@@ -19,6 +19,7 @@ interface PendingSelection {
 export class AnalysisRunCoordinator {
   private requestSequence = 0;
   private generation = 0;
+  private lastProjectRequestId = 0;
   private disposed = false;
   private currentCancellation?: AnalysisCancellationState;
   private pendingSelection?: PendingSelection;
@@ -29,11 +30,15 @@ export class AnalysisRunCoordinator {
     return this.prepareRun();
   }
 
+  public prepareReportImport() {
+    return this.prepareRun('report');
+  }
+
   // A second project request replaces the picker, but leaves the active run alone.
   public prepareProjectSelection() {
     const cancellation = this.createCancellation();
     const token = cancellation?.source.token;
-    const request = this.prepareRun(cancellation);
+    const request = this.prepareRun('project', cancellation);
     const selection = { canStart: request.canStart, cancellation };
     if (!this.disposed) this.replaceSelection(selection);
     const ownsSelection = () => this.pendingSelection === selection;
@@ -70,10 +75,15 @@ export class AnalysisRunCoordinator {
     this.invalidate();
   }
 
-  // Only a newer accepted run or an invalidation supersedes a pending input check.
-  private prepareRun(cancellation?: AnalysisCancellationState) {
+  private prepareRun(kind?: 'project' | 'report', cancellation?: AnalysisCancellationState) {
     const requestId = ++this.requestSequence;
-    const canStart = () => !this.disposed && requestId > this.generation;
+    if (kind === 'project') this.lastProjectRequestId = requestId;
+
+    // A project request supersedes older report imports even if the picker is dismissed.
+    const canStart = () =>
+      !this.disposed &&
+      requestId > this.generation &&
+      (kind !== 'report' || requestId > this.lastProjectRequestId);
     return {
       canStart,
       begin: () => (canStart() ? this.start(requestId, cancellation) : undefined),
