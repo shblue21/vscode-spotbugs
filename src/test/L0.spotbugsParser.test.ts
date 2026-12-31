@@ -7,10 +7,8 @@ describe('spotbugsParser', () => {
   it('returns a parsing error with its cause for malformed JSON', () => {
     const result = parseAnalysisResponse('{');
     assert.strictEqual(result.ok, false);
-    if (!result.ok) {
-      assert.strictEqual(result.error.message, 'Invalid response payload.');
-      assert.ok(result.error.cause instanceof SyntaxError);
-    }
+    assert.strictEqual(result.error.message, 'Invalid response payload.');
+    assert.ok(result.error.cause instanceof SyntaxError);
   });
 
   it('uses envelope errors instead of an unrelated top-level error field', () => {
@@ -22,11 +20,9 @@ describe('spotbugsParser', () => {
       }),
     );
     assert.strictEqual(result.ok, true);
-    if (result.ok) {
-      assert.deepStrictEqual(result.value.errors, [
-        { code: 'ANALYSIS_FAILED', message: 'actual failure' },
-      ]);
-    }
+    assert.deepStrictEqual(result.value.errors, [
+      { code: 'ANALYSIS_FAILED', message: 'actual failure' },
+    ]);
   });
 
   it('rejects unsupported JSON protocol shapes', () => {
@@ -51,9 +47,7 @@ describe('spotbugsParser', () => {
     for (const sample of samples) {
       const result = parseAnalysisResponse(sample);
       assert.strictEqual(result.ok, false, sample);
-      if (!result.ok) {
-        assert.strictEqual(result.error.message, 'Invalid response payload.');
-      }
+      assert.strictEqual(result.error.message, 'Invalid response payload.');
     }
   });
 
@@ -67,14 +61,12 @@ describe('spotbugsParser', () => {
       }),
     );
     assert.strictEqual(result.ok, true);
-    if (result.ok) {
-      assert.strictEqual(result.value.bugs.length, 1);
-      assert.strictEqual(result.value.errors?.length, 1);
-      assert.strictEqual(result.value.errors?.[0]?.code, 'X');
-      assert.strictEqual(result.value.errors?.[0]?.message, 'warn');
-      assert.strictEqual(result.value.stats?.target, '/tmp/Foo');
-      assert.strictEqual(result.value.nativeSarif, '{"version":"2.1.0","runs":[]}');
-    }
+    assert.strictEqual(result.value.bugs.length, 1);
+    assert.strictEqual(result.value.errors?.length, 1);
+    assert.strictEqual(result.value.errors?.[0]?.code, 'X');
+    assert.strictEqual(result.value.errors?.[0]?.message, 'warn');
+    assert.strictEqual(result.value.stats?.target, '/tmp/Foo');
+    assert.strictEqual(result.value.nativeSarif, '{"version":"2.1.0","runs":[]}');
   });
 
   it('parses errors-only envelopes without results', () => {
@@ -85,10 +77,8 @@ describe('spotbugsParser', () => {
     );
 
     assert.strictEqual(result.ok, true);
-    if (result.ok) {
-      assert.deepStrictEqual(result.value.bugs, []);
-      assert.deepStrictEqual(result.value.errors, [{ code: 'ANALYSIS_FAILED', message: 'boom' }]);
-    }
+    assert.deepStrictEqual(result.value.bugs, []);
+    assert.deepStrictEqual(result.value.errors, [{ code: 'ANALYSIS_FAILED', message: 'boom' }]);
   });
 
   it('parses empty results with warnings as a successful response', () => {
@@ -107,15 +97,13 @@ describe('spotbugsParser', () => {
     );
 
     assert.strictEqual(result.ok, true);
-    if (result.ok) {
-      assert.deepStrictEqual(result.value.bugs, []);
-      assert.deepStrictEqual(result.value.warnings, [
-        { code: 'PLUGIN_CLEANUP_FAILED', message: 'Could not delete plugin' },
-        { code: '', message: 'non-empty message' },
-        { code: 'NON_EMPTY_CODE', message: '' },
-      ]);
-      assert.strictEqual(result.value.ignoredMalformedWarnings, undefined);
-    }
+    assert.deepStrictEqual(result.value.bugs, []);
+    assert.deepStrictEqual(result.value.warnings, [
+      { code: 'PLUGIN_CLEANUP_FAILED', message: 'Could not delete plugin' },
+      { code: '', message: 'non-empty message' },
+      { code: 'NON_EMPTY_CODE', message: '' },
+    ]);
+    assert.strictEqual(result.value.ignoredMalformedWarnings, undefined);
   });
 
   it('marks malformed warning fields without rejecting the envelope', () => {
@@ -127,10 +115,8 @@ describe('spotbugsParser', () => {
     );
 
     assert.strictEqual(malformed.ok, true);
-    if (malformed.ok) {
-      assert.strictEqual(malformed.value.warnings, undefined);
-      assert.strictEqual(malformed.value.ignoredMalformedWarnings, true);
-    }
+    assert.strictEqual(malformed.value.warnings, undefined);
+    assert.strictEqual(malformed.value.ignoredMalformedWarnings, true);
   });
 
   it('rejects envelope result arrays with non-object entries', () => {
@@ -143,9 +129,7 @@ describe('spotbugsParser', () => {
     for (const sample of samples) {
       const result = parseAnalysisResponse(sample);
       assert.strictEqual(result.ok, false, sample);
-      if (!result.ok) {
-        assert.strictEqual(result.error.message, 'Invalid response payload.');
-      }
+      assert.strictEqual(result.error.message, 'Invalid response payload.');
     }
   });
 
@@ -175,22 +159,20 @@ describe('spotbugsParser', () => {
     );
 
     assert.strictEqual(result.ok, true);
-    if (result.ok) {
-      assert.deepStrictEqual(result.value.stats, {
-        target: '/tmp/Foo',
-        findingCount: 1,
-        spotbugsVersion: '4.9.8',
-        targetResolutionRootCount: 2,
-        extraAuxClasspathCount: 3,
-        auxClasspathCount: 4,
-        pluginCount: 5,
-      });
-      assert.deepStrictEqual(result.value.reportSummary, {
-        analyzedCodeSize: 1200,
-        analyzedClassCount: 4,
-        analyzedPackageCount: 2,
-      });
-    }
+    assert.deepStrictEqual(result.value.stats, {
+      target: '/tmp/Foo',
+      findingCount: 1,
+      spotbugsVersion: '4.9.8',
+      targetResolutionRootCount: 2,
+      extraAuxClasspathCount: 3,
+      auxClasspathCount: 4,
+      pluginCount: 5,
+    });
+    assert.deepStrictEqual(result.value.reportSummary, {
+      analyzedCodeSize: 1200,
+      analyzedClassCount: 4,
+      analyzedPackageCount: 2,
+    });
   });
 
   it('keeps class coverage separate from report metrics and ignores malformed lists', () => {
@@ -327,10 +309,8 @@ describe('spotbugsParser', () => {
     for (const sample of samples) {
       const result = parseAnalysisResponse(sample);
       assert.strictEqual(result.ok, true, sample);
-      if (result.ok) {
-        assert.strictEqual(result.value.stats, undefined);
-        assert.strictEqual(result.value.errors?.[0]?.code, 'ANALYSIS_FAILED');
-      }
+      assert.strictEqual(result.value.stats, undefined);
+      assert.strictEqual(result.value.errors?.[0]?.code, 'ANALYSIS_FAILED');
     }
   });
 
@@ -341,11 +321,9 @@ describe('spotbugsParser', () => {
     const result = parseAnalysisResponse(JSON.stringify(fixture));
 
     assert.strictEqual(result.ok, true);
-    if (result.ok) {
-      assert.deepStrictEqual(result.value.bugs, fixture.results);
-      assert.deepStrictEqual(result.value.errors, fixture.errors);
-      assert.deepStrictEqual(result.value.stats, fixture.stats);
-    }
+    assert.deepStrictEqual(result.value.bugs, fixture.results);
+    assert.deepStrictEqual(result.value.errors, fixture.errors);
+    assert.deepStrictEqual(result.value.stats, fixture.stats);
   });
 
   it('parses terminal analysis cancellation envelopes with stats', () => {
@@ -367,12 +345,10 @@ describe('spotbugsParser', () => {
     );
 
     assert.strictEqual(result.ok, true);
-    if (result.ok) {
-      assert.deepStrictEqual(result.value.bugs, []);
-      assert.strictEqual(result.value.errors?.[0]?.code, 'ANALYSIS_CANCELLED');
-      assert.strictEqual(result.value.errors?.[0]?.message, 'Command cancelled');
-      assert.strictEqual(result.value.stats?.target, '/workspace/build/classes');
-      assert.strictEqual(result.value.stats?.durationMs, 4);
-    }
+    assert.deepStrictEqual(result.value.bugs, []);
+    assert.strictEqual(result.value.errors?.[0]?.code, 'ANALYSIS_CANCELLED');
+    assert.strictEqual(result.value.errors?.[0]?.message, 'Command cancelled');
+    assert.strictEqual(result.value.stats?.target, '/workspace/build/classes');
+    assert.strictEqual(result.value.stats?.durationMs, 4);
   });
 });
