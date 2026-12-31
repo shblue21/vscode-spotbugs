@@ -80,7 +80,7 @@ describe('Config', () => {
     const configModule = await import('../core/config');
     const root = path.resolve('/app');
     const child = path.join(root, 'sub');
-    const external = path.resolve('/other');
+    const external = path.resolve('/application');
     const manual = path.join(root, 'manual.xml');
     const a = path.join(root, 'baseline.xml');
     const b = path.join(child, 'baseline.xml');
@@ -178,10 +178,6 @@ describe('Config', () => {
           inspect: (key: string) =>
             key === 'plugins.registrations' ? { workspaceValue: registrations } : undefined,
         }),
-        getWorkspaceFolder: (uri: typeof workspaceA) =>
-          uri.fsPath.startsWith(workspaceB.fsPath)
-            ? { name: 'workspace-b', uri: workspaceB }
-            : undefined,
       },
     } as never);
     const configModule = await import('../core/config');
