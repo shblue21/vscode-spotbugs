@@ -1,6 +1,6 @@
 import * as assert from 'assert';
-import type { Uri } from 'vscode';
-import { JavaCompileWorkspaceStatus } from '../constants/commands';
+import type { CancellationToken, Uri } from 'vscode';
+import { JavaCompileWorkspaceStatus, JavaLanguageServerCommands } from '../constants/commands';
 import { AnalysisRunCoordinator } from '../orchestration/analysisRunCoordinator';
 import type {
   RunFileAnalysisSessionArgs,
@@ -9,6 +9,17 @@ import type {
 import { installVscodeMock, resetVscodeMock } from './helpers/mockVscode';
 
 const mock = installVscodeMock();
+
+function createCancellationSource() {
+  const token = { isCancellationRequested: false } as CancellationToken;
+  return {
+    token,
+    cancel: () => {
+      token.isCancellationRequested = true;
+    },
+    dispose: () => undefined,
+  };
+}
 
 function commandArgs(coordinator: AnalysisRunCoordinator) {
   return {
@@ -35,6 +46,7 @@ function createNoopTree() {
 
 function createNoopDiagnostics() {
   return {
+    clearAll: () => undefined,
     trackSourceChanges: () => ({ dispose: () => undefined }),
     replaceForScope: () => undefined,
     replaceAll: () => undefined,
@@ -69,9 +81,8 @@ describe('analysisRunner', () => {
 
   for (const pendingStage of ['lookup', 'picker'] as const) {
     it(`does not let a delayed project ${pendingStage} supersede a newer source run`, async () => {
-      const discovery =
-        require('../workspace/projectDiscovery') as typeof import('../workspace/projectDiscovery');
-      const originalLookup = discovery.getProjectRootPaths;
+      let pendingToken: CancellationToken | undefined;
+      let picks = 0;
       let release!: (value: any) => void;
       let entered!: () => void;
       const ready = new Promise<void>((resolve) => {
@@ -80,49 +91,50 @@ describe('analysisRunner', () => {
       const pending = new Promise<any>((resolve) => {
         release = resolve;
       });
-      const vscode = resetVscodeMock({
-        window: {
-          showQuickPick: (async () => {
-            entered();
-            return pending;
-          }) as any,
-        } as any,
-      });
-      discovery.getProjectRootPaths = async () => {
+      mock.window.showQuickPick = async (_, _options, token?: CancellationToken) => {
+        picks++;
+        pendingToken = token;
+        entered();
+        return pending;
+      };
+      mock.commands.executeCommand = async (_, command, token) => {
+        if (command !== JavaLanguageServerCommands.GET_ALL_JAVA_PROJECTS) return;
         if (pendingStage === 'lookup') {
+          pendingToken = token as CancellationToken;
           entered();
           return pending;
         }
-        return ['/project'];
+        return ['file:///project'];
       };
       const { delegated, restore } = captureFileAnalysisSessions();
-      const coordinator = new AnalysisRunCoordinator();
+      const coordinator = new AnalysisRunCoordinator(createCancellationSource);
       const { analyzeResource } = await import('../commands/analysis');
       const args = commandArgs(coordinator);
-      vscode.workspace.fs.stat = async () => ({ type: vscode.FileType.File });
+      mock.workspace.fs.stat = async () => ({ type: mock.FileType.File });
       try {
         const project = analyzeResource({
           ...args,
-          uri: vscode.Uri.file(
-            pendingStage === 'lookup' ? '/project/A.java' : '/outside/A.java',
-          ) as any,
+          uri: mock.Uri.file('/outside/A.java') as unknown as Uri,
           kind: 'project',
         });
         await ready;
         await analyzeResource({
           ...args,
-          uri: vscode.Uri.file('/project/B.java') as any,
+          uri: mock.Uri.file('/project/B.java') as unknown as Uri,
           kind: 'source',
         });
         const newer = delegated[0];
-        release(pendingStage === 'lookup' ? ['/project'] : { uri: vscode.Uri.file('/project') });
+        assert.ok(pendingToken?.isCancellationRequested);
+        release(
+          pendingStage === 'lookup' ? ['file:///project'] : { uri: mock.Uri.file('/project') },
+        );
         await project;
+        assert.strictEqual(picks, pendingStage === 'lookup' ? 0 : 1);
         assert.strictEqual(delegated.length, 1);
         assert.strictEqual(newer.selection.kind, 'source');
         assert.strictEqual(newer.lease.isCurrent(), true);
       } finally {
         release(undefined);
-        discovery.getProjectRootPaths = originalLookup;
         restore();
         coordinator.dispose();
       }
@@ -130,13 +142,10 @@ describe('analysisRunner', () => {
   }
 
   for (const superseded of [false, true]) {
-    it(`dismisses the project picker ${superseded ? 'without changing a newer analysis' : 'and clears the cancelled analysis loading state'}`, async () => {
-      const discovery =
-        require('../workspace/projectDiscovery') as typeof import('../workspace/projectDiscovery');
+    it(`dismisses the project picker without interrupting ${superseded ? 'a newer' : 'the previous'} analysis`, async () => {
       const service =
         require('../services/analysisService') as typeof import('../services/analysisService');
       const { analyzeResource } = await import('../commands/analysis');
-      const originalLookup = discovery.getProjectRootPaths;
       const originalAnalyze = service.analyzeFileDetailed;
       let dismiss!: () => void;
       let pickerEntered!: () => void;
@@ -150,15 +159,14 @@ describe('analysisRunner', () => {
       const analysis = new Promise<any>((resolve) => {
         finishAnalysis = resolve;
       });
-      const vscode = resetVscodeMock({
-        window: {
-          showQuickPick: async () => {
-            pickerEntered();
-            return picker;
-          },
-        } as any,
-      });
-      discovery.getProjectRootPaths = async () => ['/project'];
+      mock.window.showQuickPick = async () => {
+        pickerEntered();
+        return picker;
+      };
+      mock.commands.executeCommand = async (_, command) =>
+        command === JavaLanguageServerCommands.GET_ALL_JAVA_PROJECTS
+          ? ['file:///project']
+          : undefined;
       service.analyzeFileDetailed = async () => analysis;
       const coordinator = new AnalysisRunCoordinator();
       let state = 'initial';
@@ -171,12 +179,12 @@ describe('analysisRunner', () => {
           state = code;
         },
       };
-      vscode.workspace.fs.stat = async () => ({ type: vscode.FileType.File });
+      mock.workspace.fs.stat = async () => ({ type: mock.FileType.File });
       const run = (kind: 'source' | 'project') =>
         analyzeResource({
           ...commandArgs(coordinator),
           tree,
-          uri: vscode.Uri.file('/outside/A.java') as any,
+          uri: mock.Uri.file('/outside/A.java') as unknown as Uri,
           kind,
         });
       let oldRun: Promise<void> | undefined;
@@ -195,57 +203,130 @@ describe('analysisRunner', () => {
         }
         dismiss();
         await projectRun;
-        assert.strictEqual(state, superseded ? 'loading' : 'ANALYSIS_CANCELLED');
+        assert.strictEqual(state, 'loading');
         finishAnalysis({
           context: {},
           outcome: { findings: [], failure: { message: 'Finished', code: 'TEST_FINISHED' } },
         });
         await oldRun;
         await newRun;
-        assert.strictEqual(state, superseded ? 'TEST_FINISHED' : 'ANALYSIS_CANCELLED');
+        assert.strictEqual(state, 'TEST_FINISHED');
       } finally {
         coordinator.dispose();
         dismiss();
         finishAnalysis({ outcome: {} });
         await Promise.allSettled([oldRun, projectRun, newRun]);
-        discovery.getProjectRootPaths = originalLookup;
         service.analyzeFileDetailed = originalAnalyze;
       }
     });
   }
 
-  it('reuses the project lease and cancellation token from lookup through execution', async () => {
-    const discovery =
-      require('../workspace/projectDiscovery') as typeof import('../workspace/projectDiscovery');
-    const originalLookup = discovery.getProjectRootPaths;
-    const vscode = resetVscodeMock();
-    const token = { isCancellationRequested: false } as any;
-    const lease = { token, isCurrent: () => true, cancel: () => undefined };
-    let beginCount = 0;
-    const coordinator = {
-      begin: () => {
-        beginCount++;
-        return lease;
-      },
-    } as any;
-    discovery.getProjectRootPaths = async (options) => {
-      assert.strictEqual(beginCount, 1);
-      assert.strictEqual(options?.token, token);
-      return ['/project'];
+  it('keeps the report and inspector on empty discovery, lookup failure and picker dismissal', async () => {
+    const { analyzeResource } = await import('../commands/analysis');
+    const treeModule = await import('../ui/spotbugsTreeDataProvider');
+    const inspectorModule = await import('../ui/findingInspectorState');
+    let disposed = 0;
+    const coordinator = new AnalysisRunCoordinator(() => ({
+      ...createCancellationSource(),
+      dispose: () => disposed++,
+    }));
+    const active = coordinator.begin();
+    const inspector = new inspectorModule.FindingInspectorState();
+    const tree = new treeModule.SpotBugsTreeDataProvider(() => inspector.clear());
+    const report = mock.Uri.file('/report.xml') as unknown as Uri;
+    const finding = { patternId: 'NP', location: {} };
+    tree.showImportedReport(report, { projectUri: report.toString(), findings: [finding] });
+    inspector.select(finding);
+    const warnings: string[] = [];
+    mock.window.showWarningMessage = async (message) => {
+      warnings.push(message);
+      return undefined;
+    };
+    let picks = 0;
+    mock.window.showQuickPick = async () => {
+      picks++;
+      return undefined;
+    };
+    try {
+      for (const response of [[], undefined, ['file:///project']]) {
+        const before = disposed;
+        mock.commands.executeCommand = async () => response;
+        await analyzeResource({ ...commandArgs(coordinator), tree, inspector, kind: 'project' });
+        assert.strictEqual(disposed, before + 1);
+        assert.ok(active.isCurrent() && !active.token?.isCancellationRequested);
+        assert.strictEqual(inspector.current.finding, finding);
+        assert.strictEqual(tree.getResultScope()?.kind, 'imported');
+        assert.deepStrictEqual(tree.getReportRuns()[0].findings, [finding]);
+      }
+      assert.strictEqual(picks, 1);
+      assert.strictEqual(warnings.length, 2);
+      assert.match(warnings[0], /No Java projects/);
+      assert.match(warnings[1], /Could not list/);
+    } finally {
+      coordinator.dispose();
+      inspector.dispose();
+    }
+  });
+
+  it('ignores a project lookup rejected by cancellation after reset', async () => {
+    const { analyzeResource } = await import('../commands/analysis');
+    const { resetResults } = await import('../commands/reset');
+    const args = commandArgs(new AnalysisRunCoordinator(createCancellationSource));
+    let rejectLookup!: (error: Error) => void;
+    mock.commands.executeCommand = async () =>
+      new Promise((_, reject) => {
+        rejectLookup = reject;
+      });
+    mock.window.showWarningMessage = () => assert.fail('Unexpected warning after reset');
+    const pending = analyzeResource({ ...args, kind: 'project' });
+    await resetResults(
+      { ...args.tree, showInitialMessage: () => undefined },
+      args.diagnostics,
+      args.coordinator,
+    );
+    rejectLookup(new Error('Cancelled'));
+    await pending;
+  });
+
+  it('transfers the lookup token to the chosen or auto-detected project', async () => {
+    const coordinator = new AnalysisRunCoordinator(createCancellationSource);
+    let active = coordinator.begin();
+    let lookupToken: unknown;
+    mock.commands.executeCommand = async (_, command, token) => {
+      if (command !== JavaLanguageServerCommands.GET_ALL_JAVA_PROJECTS) return;
+      lookupToken = token;
+      return ['file:///project', 'file:///project/sub'];
+    };
+    mock.window.showQuickPick = async (items, _options, token?: CancellationToken) => {
+      assert.ok(active.isCurrent() && !active.token?.isCancellationRequested);
+      assert.ok(token && token !== active.token);
+      assert.strictEqual(token, lookupToken);
+      return (await items)[0];
     };
     const { delegated, restore } = captureFileAnalysisSessions();
     try {
       const { analyzeResource } = await import('../commands/analysis');
-      await analyzeResource({
-        ...commandArgs(coordinator),
-        uri: vscode.Uri.file('/project/A.java') as any,
-        kind: 'project',
-      });
-      assert.strictEqual(beginCount, 1);
-      assert.strictEqual(delegated[0].lease, lease);
+      for (const [file, root] of [
+        ['/outside/A.java', '/project'],
+        ['/project/sub/B.java', '/project/sub'],
+      ]) {
+        await analyzeResource({
+          ...commandArgs(coordinator),
+          uri: mock.Uri.file(file) as unknown as Uri,
+          kind: 'project',
+        });
+        assert.ok(active.token?.isCancellationRequested);
+        assert.strictEqual(delegated.length, 1);
+        const { selection, lease } = delegated.pop()!;
+        assert.strictEqual(selection.kind, 'project');
+        assert.strictEqual(selection.resource.fsPath, root);
+        assert.strictEqual(lease.token, lookupToken);
+        assert.ok(lease.isCurrent());
+        active = lease;
+      }
     } finally {
-      discovery.getProjectRootPaths = originalLookup;
       restore();
+      coordinator.dispose();
     }
   });
 
@@ -448,7 +529,7 @@ describe('analysisRunner', () => {
       const pending = run('/slow.java');
       await resetResults(
         { ...args.tree, showInitialMessage: () => undefined },
-        { ...args.diagnostics, clearAll: () => undefined },
+        args.diagnostics,
         args.coordinator,
       );
       finish({ type: mock.FileType.File });

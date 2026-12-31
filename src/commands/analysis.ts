@@ -1,6 +1,6 @@
 import { FileType, Uri, window, workspace, l10n, type CancellationToken } from 'vscode';
 import * as path from 'path';
-import { getProjectRootPaths } from '../workspace/projectDiscovery';
+import { getJavaProjectRoots } from '../workspace/projectDiscovery';
 import { isPathInsideOrEqual } from '../workspace/pathIdentity';
 import type { Config } from '../core/config';
 import type { SpotBugsDiagnosticsManager } from '../services/diagnosticsManager';
@@ -55,28 +55,36 @@ export async function analyzeResource({
 }: ResourceAnalysisCommand): Promise<void> {
   const resource = uri ?? window.activeTextEditor?.document.uri;
   let target: Uri;
-  let lease: AnalysisRunLease;
+  let lease: AnalysisRunLease | undefined;
 
   if (kind === 'project') {
-    lease = coordinator.begin();
-    if (!lease.isCurrent()) return;
-    inspector.clear();
-    const projects = await getProjectRootPaths({
-      includeWorkspaceFallback: false,
-      token: lease.token,
-    });
-    if (!lease.isCurrent()) return;
-    const selected = await selectJavaProject(
-      projects,
-      resource,
-      l10n.t('Select a Java project to analyze'),
-    );
-    if (!lease.isCurrent()) return;
-    if (!selected) {
-      tree.showAnalysisFailure(l10n.t('Analysis cancelled'), 'ANALYSIS_CANCELLED');
-      return;
+    const pending = coordinator.prepareProjectSelection();
+    try {
+      if (!pending.canStart()) return;
+      const projects = await getJavaProjectRoots(pending.token);
+      if (!pending.canStart()) return;
+      if (!projects?.length) {
+        const message = projects
+          ? l10n.t('No Java projects were found. Open a Java project and wait for it to load.')
+          : l10n.t('Could not list Java projects. Check the Java language server and try again.');
+        void window.showWarningMessage(message);
+        return;
+      }
+      const selected = await selectJavaProject(
+        projects,
+        resource,
+        l10n.t('Select a Java project to analyze'),
+        pending.token,
+      );
+      if (!selected) return;
+      target = selected;
+      lease = pending.begin();
+    } catch (error) {
+      if (pending.token?.isCancellationRequested) return;
+      throw error;
+    } finally {
+      pending.dispose();
     }
-    target = selected;
   } else {
     const pending = coordinator.prepare();
     if (!resource || !(await supportsInput(kind, resource))) {
@@ -92,13 +100,12 @@ export async function analyzeResource({
       }
       return;
     }
-    const accepted = pending.begin();
-    if (!accepted?.isCurrent()) return;
-    lease = accepted;
     target = resource;
-    inspector.clear();
+    lease = pending.begin();
   }
 
+  if (!lease?.isCurrent()) return;
+  inspector.clear();
   await runResourceAnalysis({
     config,
     tree,
