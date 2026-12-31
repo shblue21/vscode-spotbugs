@@ -60,6 +60,118 @@ describe('AnalysisRunCoordinator', () => {
     coordinator.dispose();
   });
 
+  it('supersedes only older reports when project selection starts', () => {
+    const coordinator = new AnalysisRunCoordinator();
+    const active = coordinator.begin();
+    const input = coordinator.prepare();
+    const older = coordinator.prepareReportImport();
+    const selection = coordinator.prepareProjectSelection();
+    assert.strictEqual(older.canStart(), false);
+    const newer = coordinator.prepareReportImport();
+    selection.dispose();
+
+    assert.strictEqual(older.begin(), undefined);
+    assert.ok(active.isCurrent());
+    assert.ok(input.begin()?.isCurrent());
+    coordinator.prepare();
+    coordinator.prepareReportImport();
+    assert.ok(newer.begin()?.isCurrent());
+  });
+
+  it('keeps a report requested while replacing a project picker', () => {
+    const { create, sources } = createCancellationFactory();
+    const coordinator = new AnalysisRunCoordinator(create);
+    coordinator.prepareProjectSelection();
+    let report: ReturnType<typeof coordinator.prepareReportImport> | undefined;
+    sources[0].cancel = () => {
+      report = coordinator.prepareReportImport();
+    };
+
+    const selection = coordinator.prepareProjectSelection();
+    assert.ok(report?.begin()?.isCurrent());
+    assert.ok(selection.token?.isCancellationRequested);
+    coordinator.dispose();
+  });
+
+  it('transfers the project lookup token only when the selection starts a run', () => {
+    const { create, sources } = createCancellationFactory();
+    const coordinator = new AnalysisRunCoordinator(create);
+    const earlier = coordinator.prepare();
+    const selection = coordinator.prepareProjectSelection();
+    const active = earlier.begin()!;
+    assert.ok(selection.canStart());
+    assert.ok(active.isCurrent() && !active.token?.isCancellationRequested);
+
+    const run = selection.begin()!;
+    selection.dispose();
+    assert.strictEqual(run.token, selection.token);
+    assert.ok(run.isCurrent() && active.token?.isCancellationRequested);
+    assert.strictEqual(selection.begin(), undefined);
+    assert.strictEqual(sources[0].disposeCalls, 0);
+
+    coordinator.dispose();
+    assert.deepStrictEqual(
+      sources.map((s) => s.disposeCalls),
+      [1, 1],
+    );
+  });
+
+  it('replaces only the pending project selection and never revives a dismissed request', () => {
+    const { create, sources } = createCancellationFactory();
+    const coordinator = new AnalysisRunCoordinator(create);
+    const active = coordinator.begin();
+    const first = coordinator.prepareProjectSelection();
+    const second = coordinator.prepareProjectSelection();
+    assert.ok(first.token?.isCancellationRequested);
+    assert.strictEqual(sources[1].disposeCalls, 1);
+    first.dispose();
+    assert.ok(second.canStart());
+
+    second.dispose();
+    second.dispose();
+    assert.strictEqual(first.begin(), undefined);
+    assert.strictEqual(second.begin(), undefined);
+    assert.ok(active.isCurrent() && !active.token?.isCancellationRequested);
+    assert.deepStrictEqual(
+      sources.map((s) => s.disposeCalls),
+      [0, 1, 1],
+    );
+    coordinator.dispose();
+  });
+
+  it('cancels pending lookups immediately on reset, disposal or a newer run', () => {
+    for (const action of ['invalidate', 'dispose', 'begin'] as const) {
+      const { create, sources } = createCancellationFactory();
+      const coordinator = new AnalysisRunCoordinator(create);
+      const pending = coordinator.prepareProjectSelection();
+      coordinator[action]();
+      assert.ok(pending.token?.isCancellationRequested, action);
+      assert.strictEqual(sources[0].disposeCalls, 1, action);
+      pending.dispose();
+      assert.strictEqual(pending.begin(), undefined, action);
+      coordinator.dispose();
+      assert.strictEqual(sources[0].disposeCalls, 1, action);
+    }
+  });
+
+  it('keeps a newer selection started while the previous picker is being cancelled', () => {
+    const { create, sources } = createCancellationFactory();
+    const coordinator = new AnalysisRunCoordinator(create);
+    coordinator.prepareProjectSelection();
+    let latest: ReturnType<typeof coordinator.prepareProjectSelection> | undefined;
+    sources[0].cancel = () => {
+      latest = coordinator.prepareProjectSelection();
+    };
+    const superseded = coordinator.prepareProjectSelection();
+    assert.strictEqual(superseded.begin(), undefined);
+    assert.ok(latest?.begin()?.isCurrent());
+    coordinator.dispose();
+    assert.deepStrictEqual(
+      sources.map((s) => s.disposeCalls),
+      [1, 1, 1],
+    );
+  });
+
   it('rejects stale checks after a newer start, reset or disposal', () => {
     const cancellation = createCancellationFactory();
     const coordinator = new AnalysisRunCoordinator(cancellation.create);

@@ -11,21 +11,51 @@ interface AnalysisCancellationState {
   cancelled: boolean;
 }
 
+interface PendingSelection {
+  canStart(): boolean;
+  readonly cancellation?: AnalysisCancellationState;
+}
+
 export class AnalysisRunCoordinator {
   private requestSequence = 0;
   private generation = 0;
+  private lastProjectRequestId = 0;
   private disposed = false;
   private currentCancellation?: AnalysisCancellationState;
+  private pendingSelection?: PendingSelection;
 
   public constructor(private readonly createCancellationSource?: () => CancellationTokenSource) {}
 
-  // Only a newer accepted run or an invalidation supersedes a pending request.
   public prepare() {
-    const requestId = ++this.requestSequence;
-    const canStart = () => !this.disposed && requestId > this.generation;
+    return this.prepareRun();
+  }
+
+  public prepareReportImport() {
+    return this.prepareRun('report');
+  }
+
+  // A second project request replaces the picker, but leaves the active run alone.
+  public prepareProjectSelection() {
+    const cancellation = this.createCancellation();
+    const token = cancellation?.source.token;
+    const request = this.prepareRun('project', cancellation);
+    const selection = { canStart: request.canStart, cancellation };
+    if (!this.disposed) this.replaceSelection(selection);
+    const ownsSelection = () => this.pendingSelection === selection;
+
     return {
-      canStart,
-      begin: () => (canStart() ? this.start(requestId) : undefined),
+      token,
+      canStart: ownsSelection,
+      begin: () => {
+        if (!ownsSelection()) return;
+        this.pendingSelection = undefined;
+        return request.begin();
+      },
+      dispose: () => {
+        if (!ownsSelection()) return;
+        this.pendingSelection = undefined;
+        cancellation?.source.dispose();
+      },
     };
   }
 
@@ -33,26 +63,8 @@ export class AnalysisRunCoordinator {
     return this.start(++this.requestSequence);
   }
 
-  private start(generation: number): AnalysisRunLease {
-    const previous = this.currentCancellation;
-    this.generation = generation;
-    const source = this.disposed ? undefined : this.createCancellationSource?.();
-    const token = source?.token;
-    const cancellation = source ? { source, cancelled: false } : undefined;
-    this.currentCancellation = cancellation;
-    // Cancellation handlers may synchronously begin another run.
-    this.cancelSource(previous, true);
-
-    return {
-      token,
-      isCurrent: () => !this.disposed && generation === this.generation,
-      cancel: () => this.cancelSource(cancellation, false),
-    };
-  }
-
   public invalidate(): void {
-    this.generation = ++this.requestSequence;
-    this.cancelCurrent();
+    this.advance(++this.requestSequence);
   }
 
   public dispose(): void {
@@ -63,10 +75,52 @@ export class AnalysisRunCoordinator {
     this.invalidate();
   }
 
-  private cancelCurrent(): void {
-    const cancellation = this.currentCancellation;
-    this.currentCancellation = undefined;
-    this.cancelSource(cancellation, true);
+  private prepareRun(kind?: 'project' | 'report', cancellation?: AnalysisCancellationState) {
+    const requestId = ++this.requestSequence;
+    if (kind === 'project') this.lastProjectRequestId = requestId;
+
+    // A project request supersedes older report imports even if the picker is dismissed.
+    const canStart = () =>
+      !this.disposed &&
+      requestId > this.generation &&
+      (kind !== 'report' || requestId > this.lastProjectRequestId);
+    return {
+      canStart,
+      begin: () => (canStart() ? this.start(requestId, cancellation) : undefined),
+    };
+  }
+
+  private createCancellation(): AnalysisCancellationState | undefined {
+    const source = this.disposed ? undefined : this.createCancellationSource?.();
+    return source && { source, cancelled: false };
+  }
+
+  private replaceSelection(next?: PendingSelection): void {
+    const previous = this.pendingSelection;
+    this.pendingSelection = next;
+    this.cancelSource(previous?.cancellation, true);
+  }
+
+  private start(generation: number, cancellation = this.createCancellation()): AnalysisRunLease {
+    const token = cancellation?.source.token;
+    this.advance(generation, cancellation);
+    return {
+      token,
+      isCurrent: () => !this.disposed && generation === this.generation,
+      cancel: () => this.cancelSource(cancellation, false),
+    };
+  }
+
+  private advance(generation: number, next?: AnalysisCancellationState): void {
+    const previous = this.currentCancellation;
+    this.generation = generation;
+    this.currentCancellation = next;
+    // Cancellation handlers may synchronously begin another run.
+    try {
+      if (this.pendingSelection && !this.pendingSelection.canStart()) this.replaceSelection();
+    } finally {
+      this.cancelSource(previous, true);
+    }
   }
 
   private cancelSource(
