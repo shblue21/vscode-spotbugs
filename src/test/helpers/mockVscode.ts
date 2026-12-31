@@ -349,10 +349,21 @@ function updateVscodeMock(target: VscodeMock, source: VscodeMock): void {
   target.ViewColumn = source.ViewColumn;
 }
 
+function workspacePath(uri: MockUri): string {
+  const value = (uri.fsPath + '/').replace(/[\\/]+/g, '/');
+  return process.platform === 'linux' ? value : value.toLowerCase();
+}
+
+function getWorkspaceFolder(uri: MockUri): WorkspaceFolder | undefined {
+  const target = workspacePath(uri);
+  return currentMock.workspace.workspaceFolders
+    .filter(({ uri: root }) => root.scheme === uri.scheme && target.startsWith(workspacePath(root)))
+    .sort((a, b) => workspacePath(b.uri).length - workspacePath(a.uri).length)[0];
+}
+
 function createVscodeMock(overrides: Partial<VscodeMock> = {}): VscodeMock {
-  const workspaceFolders = overrides.workspace?.workspaceFolders ?? [];
   const workspace = {
-    workspaceFolders,
+    workspaceFolders: overrides.workspace?.workspaceFolders ?? [],
     workspaceFile: overrides.workspace?.workspaceFile,
     findFiles: overrides.workspace?.findFiles ?? (async () => []),
     textDocuments: overrides.workspace?.textDocuments ?? [],
@@ -362,10 +373,7 @@ function createVscodeMock(overrides: Partial<VscodeMock> = {}): VscodeMock {
         get: () => undefined,
         inspect: () => undefined,
       })),
-    getWorkspaceFolder:
-      overrides.workspace?.getWorkspaceFolder ??
-      ((uri: MockUri) =>
-        workspaceFolders.find((folder) => uri.fsPath.startsWith(folder.uri.fsPath))),
+    getWorkspaceFolder: overrides.workspace?.getWorkspaceFolder ?? getWorkspaceFolder,
     onDidChangeConfiguration:
       overrides.workspace?.onDidChangeConfiguration ?? (() => ({ dispose: () => undefined })),
     onDidOpenTextDocument:

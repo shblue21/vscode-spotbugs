@@ -42,12 +42,6 @@ describe('report export defaults', () => {
     tree = new treeModule.SpotBugsTreeDataProvider();
     vscode.workspace.workspaceFile = vscode.Uri.file('/reports/shop.code-workspace');
     vscode.workspace.workspaceFolders = [a, b];
-    vscode.workspace.getWorkspaceFolder = (uri) =>
-      vscode.workspace.workspaceFolders
-        .filter(
-          ({ uri: root }) => uri.fsPath === root.fsPath || uri.fsPath.startsWith(root.fsPath + '/'),
-        )
-        .sort((left, right) => right.uri.fsPath.length - left.uri.fsPath.length)[0];
     vscode.workspace.fs.writeFile = async (uri, content) => {
       saved.set(uri.fsPath, Buffer.from(content).toString('utf8'));
     };
@@ -158,6 +152,7 @@ describe('report export defaults', () => {
     await checkBoth('/a/spotbugs-report-a');
     vscode.workspace.workspaceFolders = [a, sub];
     await checkBoth('/reports/spotbugs-report-shop');
+    vscode.workspace.workspaceFolders = [sub, a];
     tree.showWorkspaceResults(modules, [file('/a'), file('/a/sub')]);
     await checkBoth('/a/sub/spotbugs-report-sub');
     vscode.workspace.workspaceFolders = [a];
