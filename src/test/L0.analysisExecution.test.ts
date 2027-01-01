@@ -229,6 +229,47 @@ describe('analysisExecution', () => {
     }
   });
 
+  it('suggests plugin updates only for a missing method with configured plugins', async () => {
+    const { createAnalysisExecutor } = loadAnalysisExecution();
+    const vscode = installVscodeMock();
+    const target = makeTarget(vscode);
+    const signature = 'java.util.List example.Detector.methods()';
+    const originalTranslate = vscode.l10n.t;
+    vscode.l10n.t = (message, ...args) => `translated: ${originalTranslate(message, ...args)}`;
+    try {
+      for (const [code, pluginCount, suggestUpdate] of [
+        ['ANALYSIS_NO_SUCH_METHOD', 1, true],
+        ['ANALYSIS_NO_SUCH_METHOD', 2, true],
+        ['ANALYSIS_NO_SUCH_METHOD', 0, false],
+        ['ANALYSIS_NO_SUCH_METHOD', undefined, false],
+        ['ANALYSIS_FAILED', 1, false],
+      ] as const) {
+        const error = { code, message: signature };
+        const logs: string[] = [];
+        const executor = createAnalysisExecutor({
+          runSpotBugsAnalysis: async () =>
+            JSON.stringify({ results: [], errors: [error], stats: { pluginCount } }),
+          logger: { log: () => undefined, error: (message) => logs.push(message) },
+        });
+        const outcome = await executor.run({ effort: 'default' }, target);
+        const detail = `[${code}] ${signature}`;
+        assert.deepStrictEqual(outcome.errors, [error]);
+        assert.strictEqual(outcome.failure?.code, code);
+        assert.strictEqual(
+          outcome.failure.message,
+          suggestUpdate
+            ? `translated: A required method is unavailable. Try updating or disabling the configured SpotBugs plugins. ${detail}`
+            : `SpotBugs analysis failed: ${detail}`,
+        );
+        assert.strictEqual(logs.length, 1);
+        assert.ok(logs[0].includes(detail));
+        assert.ok(!logs[0].includes('translated:'));
+      }
+    } finally {
+      vscode.l10n.t = originalTranslate;
+    }
+  });
+
   it('returns ANALYSIS_NO_RESPONSE when backend returns no payload', async () => {
     const { createAnalysisExecutor } = loadAnalysisExecution();
     const executor = createAnalysisExecutor(

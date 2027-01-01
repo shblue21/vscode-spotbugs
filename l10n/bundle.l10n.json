@@ -246,6 +246,7 @@
   "Earlier diagnostics remain in Problems. Reanalyze the original files, folders, or artifacts to refresh them.": "Earlier diagnostics remain in Problems. Reanalyze the original files, folders, or artifacts to refresh them.",
   "Problems still shows earlier diagnostics for projects that were not analyzed.": "Problems still shows earlier diagnostics for projects that were not analyzed.",
   "SpotBugs analysis failed: {0}": "SpotBugs analysis failed: {0}",
+  "A required method is unavailable. Try updating or disabling the configured SpotBugs plugins. {0}": "A required method is unavailable. Try updating or disabling the configured SpotBugs plugins. {0}",
   "SpotBugs analysis completed with warnings: {0}": "SpotBugs analysis completed with warnings: {0}",
   "SpotBugs: No compiled classes found (target-resolution roots unavailable). Make sure the target is inside a Java project and build the workspace.": "SpotBugs: No compiled classes found (target-resolution roots unavailable). Make sure the target is inside a Java project and build the workspace.",
   "SpotBugs: No compiled classes found for the selected target. Build the project or select an output folder (e.g. build/classes or target/classes).": "SpotBugs: No compiled classes found for the selected target. Build the project or select an output folder (e.g. build/classes or target/classes).",
