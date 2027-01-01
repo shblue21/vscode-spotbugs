@@ -609,6 +609,93 @@ describe('SpotBugs scoped diagnostics', () => {
     }
   });
 
+  it('keeps diagnostics and documentation but blocks suppression after external writes', async () => {
+    const watcher = createSourceWatcher();
+    const manager = new SpotBugsDiagnosticsManager(watcher);
+    try {
+      const { fileUri } = await createTempJavaFile('Example.java');
+      const finding = createFinding(fileUri, {
+        className: 'Example',
+        methodClassName: 'Example',
+        methodName: 'test',
+        methodSignature: '()I',
+        detailHtml,
+        helpUri,
+      });
+      manager.updateForFile(fileUri, [finding]);
+      const [original] = spotbugsDiagnostics(fileUri);
+      watcher.changed.fire(fileUri);
+      assert.strictEqual(spotbugsDiagnostics(fileUri)[0], original);
+      assert.strictEqual(manager.getFindingForDiagnostic(fileUri, original), finding);
+      assert.strictEqual(manager.getFindingForSourceEdit(fileUri, original), undefined);
+
+      const document = await vscode.workspace.openTextDocument(fileUri);
+      const provider = new SpotBugsDiagnosticCodeActionProvider(manager);
+      const commandIds = () =>
+        quickFixes(provider, document, spotbugsDiagnostics(fileUri)).map(
+          (action) => action.command?.command,
+        );
+      const readOnlyCommands = [SpotBugsCommands.OPEN_FINDING_DETAILS, 'vscode.open'];
+      assert.deepStrictEqual(commandIds(), readOnlyCommands);
+
+      // A write or replacement can be reported after the document opens.
+      for (const event of [watcher.changed, watcher.created]) {
+        manager.updateForFile(fileUri, [finding]);
+        assert.ok(commandIds().includes(SpotBugsCommands.SUPPRESS_WITH_ANNOTATION));
+        event.fire(fileUri);
+        assert.deepStrictEqual(commandIds(), readOnlyCommands);
+      }
+    } finally {
+      manager.dispose();
+    }
+    assert.strictEqual(watcher.disposeCalls, 1);
+  });
+
+  it('distinguishes delayed save events from external changes during analysis', async () => {
+    const document = await openTempJavaDocument();
+    // The document may already be dirty when the extension activates.
+    await editDocument(document);
+    const watcher = createSourceWatcher();
+    const manager = new SpotBugsDiagnosticsManager(watcher);
+    try {
+      const { uri } = document;
+      const { fileUri: other } = await createTempJavaFile('Other.java');
+      const finding = createFinding(uri);
+      const editable = (file: vscode.Uri) =>
+        manager.getFindingForSourceEdit(file, spotbugsDiagnostics(file)[0]);
+
+      assert.ok(await document.save());
+      for (const event of [watcher.changed, watcher.created]) {
+        manager.clearAll();
+        const checkRun = () => {
+          const tracking = manager.trackSourceChanges();
+          event.fire(uri);
+          event.fire(other);
+          manager.updateForFile(uri, [finding]);
+          manager.updateForFile(other, [createFinding(other)]);
+          tracking.dispose();
+
+          assert.strictEqual(editable(uri), finding);
+          assertPublishedFinding(manager, other, 'NP_ALWAYS_NULL');
+          assert.strictEqual(editable(other), undefined);
+        };
+
+        checkRun(); // Initial analysis
+        checkRun(); // Reanalysis with existing diagnostics
+
+        // A watcher event from the save can arrive after results are published.
+        event.fire(uri);
+        assert.strictEqual(editable(uri), finding);
+      }
+
+      watcher.deleted.fire(uri);
+      assert.strictEqual(editable(uri), undefined);
+      assertPublishedFinding(manager, uri, finding.patternId);
+    } finally {
+      manager.dispose();
+    }
+  });
+
   it('protects edits made during analysis even if a superseded run finishes first', async () => {
     const manager = new SpotBugsDiagnosticsManager();
     try {
@@ -1384,6 +1471,30 @@ describe('SpotBugs scoped diagnostics', () => {
     }
   });
 });
+
+function createSourceWatcher() {
+  const changed = new vscode.EventEmitter<vscode.Uri>();
+  const created = new vscode.EventEmitter<vscode.Uri>();
+  const deleted = new vscode.EventEmitter<vscode.Uri>();
+  return {
+    changed,
+    created,
+    deleted,
+    ignoreChangeEvents: false,
+    ignoreCreateEvents: false,
+    ignoreDeleteEvents: false,
+    onDidChange: changed.event,
+    onDidCreate: created.event,
+    onDidDelete: deleted.event,
+    disposeCalls: 0,
+    dispose() {
+      this.disposeCalls += 1;
+      changed.dispose();
+      created.dispose();
+      deleted.dispose();
+    },
+  };
+}
 
 async function editDocument(document: vscode.TextDocument): Promise<void> {
   const edit = new vscode.WorkspaceEdit();

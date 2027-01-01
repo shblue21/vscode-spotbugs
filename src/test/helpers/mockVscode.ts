@@ -161,6 +161,8 @@ type VscodeMock = {
     ) => { dispose: () => void };
     onDidOpenTextDocument: (listener: (document: unknown) => unknown) => { dispose: () => void };
     onDidChangeTextDocument: (listener: (event: unknown) => unknown) => { dispose: () => void };
+    onDidSaveTextDocument: (listener: (document: unknown) => unknown) => { dispose: () => void };
+    createFileSystemWatcher: typeof import('vscode').workspace.createFileSystemWatcher;
     onDidCloseTextDocument: (listener: (document: unknown) => unknown) => { dispose: () => void };
     registerTextDocumentContentProvider: (
       scheme: string,
@@ -335,6 +337,8 @@ function updateVscodeMock(target: VscodeMock, source: VscodeMock): void {
   target.workspace.onDidChangeConfiguration = source.workspace.onDidChangeConfiguration;
   target.workspace.onDidOpenTextDocument = source.workspace.onDidOpenTextDocument;
   target.workspace.onDidChangeTextDocument = source.workspace.onDidChangeTextDocument;
+  target.workspace.onDidSaveTextDocument = source.workspace.onDidSaveTextDocument;
+  target.workspace.createFileSystemWatcher = source.workspace.createFileSystemWatcher;
   target.workspace.onDidCloseTextDocument = source.workspace.onDidCloseTextDocument;
   target.workspace.registerTextDocumentContentProvider =
     source.workspace.registerTextDocumentContentProvider;
@@ -380,6 +384,19 @@ function createVscodeMock(overrides: Partial<VscodeMock> = {}): VscodeMock {
       overrides.workspace?.onDidOpenTextDocument ?? (() => ({ dispose: () => undefined })),
     onDidChangeTextDocument:
       overrides.workspace?.onDidChangeTextDocument ?? (() => ({ dispose: () => undefined })),
+    onDidSaveTextDocument:
+      overrides.workspace?.onDidSaveTextDocument ?? (() => ({ dispose: () => undefined })),
+    createFileSystemWatcher:
+      overrides.workspace?.createFileSystemWatcher ??
+      (() => ({
+        ignoreChangeEvents: false,
+        ignoreCreateEvents: false,
+        ignoreDeleteEvents: false,
+        onDidChange: () => ({ dispose: () => undefined }),
+        onDidCreate: () => ({ dispose: () => undefined }),
+        onDidDelete: () => ({ dispose: () => undefined }),
+        dispose: () => undefined,
+      })),
     onDidCloseTextDocument:
       overrides.workspace?.onDidCloseTextDocument ?? (() => ({ dispose: () => undefined })),
     registerTextDocumentContentProvider:
