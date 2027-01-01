@@ -58,12 +58,14 @@ export class SpotBugsDiagnosticsManager {
   private readonly collection: DiagnosticCollection;
   private readonly documentOpenSubscription: Disposable;
   private readonly documentChangeSubscription: Disposable;
+  private readonly documentSaveSubscription: Disposable;
   private readonly configurationSubscription: Disposable;
+  private readonly savedDocuments = new WeakSet<TextDocument>();
   private readonly findingsByFile = new Map<string, FindingRange[]>();
   private readonly filesByReturnedScope = new Map<string, Set<string>>();
   private changedDuringAnalysis?: Set<string>;
 
-  constructor() {
+  constructor(private readonly sourceWatcher = workspace.createFileSystemWatcher('**/*.java')) {
     this.collection = languages.createDiagnosticCollection('spotbugs');
     this.configurationSubscription = workspace.onDidChangeConfiguration((event) => {
       const section = `${SETTINGS_SECTION}.${settingKeys.diagnosticsSeverity}`;
@@ -77,12 +79,30 @@ export class SpotBugsDiagnosticsManager {
     });
     this.documentChangeSubscription = workspace.onDidChangeTextDocument((event) => {
       if (event.contentChanges.length === 0 || event.document.uri.scheme !== 'file') return;
-      const key = event.document.uri.toString();
-      this.changedDuringAnalysis?.add(key);
-      for (const entry of this.findingsByFile.get(key) ?? []) {
-        entry.sourceChanged = true;
-      }
+      this.markSourceChanged(event.document.uri.toString());
     });
+    this.documentSaveSubscription = workspace.onDidSaveTextDocument((document) => {
+      if (document.uri.scheme === 'file') this.savedDocuments.add(document);
+    });
+
+    const onFileWrite = (uri: Uri) => {
+      if (uri.scheme !== 'file') return;
+      const key = uri.toString();
+      if (!this.changedDuringAnalysis && !this.findingsByFile.has(key)) return;
+
+      // Watcher events from a save can arrive after reanalysis. For files saved
+      // in VS Code, rely on text changes while the same document remains open.
+      const isSavedDocumentOpen = workspace.textDocuments.some(
+        (document) => this.savedDocuments.has(document) && document.uri.toString() === key,
+      );
+      if (!isSavedDocumentOpen) this.markSourceChanged(key);
+    };
+    sourceWatcher.onDidChange(onFileWrite);
+    sourceWatcher.onDidCreate(onFileWrite);
+    sourceWatcher.onDidDelete((uri) => {
+      if (uri.scheme === 'file') this.markSourceChanged(uri.toString());
+    });
+
     this.documentOpenSubscription = workspace.onDidOpenTextDocument((document) => {
       const entries = this.findingsByFile.get(document.uri.toString());
       if (entries) {
@@ -97,6 +117,8 @@ export class SpotBugsDiagnosticsManager {
 
   dispose(): void {
     this.changedDuringAnalysis = undefined;
+    this.sourceWatcher.dispose();
+    this.documentSaveSubscription.dispose();
     this.documentChangeSubscription.dispose();
     this.documentOpenSubscription.dispose();
     this.configurationSubscription.dispose();
@@ -287,6 +309,13 @@ export class SpotBugsDiagnosticsManager {
     const entry = this.findEntry(uri, diagnostic);
     if (!entry || entry.sourceChanged) return undefined;
     return entry.finding;
+  }
+
+  private markSourceChanged(key: string): void {
+    this.changedDuringAnalysis?.add(key);
+    for (const entry of this.findingsByFile.get(key) ?? []) {
+      entry.sourceChanged = true;
+    }
   }
 
   private findEntry(uri: Uri, diagnostic: Diagnostic): FindingRange | undefined {
