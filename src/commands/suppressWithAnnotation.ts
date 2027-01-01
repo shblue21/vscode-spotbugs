@@ -142,6 +142,9 @@ function formatSuppressionPreview(
     plan.existingJustification
       ? l10n.t('Reuse existing justification: {0}', plan.existingJustification)
       : l10n.t('Justification: {0}', justification),
+    l10n.t(
+      'Suppression applies to matching warnings throughout this method, including in its lambdas.',
+    ),
   ];
   if (plan.matchType === 'DEFAULT') {
     lines.push(l10n.t('DEFAULT matches rule prefixes. Other warnings may also be suppressed.'));

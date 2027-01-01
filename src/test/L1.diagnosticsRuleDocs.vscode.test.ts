@@ -207,6 +207,9 @@ describe('SpotBugs diagnostic explanations', () => {
   });
 
   describe('annotation quick fixes', () => {
+    const scopeMessage = vscode.l10n.t(
+      'Suppression applies to matching warnings throughout this method, including in its lambdas.',
+    );
     const method = { className: 'Example', methodClassName: 'Example', methodName: 'fail' };
     const isSuppression = (action: vscode.CodeAction) =>
       action.command?.command === SpotBugsCommands.SUPPRESS_WITH_ANNOTATION;
@@ -322,6 +325,7 @@ describe('SpotBugs diagnostic explanations', () => {
       const confirm = async (_message: string, detail: string) => {
         previews++;
         assert.ok(detail.includes(annotation + source.trimEnd()));
+        assert.ok(detail.includes(scopeMessage));
         assert.ok(!detail.includes('DEFAULT'));
         assert.strictEqual(document.getText(), source);
         return approved;
@@ -364,6 +368,7 @@ describe('SpotBugs diagnostic explanations', () => {
       assert.strictEqual(calls.length, 1);
       for (const text of [
         'Reviewed by team',
+        scopeMessage,
         'DEFAULT',
         'NP_ALWAYS_NULL_OTHER',
         'class Example {}',

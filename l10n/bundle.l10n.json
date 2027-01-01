@@ -137,6 +137,7 @@
   "Apply and Reuse Justification": "Apply and Reuse Justification",
   "Apply": "Apply",
   "Reuse existing justification: {0}": "Reuse existing justification: {0}",
+  "Suppression applies to matching warnings throughout this method, including in its lambdas.": "Suppression applies to matching warnings throughout this method, including in its lambdas.",
   "Justification: {0}": "Justification: {0}",
   "DEFAULT matches rule prefixes. Other warnings may also be suppressed.": "DEFAULT matches rule prefixes. Other warnings may also be suppressed.",
   "Other matching built-in rules: {0}": "Other matching built-in rules: {0}",
