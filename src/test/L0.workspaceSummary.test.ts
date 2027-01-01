@@ -37,6 +37,75 @@ describe('workspaceSummary', () => {
     ]);
   });
 
+  it('explains test-only skips without suggesting a build or reporting a clean workspace', () => {
+    const testOnly = makeProjectResult({
+      errorCode: NO_CLASS_TARGETS_CODE,
+      skipReason: 'test-only',
+    });
+    assert.deepStrictEqual(buildWorkspaceCompletionNotices([testOnly, testOnly], 0), [
+      {
+        level: 'warn',
+        message: 'Skipped 2 of 2 projects because only test sources are registered.',
+      },
+    ]);
+    assert.deepStrictEqual(buildWorkspaceCompletionNotices([makeProjectResult(), testOnly], 0), [
+      {
+        level: 'warn',
+        message: 'Skipped 1 of 2 projects because only test sources are registered.',
+      },
+      {
+        level: 'info',
+        message: 'SpotBugs: Workspace analysis completed - No issues found in analyzed projects.',
+      },
+    ]);
+  });
+
+  it('counts mixed skip reasons with and without failed projects', () => {
+    const testOnly = makeProjectResult({
+      errorCode: NO_CLASS_TARGETS_CODE,
+      skipReason: 'test-only',
+    });
+    const missing = makeProjectResult({
+      errorCode: NO_CLASS_TARGETS_CODE,
+      skipReason: 'no-usable-output',
+    });
+    const noTargets = makeProjectResult({ errorCode: NO_CLASS_TARGETS_CODE });
+    const projectWarnings = [
+      {
+        projectUri: noTargets.projectUri,
+        warning: { code: 'ANALYSIS_INCOMPLETE', message: 'Missing class' },
+      },
+    ];
+    assert.deepStrictEqual(
+      buildWorkspaceCompletionNotices([noTargets, testOnly], 0, { projectWarnings }),
+      [
+        {
+          level: 'warn',
+          message:
+            'Skipped 2 of 2 projects. Test sources only: 1. No classes to analyze: 1.' +
+            ' Projects with warnings: 1. See the SpotBugs output for details.',
+        },
+      ],
+    );
+
+    const skipped = [testOnly, missing, noTargets];
+    const message = 'Skipped 3 of 4 projects. Test sources only: 1. No classes to analyze: 2.';
+    const [warning, success] = buildWorkspaceCompletionNotices(
+      [...skipped, makeProjectResult()],
+      0,
+    );
+    assert.deepStrictEqual(warning, { level: 'warn', message });
+    assert.strictEqual(success.level, 'info');
+
+    const failed = makeProjectResult({ error: 'analysis failed' });
+    assert.deepStrictEqual(buildWorkspaceCompletionNotices([failed, ...skipped], 0), [
+      {
+        level: 'error',
+        message: `SpotBugs: Workspace analysis failed. Failed projects: 1. ${message} See the SpotBugs view for project errors.`,
+      },
+    ]);
+  });
+
   it('keeps skip warnings plus success summary when only skipped and successful projects exist', () => {
     const projects = [
       makeProjectResult({ findings: [{ patternId: 'X', location: {} }] }),

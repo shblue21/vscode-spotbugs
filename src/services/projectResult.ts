@@ -1,5 +1,5 @@
 import { formatAnalysisErrors, isIncompleteAnalysisWarning } from '../model/analysisErrors';
-import type { AnalysisOutcome } from '../model/analysisOutcome';
+import type { AnalysisOutcome, ProjectSkipReason } from '../model/analysisOutcome';
 import type { Finding } from '../model/finding';
 import { NO_CLASS_TARGETS_CODE } from '../workspace/analysisTargetCodes';
 import type { AnalysisReportRun, AnalysisReportSummary } from '../model/analysisReport';
@@ -9,6 +9,7 @@ export interface ProjectResult {
   findings: Finding[];
   error?: string;
   errorCode?: string;
+  skipReason?: ProjectSkipReason;
   analysisIncomplete?: boolean;
   spotbugsVersion?: string;
   reportSummary?: AnalysisReportSummary;
@@ -27,6 +28,7 @@ export function projectResultFromOutcome(
   if (outcome.failure) {
     result.error = outcome.failure.message;
     result.errorCode = outcome.failure.code;
+    if (outcome.failure.skipReason) result.skipReason = outcome.failure.skipReason;
     return result;
   }
 

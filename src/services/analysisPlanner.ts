@@ -54,6 +54,15 @@ export async function planAnalysis(
         break;
       }
       if (result.resolution.status !== 'ok') {
+        const { errorCode, reason } = result.resolution;
+        let message = result.resolution.message;
+        if (reason === 'test-only') {
+          message = l10n.t(
+            'Only test sources are registered. Project analysis skips test sources.',
+          );
+        } else if (reason === 'no-usable-output') {
+          message = l10n.t(message);
+        }
         problems.push({
           selectionIndex,
           resource,
@@ -63,8 +72,9 @@ export async function planAnalysis(
             failure: {
               kind: 'target',
               level: 'warn',
-              code: result.resolution.errorCode,
-              message: result.resolution.message,
+              code: errorCode,
+              message,
+              skipReason: reason,
             },
           },
         });
