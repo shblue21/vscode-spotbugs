@@ -1,4 +1,19 @@
 # Changelog
+## [0.17.1](https://github.com/shblue21/vscode-spotbugs/compare/v0.17.0...v0.17.1) (2027-01-02)
+
+
+### Bug Fixes
+
+* distinguish test-only projects from missing build output ([#312](https://github.com/shblue21/vscode-spotbugs/issues/312)) ([1c337f7](https://github.com/shblue21/vscode-spotbugs/commit/1c337f7887cc3b9c978c2e0db295386157d87bad))
+* guard suppression quick fixes after external Java source changes ([#313](https://github.com/shblue21/vscode-spotbugs/issues/313)) ([f0ce10f](https://github.com/shblue21/vscode-spotbugs/commit/f0ce10f7224e75abaf2fe8c79824b7c70fdd152e))
+* preserve analysis results until a Java project is selected ([#311](https://github.com/shblue21/vscode-spotbugs/issues/311)) ([dfa07ca](https://github.com/shblue21/vscode-spotbugs/commit/dfa07ca3710615f2ce47aa7732c6637467e06275))
+* propagate cancellation through analysis target discovery ([#305](https://github.com/shblue21/vscode-spotbugs/issues/305)) ([3182ae7](https://github.com/shblue21/vscode-spotbugs/commit/3182ae7d56cfa8098737a9b5a917160e06a3d9d1))
+
+
+### Performance Improvements
+
+* avoid unnecessary output scans during target resolution ([#307](https://github.com/shblue21/vscode-spotbugs/issues/307)) ([17dfa60](https://github.com/shblue21/vscode-spotbugs/commit/17dfa60b0f3658c2ec3158a108f002cf4dfad534))
+
 ## [0.17.0](https://github.com/shblue21/vscode-spotbugs/compare/v0.16.0...v0.17.0) (2026-12-29)
 
 
