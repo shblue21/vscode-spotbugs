@@ -17,6 +17,7 @@ import com.spotbugs.vscode.runner.internal.config.AnalysisConfig;
 public final class RunAnalysisAction extends AbstractCommandAction {
 
     private static final String ERROR_ANALYSIS_FAILED = "ANALYSIS_FAILED";
+    private static final String ERROR_ANALYSIS_NO_SUCH_METHOD = "ANALYSIS_NO_SUCH_METHOD";
     private static final String ERROR_ANALYSIS_CANCELLED = "ANALYSIS_CANCELLED";
 
     public enum Command {
@@ -101,11 +102,11 @@ public final class RunAnalysisAction extends AbstractCommandAction {
         }
 
         if (pipelineResult.getStatus() == AnalysisPipelineResult.Status.FAILED) {
-            return CommandResponse.error(
-                    ERROR_ANALYSIS_FAILED,
-                    rootCauseMessage(pipelineResult.getFailure()),
-                    stats
-            );
+            Throwable root = rootCause(pipelineResult.getFailure());
+            String code = root instanceof NoSuchMethodError
+                    ? ERROR_ANALYSIS_NO_SUCH_METHOD
+                    : ERROR_ANALYSIS_FAILED;
+            return CommandResponse.error(code, errorMessage(root), stats);
         }
 
         return CommandResponse.success(
@@ -119,13 +120,17 @@ public final class RunAnalysisAction extends AbstractCommandAction {
         );
     }
 
-    private String rootCauseMessage(Throwable throwable) {
+    private static Throwable rootCause(Throwable throwable) {
         Throwable root = throwable;
         Set<Throwable> seen = new HashSet<>();
         while (root != null && root.getCause() != null && !seen.contains(root.getCause())) {
             seen.add(root);
             root = root.getCause();
         }
+        return root;
+    }
+
+    private static String errorMessage(Throwable root) {
         if (root == null) {
             return "Unknown error";
         }

@@ -1,4 +1,4 @@
-import type { CancellationToken } from 'vscode';
+import { l10n, type CancellationToken } from 'vscode';
 import { Logger } from '../core/logger';
 import type { AnalysisSettings } from '../core/config';
 import type { AnalysisExecutionUnit } from '../model/analysisExecutionUnit';
@@ -173,9 +173,15 @@ export function createAnalysisExecutor(overrides: Partial<AnalysisExecutorDeps> 
     if (hasErrors) {
       const combined = formatAnalysisErrors(errors);
       deps.logger.error(`SpotBugs analysis error: ${combined}`);
-      const hasResults = bugs.length > 0;
-      if (!hasResults) {
+      if (hasTerminalErrors) {
         const firstErrorCode = errors.find((error) => !!error.code)?.code;
+        const message =
+          firstErrorCode === 'ANALYSIS_NO_SUCH_METHOD' && (stats?.pluginCount ?? 0) > 0
+            ? l10n.t(
+                'A required method is unavailable. Try updating or disabling the configured SpotBugs plugins. {0}',
+                combined,
+              )
+            : `SpotBugs analysis failed: ${combined}`;
         return {
           findings: [],
           errors,
@@ -185,7 +191,7 @@ export function createAnalysisExecutor(overrides: Partial<AnalysisExecutorDeps> 
             kind: 'analysis-error',
             level: 'error',
             code: firstErrorCode,
-            message: `SpotBugs analysis failed: ${combined}`,
+            message,
           },
         };
       }

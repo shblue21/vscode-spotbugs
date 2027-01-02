@@ -32,7 +32,7 @@ final class DetectorSelection {
                 }
             }
             if (selected == null) throw new IOException("Unknown detector override: " + override.getKey());
-            // SpotBugs 4.10.4 stores preferences by short name, even when selection uses FQCN.
+            // SpotBugs stores preferences by short name, even when selection uses FQCN.
             for (DetectorFactory factory : all) {
                 if (factory != selected && factory.getShortName().equals(selected.getShortName())) {
                     throw new IOException("Detector override has a colliding SpotBugs short name: " + override.getKey());

@@ -116,6 +116,28 @@ public class RunAnalysisActionTest {
     }
 
     @Test
+    public void executeIdentifiesDirectAndWrappedMissingMethods() {
+        String path = "/workspace/build/classes";
+        String signature = "java.util.List example.Detector.methods()";
+        for (boolean wrapped : new boolean[] { false, true }) {
+            RunAnalysisAction action = new RunAnalysisAction(command, config -> new AnalyzerService(config) {
+                @Override
+                public SpotBugsAnalysisResult analyzeToBugsWithWarnings(IProgressMonitor monitor,
+                        boolean includeBaselineXml, AnalysisInput[] inputs) {
+                    NoSuchMethodError error = new NoSuchMethodError(signature);
+                    if (wrapped) throw new RuntimeException("Analysis failed", error);
+                    throw error;
+                }
+            });
+
+            JsonObject response = execute(action, path, validRequest(path).toString());
+            JsonObject error = firstError(response);
+            assertEquals("ANALYSIS_NO_SUCH_METHOD", error.get("code").getAsString());
+            assertEquals(signature, error.get("message").getAsString());
+        }
+    }
+
+    @Test
     public void executeReportsFindingsAndReportMetadata() {
         RunAnalysisAction action = new RunAnalysisAction(command, config -> new AnalyzerService(config) {
             @Override
